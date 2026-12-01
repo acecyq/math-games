@@ -82,9 +82,12 @@ func TestCatalogReadsRealLibrary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	levels, total, err := buildCatalog(root)
+	levels, years, total, err := buildCatalog(root)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(years) != 10 {
+		t.Fatalf("years: %d", len(years))
 	}
 	htmlCount := 0
 	for _, level := range []string{"primary", "secondary"} {
@@ -101,7 +104,7 @@ func TestCatalogReadsRealLibrary(t *testing.T) {
 	if len(levels) != 2 {
 		t.Fatalf("levels: %+v", levels)
 	}
-	var sawAlchemy, sawSub bool
+	var sawAlchemy, sawSub, sawTrain bool
 	for _, level := range levels {
 		for _, topic := range level.Topics {
 			if topic.Name == "Area & Perimeter" || topic.Name == "Factors & Multiples" || topic.Name == "Angles & Polygons" {
@@ -112,6 +115,15 @@ func TestCatalogReadsRealLibrary(t *testing.T) {
 					if game.Title == "Alchemy Balance" && game.Detail == "Potion Symbol Foundry" {
 						sawAlchemy = true
 					}
+					if strings.Contains(game.Href, "train-coupler") {
+						sawTrain = true
+						if game.Band != "P2–P6" || game.Grades != "p2 p3 p4 p5 p6" {
+							t.Fatalf("train coupler band %q grades %q", game.Band, game.Grades)
+						}
+					}
+					if game.Grades == "" || game.Band == "" {
+						t.Fatalf("missing grade for %s", game.Href)
+					}
 					if strings.Contains(game.Href, "..") || !strings.HasPrefix(game.Href, "/"+level.ID+"/") {
 						t.Fatalf("bad href %s", game.Href)
 					}
@@ -119,8 +131,61 @@ func TestCatalogReadsRealLibrary(t *testing.T) {
 			}
 		}
 	}
-	if !sawAlchemy || !sawSub {
-		t.Fatal("expected titled games and joined topic names")
+	if !sawAlchemy || !sawSub || !sawTrain {
+		t.Fatal("expected titled games, joined topic names, and the train coupler band")
+	}
+}
+
+func TestExpandGrade(t *testing.T) {
+	grades, band, _, err := expandGrade("P2", "primary")
+	if err != nil || grades != "p2 p3 p4 p5 p6" || band != "P2–P6" {
+		t.Fatalf("open primary: %q %q %v", grades, band, err)
+	}
+	grades, band, _, err = expandGrade("P3-P5", "primary")
+	if err != nil || grades != "p3 p4 p5" || band != "P3–P5" {
+		t.Fatalf("closed primary: %q %q %v", grades, band, err)
+	}
+	grades, band, _, err = expandGrade("S2", "secondary")
+	if err != nil || grades != "s2 s3 s4" || band != "S2–S4" {
+		t.Fatalf("open secondary: %q %q %v", grades, band, err)
+	}
+	if _, _, _, err = expandGrade("P2", "secondary"); err == nil {
+		t.Fatal("primary tag accepted on a secondary game")
+	}
+	if _, _, _, err = expandGrade("P5-P3", "primary"); err == nil {
+		t.Fatal("reversed range accepted")
+	}
+}
+
+func TestCatalogReadsGradeBand(t *testing.T) {
+	root := t.TempDir()
+	writeGame(t, root, "primary/algebra/demo/demo.html", "P2", "Demo")
+	writeGame(t, root, "secondary/linear-equations/demo/demo.html", "S1-S2", "Line Demo")
+	_, years, total, err := buildCatalog(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 2 {
+		t.Fatalf("total %d", total)
+	}
+	counts := map[string]int{}
+	for _, year := range years {
+		counts[year.ID] = year.Count
+	}
+	if counts["p1"] != 0 || counts["p2"] != 1 || counts["p6"] != 1 || counts["s1"] != 1 || counts["s2"] != 1 || counts["s3"] != 0 {
+		t.Fatalf("counts %+v", counts)
+	}
+}
+
+func writeGame(t *testing.T, root, rel, grade, title string) {
+	t.Helper()
+	path := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "<meta charset=\"UTF-8\">\n<meta name=\"grade\" content=\"" + grade + "\">\n<title>" + title + "</title>"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -52,6 +52,8 @@ var portalFS embed.FS
 var pageTmpl = template.Must(template.ParseFS(portalFS, "portal.html"))
 
 var titlePattern = regexp.MustCompile(`(?is)<title[^>]*>\s*(.*?)\s*</title>`)
+var gradeMetaPattern = regexp.MustCompile(`(?i)<meta\b[^>]*\bname\s*=\s*["']grade["'][^>]*>`)
+var metaContentPattern = regexp.MustCompile(`(?i)\bcontent\s*=\s*["']([^"']*)["']`)
 
 var errNotGame = errors.New("not a game file")
 
@@ -94,6 +96,7 @@ type pageData struct {
 	Next    string
 	CSRF    string
 	Levels  []levelView
+	Years   []yearView
 	Total   int
 }
 
@@ -121,8 +124,17 @@ type gameView struct {
 	Detail string
 	Href   string
 	Level  string
+	Grades string
+	Band   string
 	Search string
 	Kicker string
+}
+
+type yearView struct {
+	ID    string
+	Name  string
+	Stage string
+	Count int
 }
 
 func main() {
@@ -156,11 +168,10 @@ func main() {
 	mux.HandleFunc("/secondary/", f.games)
 
 	addr := listenAddr()
-	levels, total, err := buildCatalog(root)
+	_, _, total, err := buildCatalog(root)
 	if err != nil {
 		log.Fatal(err)
 	}
-	_ = levels
 	fmt.Printf("Nekoda Forge Space is open\n  %s\n  %d games\n", listenURL(addr), total)
 	switch source {
 	case "env":
@@ -344,7 +355,7 @@ func (f *forge) home(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, next, http.StatusSeeOther)
 			return
 		}
-		levels, total, err := buildCatalog(f.root)
+		levels, years, total, err := buildCatalog(f.root)
 		if err != nil {
 			log.Printf("catalog: %v", err)
 			http.Error(w, "could not read the game library", http.StatusInternalServerError)
@@ -354,6 +365,7 @@ func (f *forge) home(w http.ResponseWriter, r *http.Request) {
 			Authed: true,
 			CSRF:   sess.csrf,
 			Levels: levels,
+			Years:  years,
 			Total:  total,
 		})
 		return
@@ -718,13 +730,14 @@ func within(root, target string) bool {
 	return top == "primary" || top == "secondary"
 }
 
-func buildCatalog(root string) ([]levelView, int, error) {
+func buildCatalog(root string) ([]levelView, []yearView, int, error) {
 	type key struct {
 		level string
 		topic string
 		sub   string
 	}
 	buckets := map[key][]gameView{}
+	var all []gameView
 	total := 0
 	for _, level := range []string{"primary", "secondary"} {
 		dir := filepath.Join(root, level)
@@ -771,21 +784,26 @@ func buildCatalog(root string) ([]levelView, int, error) {
 				kicker += " · " + sub
 			}
 			base := strings.TrimSuffix(name, filepath.Ext(name))
-			search := strings.ToLower(strings.Join([]string{title, detail, kicker, base}, " "))
+			grades, band, words := gradesFor(filePath, level)
+			search := strings.ToLower(strings.Join([]string{title, detail, kicker, base, band, grades, words}, " "))
 			k := key{level: level, topic: topic, sub: sub}
-			buckets[k] = append(buckets[k], gameView{
+			game := gameView{
 				Title:  title,
 				Detail: detail,
 				Href:   href,
 				Level:  level,
+				Grades: grades,
+				Band:   band,
 				Search: search,
 				Kicker: kicker,
-			})
+			}
+			buckets[k] = append(buckets[k], game)
+			all = append(all, game)
 			total++
 			return nil
 		})
 		if err != nil {
-			return nil, 0, err
+			return nil, nil, 0, err
 		}
 	}
 
@@ -852,7 +870,104 @@ func buildCatalog(root string) ([]levelView, int, error) {
 			Topics: topics,
 		})
 	}
-	return levels, total, nil
+	return levels, yearCatalog(all), total, nil
+}
+
+// gradesFor reads <meta name="grade" content="P2"> or content="P3-P5".
+// A single year stays available through the end of that stage: P2 means
+// P2–P6, and S2 means S2–S4. A written range stays closed.
+func gradesFor(filePath, stage string) (grades, band, words string) {
+	raw := readGrade(filePath)
+	if raw == "" {
+		return "", "", ""
+	}
+	grades, band, words, err := expandGrade(raw, stage)
+	if err != nil {
+		log.Printf("grade: %s: %v", filePath, err)
+		return "", "", ""
+	}
+	return grades, band, words
+}
+
+func expandGrade(raw, stage string) (grades, band, words string, err error) {
+	cleaned := strings.TrimSpace(raw)
+	cleaned = strings.ReplaceAll(cleaned, "–", "-")
+	cleaned = strings.ReplaceAll(cleaned, "—", "-")
+	cleaned = strings.ReplaceAll(cleaned, " ", "")
+	cleaned = strings.ToUpper(cleaned)
+	parts := strings.Split(cleaned, "-")
+	if cleaned == "" || (len(parts) != 1 && len(parts) != 2) {
+		return "", "", "", fmt.Errorf("unreadable grade %q", raw)
+	}
+	prefix, lo, err := parseYearToken(parts[0])
+	if err != nil {
+		return "", "", "", err
+	}
+	ceiling := 6
+	word := "primary"
+	if prefix == "S" {
+		ceiling = 4
+		word = "secondary"
+	}
+	hi := ceiling
+	if len(parts) == 2 {
+		prefix2, end, endErr := parseYearToken(parts[1])
+		if endErr != nil {
+			return "", "", "", endErr
+		}
+		if prefix2 != prefix {
+			return "", "", "", fmt.Errorf("grade %q mixes primary and secondary", raw)
+		}
+		hi = end
+	}
+	if (stage == "primary" && prefix != "P") || (stage == "secondary" && prefix != "S") {
+		return "", "", "", fmt.Errorf("grade %q does not match %s", raw, stage)
+	}
+	if lo < 1 || hi > ceiling || lo > hi {
+		return "", "", "", fmt.Errorf("grade %q is outside %s %d–%d", raw, word, 1, ceiling)
+	}
+	ids := make([]string, 0, hi-lo+1)
+	names := make([]string, 0, hi-lo+1)
+	for year := lo; year <= hi; year++ {
+		ids = append(ids, strings.ToLower(fmt.Sprintf("%s%d", prefix, year)))
+		names = append(names, fmt.Sprintf("%s %d", word, year))
+	}
+	if lo == hi {
+		band = fmt.Sprintf("%s%d", prefix, lo)
+	} else {
+		band = fmt.Sprintf("%s%d–%s%d", prefix, lo, prefix, hi)
+	}
+	return strings.Join(ids, " "), band, strings.Join(names, " "), nil
+}
+
+func parseYearToken(token string) (string, int, error) {
+	if len(token) != 2 || (token[0] != 'P' && token[0] != 'S') || token[1] < '1' || token[1] > '6' {
+		return "", 0, fmt.Errorf("unreadable grade %q", token)
+	}
+	return token[:1], int(token[1] - '0'), nil
+}
+
+func yearCatalog(games []gameView) []yearView {
+	counts := map[string]int{}
+	for _, game := range games {
+		for _, id := range strings.Fields(game.Grades) {
+			counts[id]++
+		}
+	}
+	years := make([]yearView, 0, 10)
+	for _, id := range []string{"p1", "p2", "p3", "p4", "p5", "p6", "s1", "s2", "s3", "s4"} {
+		stage := "primary"
+		if strings.HasPrefix(id, "s") {
+			stage = "secondary"
+		}
+		years = append(years, yearView{
+			ID:    id,
+			Name:  strings.ToUpper(id),
+			Stage: stage,
+			Count: counts[id],
+		})
+	}
+	return years
 }
 
 func topicLabel(slug string) string {
@@ -895,6 +1010,26 @@ func splitTitle(raw string) (string, string) {
 }
 
 func readTitle(filePath string) string {
+	m := titlePattern.FindStringSubmatch(readHead(filePath))
+	if m == nil {
+		return ""
+	}
+	return html.UnescapeString(strings.TrimSpace(m[1]))
+}
+
+func readGrade(filePath string) string {
+	tag := gradeMetaPattern.FindString(readHead(filePath))
+	if tag == "" {
+		return ""
+	}
+	m := metaContentPattern.FindStringSubmatch(tag)
+	if m == nil {
+		return ""
+	}
+	return strings.TrimSpace(m[1])
+}
+
+func readHead(filePath string) string {
 	f, err := os.Open(filePath)
 	if err != nil {
 		return ""
@@ -902,11 +1037,7 @@ func readTitle(filePath string) string {
 	defer f.Close()
 	buf := make([]byte, 12000)
 	n, _ := f.Read(buf)
-	m := titlePattern.FindSubmatch(buf[:n])
-	if m == nil {
-		return ""
-	}
-	return html.UnescapeString(strings.TrimSpace(string(m[1])))
+	return string(buf[:n])
 }
 
 func randomToken(n int) (string, error) {
