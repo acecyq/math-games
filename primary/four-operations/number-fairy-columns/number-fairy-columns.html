@@ -1,0 +1,2870 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="grade" content="P2-P4" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<title>Number-Fairy Columns: Carry &amp; Borrow Lab</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230c2e28'/%3E%3Cellipse cx='18' cy='34' rx='12' ry='8' fill='%237dffa8' opacity='0.8'/%3E%3Cellipse cx='46' cy='34' rx='12' ry='8' fill='%237dffa8' opacity='0.8'/%3E%3Ccircle cx='32' cy='30' r='10' fill='%23ffe1c4'/%3E%3Ccircle cx='32' cy='44' r='8' fill='%23ff6b9a'/%3E%3Ccircle cx='40' cy='40' r='5' fill='%23ffc14d'/%3E%3C/svg%3E" />
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: #071612;
+    overflow: hidden;
+    overscroll-behavior: none;
+    color: #f6f1e4;
+    font-family: "Avenir Next", "Trebuchet MS", "Segoe UI", sans-serif;
+  }
+  canvas {
+    display: block;
+    position: absolute;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: pointer;
+  }
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+</style>
+</head>
+<body>
+<canvas id="game" width="1280" height="800" aria-label="Number-Fairy Columns: Carry and Borrow Lab. Singapore Primary 2 to 4 vertical addition and subtraction. Choose players, difficulty, and mode, then power up each place-value column from ones to thousands."></canvas>
+<div id="live" class="sr" aria-live="polite"></div>
+<script>
+'use strict';
+
+const VW = 1280;
+const VH = 800;
+const FONT = '"Avenir Next", "Trebuchet MS", "Segoe UI", sans-serif';
+const INK = '#f6f1e4';
+const GOLD = '#ffc14d';
+const SAVE_KEY = 'number-fairy-columns-v1';
+const STAR_RACE = 5;
+const REDUCE = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const COLS = ['ONES', 'TENS', 'HUNDREDS', 'THOUSANDS'];
+const COL_SHORT = ['O', 'T', 'H', 'Th'];
+const COL_X = [250, 490, 730, 970];
+const FAIRY_Y = 214;
+const STEP_PTS = { easy: 90, medium: 120, hard: 160, extreme: 180 };
+
+const PILOTS = [
+  { name: 'P1', fairy: 'CRIMSON', color: '#ff4d5e', deep: '#9d1830', keys: ['1', '2', '3', '4'], borrow: 'B' },
+  { name: 'P2', fairy: 'AZURE', color: '#3aa0ff', deep: '#1357a8', keys: ['Q', 'W', 'E', 'R'], borrow: 'F' },
+  { name: 'P3', fairy: 'EMERALD', color: '#2ee59d', deep: '#0d7a4a', keys: ['U', 'I', 'O', 'P'], borrow: 'J' }
+];
+
+const KEY_CODES = {
+  Digit1: [0, 0], Digit2: [0, 1], Digit3: [0, 2], Digit4: [0, 3],
+  KeyQ: [1, 0], KeyW: [1, 1], KeyE: [1, 2], KeyR: [1, 3],
+  KeyU: [2, 0], KeyI: [2, 1], KeyO: [2, 2], KeyP: [2, 3]
+};
+
+const DIFFS = ['easy', 'medium', 'hard', 'extreme'];
+const DIFF_META = {
+  easy: {
+    name: 'EASY',
+    grade: 'P2',
+    role: 'Dewdrop Fairies',
+    blurb: '3-digit addition and subtraction with a single regroup. Work from Ones to Hundreds. One carry, or a borrow from the next fairy — never across a zero.'
+  },
+  medium: {
+    name: 'MEDIUM',
+    grade: 'P3',
+    role: 'Sunbeam Fairies',
+    blurb: '3- and 4-digit workings with two or more carries, and subtraction that renames across zeros (800 − 47, 303 − 117). The crystal chain must stay honest.'
+  },
+  hard: {
+    name: 'HARD',
+    grade: 'P3–4',
+    role: 'Starlight Fairies',
+    blurb: 'One glowing [ ? ] hides inside a vertical equation. Read the carry or borrow from Ones up to that column, then lock the missing digit.'
+  },
+  extreme: {
+    name: 'EXTREME',
+    grade: 'EXTREME',
+    role: 'Arch-Fae Grandmaster',
+    blurb: '4-digit blitz workings and two-box [ ? ] puzzles on a brisk timer. Consecutive clearings pay 2×, then 3×.'
+  }
+};
+
+const MODE_META = {
+  solo: 'One guardian, three fairy hearts, chase the workshop record.',
+  coop: 'Rotate columns together. One team score and shared hearts only — no individual scores.',
+  duel: 'Same working, fastest correct fairy wins the column. Own stars and lives. First to 5 stars.'
+};
+
+const G = {
+  scene: 'title',
+  playersN: 1,
+  mode: 'solo',
+  difficulty: 'easy',
+  muted: false,
+  history: [],
+  players: [],
+  turn: 0,
+  hearts: 3,
+  score: 0,
+  combo: 0,
+  clean: true,
+  columnsDone: 0,
+  solved: 0,
+  qNum: 0,
+  problem: null,
+  stepIndex: 0,
+  phase: 'digit',
+  blankAt: 0,
+  solvedBlanks: [],
+  options: [],
+  cells: [],
+  carryBadge: [0, 0, 0, 0],
+  time: 0,
+  timeLeft: 0,
+  elapsed: 0,
+  limit: 0,
+  hold: null,
+  feedback: null,
+  celebrate: 0,
+  matchOver: false,
+  roundHero: -1,
+  fizzle: 0,
+  shake: 0,
+  pop: null,
+  orbs: [],
+  parts: [],
+  floats: [],
+  hits: [],
+  hover: null,
+  pointer: { x: -1, y: -1 },
+  overReason: '',
+  newRecord: false,
+  fireflies: [],
+  best: {
+    solo: { easy: 0, medium: 0, hard: 0, extreme: 0 },
+    coop: { easy: 0, medium: 0, hard: 0, extreme: 0 }
+  }
+};
+
+const audio = {
+  ctx: null, master: null, music: null, sfx: null, noise: null, next: 0, step: 0
+};
+
+let canvas = null;
+let ctx = null;
+let live = null;
+const padPrev = [
+  { l: false, r: false, a: false },
+  { l: false, r: false, a: false },
+  { l: false, r: false, a: false }
+];
+
+function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+function rnd(a, b) {
+  if (b < a) return a;
+  return a + Math.floor(Math.random() * (b - a + 1));
+}
+function shuffle(list) {
+  const a = list.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = a[i];
+    a[i] = a[j];
+    a[j] = tmp;
+  }
+  return a;
+}
+function commas(n) {
+  const v = Math.round(n);
+  const s = String(Math.abs(v));
+  const parts = [];
+  for (let i = s.length; i > 0; i -= 3) parts.unshift(s.slice(Math.max(0, i - 3), i));
+  return (v < 0 ? '-' : '') + parts.join(',');
+}
+function vx(place) { return COL_X[3 - place]; }
+function say(msg) { if (live) live.textContent = msg; }
+
+function toDigits(n, len) {
+  const d = new Array(len);
+  let x = n;
+  for (let i = 0; i < len; i++) {
+    d[i] = x % 10;
+    x = Math.floor(x / 10);
+  }
+  return d;
+}
+function setDigit(n, col, digit) {
+  const pow = Math.pow(10, col);
+  const cur = Math.floor(n / pow) % 10;
+  return n - cur * pow + digit * pow;
+}
+function stepsValue(steps) {
+  let n = 0;
+  for (let i = 0; i < steps.length; i++) {
+    const s = steps[i];
+    if (s.kind === 'digit') n += s.answer * Math.pow(10, s.col);
+  }
+  return n;
+}
+
+function addSteps(aDigits, bDigits) {
+  const len = Math.max(aDigits.length, bDigits.length);
+  const steps = [];
+  let carry = 0;
+  for (let i = 0; i < len || (carry && i < 4); i++) {
+    if (i > 3) break;
+    const aPresent = i < aDigits.length;
+    const bPresent = i < bDigits.length;
+    const a = aPresent ? aDigits[i] : 0;
+    const b = bPresent ? bDigits[i] : 0;
+    const sum = a + b + carry;
+    steps.push({
+      kind: 'digit',
+      op: '+',
+      col: i,
+      a: a,
+      b: b,
+      aPresent: aPresent,
+      bPresent: bPresent,
+      carryIn: carry,
+      sum: sum,
+      answer: sum % 10,
+      carryOut: Math.floor(sum / 10),
+      pureCarry: !aPresent && !bPresent
+    });
+    carry = Math.floor(sum / 10);
+  }
+  if (carry) return null;
+  return steps;
+}
+
+function subSteps(aDigits, bDigits) {
+  const n = aDigits.length;
+  const top = aDigits.slice();
+  const b = new Array(n);
+  const bPresent = new Array(n);
+  for (let i = 0; i < n; i++) {
+    bPresent[i] = i < bDigits.length;
+    b[i] = bPresent[i] ? bDigits[i] : 0;
+  }
+  const bridge9 = new Array(n).fill(false);
+  const preLend = new Array(n).fill(null);
+  const lentTo = new Array(n).fill(-1);
+  const steps = [];
+
+  for (let i = 0; i < n; i++) {
+    const bot = b[i];
+    let received = false;
+    let beforeReceive = top[i];
+    if (top[i] < bot) {
+      let j = i + 1;
+      while (j < n && top[j] === 0) j++;
+      if (j >= n) return null;
+      const changes = [];
+      const sourceBefore = top[j];
+      preLend[j] = sourceBefore;
+      lentTo[j] = j - 1;
+      top[j] = sourceBefore - 1;
+      changes.push({ col: j, from: sourceBefore, to: top[j], role: 'source' });
+      for (let k = j - 1; k > i; k--) {
+        const from = top[k];
+        top[k] = 9;
+        bridge9[k] = true;
+        preLend[k] = 10;
+        lentTo[k] = k - 1;
+        changes.push({ col: k, from: from, via: 10, to: 9, role: 'bridge' });
+      }
+      beforeReceive = top[i];
+      top[i] = beforeReceive + 10;
+      received = true;
+      changes.push({ col: i, from: beforeReceive, to: top[i], role: 'receive' });
+      steps.push({
+        kind: 'borrow',
+        op: '-',
+        col: i,
+        bot: bot,
+        botPresent: bPresent[i],
+        topBefore: beforeReceive,
+        acrossZero: j > i + 1,
+        changes: changes
+      });
+    }
+    const used = top[i];
+    const answer = used - bot;
+    if (answer < 0 || answer > 9) return null;
+    steps.push({
+      kind: 'digit',
+      op: '-',
+      col: i,
+      topUsed: used,
+      originalDigit: aDigits[i],
+      beforeReceive: beforeReceive,
+      bot: bot,
+      botPresent: bPresent[i],
+      answer: answer,
+      bridge9: bridge9[i],
+      preLend: preLend[i],
+      lentTo: lentTo[i],
+      received: received
+    });
+  }
+  return steps;
+}
+
+function packColumns(op, a, b, aLen, bLen) {
+  if (op === '-' && (b >= a || bLen > aLen)) return null;
+  if (op === '+' && a + b > 9999) return null;
+  const aDigits = toDigits(a, aLen);
+  const bDigits = toDigits(b, bLen);
+  const steps = op === '+' ? addSteps(aDigits, bDigits) : subSteps(aDigits, bDigits);
+  if (!steps || !steps.length) return null;
+  const sum = op === '+' ? a + b : a - b;
+  if (stepsValue(steps) !== sum) return null;
+  if (steps.some(function (s) { return s.col > 3; })) return null;
+  const sLen = String(sum).length;
+  return {
+    kind: 'columns',
+    op: op,
+    a: a,
+    b: b,
+    sum: sum,
+    aLen: aLen,
+    bLen: bLen,
+    sLen: sLen,
+    aDigits: aDigits,
+    bDigits: bDigits,
+    sumDigits: toDigits(sum, sLen),
+    steps: steps,
+    sig: op + ':' + a + ':' + b
+  };
+}
+
+function carryEvents(p) {
+  let n = 0;
+  for (let i = 0; i < p.steps.length; i++) if (p.steps[i].carryOut > 0) n++;
+  return n;
+}
+function borrowEvents(p) {
+  return p.steps.filter(function (s) { return s.kind === 'borrow'; });
+}
+
+function forceEasyAdd() {
+  const ao = rnd(5, 9);
+  const bo = rnd(10 - ao, 9);
+  const at = rnd(0, 4);
+  const bt = rnd(0, 8 - at);
+  const ah = rnd(1, 4);
+  const bh = rnd(1, 9 - ah);
+  return packColumns('+', ah * 100 + at * 10 + ao, bh * 100 + bt * 10 + bo, 3, 3);
+}
+function forceEasySub() {
+  const oTop = rnd(0, 7);
+  const oBot = rnd(oTop + 1, 9);
+  const tTop = rnd(1, 8);
+  const tBot = rnd(0, tTop - 1);
+  const hTop = rnd(1, 9);
+  const hBot = rnd(0, hTop);
+  const a = hTop * 100 + tTop * 10 + oTop;
+  const b = hBot * 100 + tBot * 10 + oBot;
+  const p = packColumns('-', a, b, 3, 3);
+  return p || packColumns('-', 342, 128, 3, 3);
+}
+function forceMedAdd() {
+  const ao = rnd(5, 9);
+  const bo = rnd(10 - ao, 9);
+  const at = rnd(5, 9);
+  const bt = rnd(Math.max(0, 9 - at), 9);
+  const ah = rnd(0, 3);
+  const bh = rnd(0, 4);
+  const ath = rnd(1, 4);
+  const bth = rnd(1, 4);
+  const a = ath * 1000 + ah * 100 + at * 10 + ao;
+  const b = bth * 1000 + bh * 100 + bt * 10 + bo;
+  return packColumns('+', a, b, 4, 4) || packColumns('+', 1786, 2567, 4, 4);
+}
+function forceMedSub() {
+  const h = rnd(2, 9);
+  const tBot = rnd(1, 8);
+  const oBot = rnd(1, 9);
+  const p = packColumns('-', h * 100, tBot * 10 + oBot, 3, 2);
+  return p || packColumns('-', 800, 47, 3, 2);
+}
+function forceExAdd() {
+  return forceMedAdd();
+}
+function forceExSub() {
+  const th = rnd(3, 9);
+  const h = 0;
+  const t = rnd(1, 8);
+  const o = rnd(0, 7);
+  const oBot = rnd(o + 1, 9);
+  const tBot = rnd(0, t - 1);
+  const hBot = rnd(0, 5);
+  const thBot = rnd(1, th - 1);
+  const a = th * 1000 + h * 100 + t * 10 + o;
+  const b = thBot * 1000 + hBot * 100 + tBot * 10 + oBot;
+  const p = packColumns('-', a, b, 4, 4);
+  return p || packColumns('-', 5003, 1267, 4, 4);
+}
+
+function genEasyAdd() {
+  for (let t = 0; t < 80; t++) {
+    const a = rnd(100, 899);
+    const b = rnd(100, 899);
+    const p = packColumns('+', a, b, 3, 3);
+    if (!p) continue;
+    if (carryEvents(p) !== 1) continue;
+    return p;
+  }
+  return forceEasyAdd();
+}
+function genEasySub() {
+  for (let t = 0; t < 120; t++) {
+    const a = rnd(200, 999);
+    const two = Math.random() < 0.42;
+    const bMin = two ? 10 : 100;
+    const bMax = two ? Math.min(99, a - 1) : a - 1;
+    if (bMax < bMin) continue;
+    const b = rnd(bMin, bMax);
+    const bLen = b >= 100 ? 3 : 2;
+    const p = packColumns('-', a, b, 3, bLen);
+    if (!p) continue;
+    const borrows = borrowEvents(p);
+    if (borrows.length < 1 || borrows.length > 2) continue;
+    if (borrows.some(function (s) { return s.acrossZero; })) continue;
+    return p;
+  }
+  return forceEasySub();
+}
+function genMedAdd() {
+  for (let t = 0; t < 100; t++) {
+    const four = Math.random() < 0.62;
+    const aLen = four ? 4 : 3;
+    const bLen = four ? (Math.random() < 0.75 ? 4 : 3) : 3;
+    const a = rnd(Math.pow(10, aLen - 1), Math.pow(10, aLen) - 1);
+    const bHi = Math.min(Math.pow(10, bLen) - 1, 9999 - a);
+    const bLo = Math.pow(10, bLen - 1);
+    if (bHi < bLo) continue;
+    const b = rnd(bLo, bHi);
+    const p = packColumns('+', a, b, aLen, bLen);
+    if (!p) continue;
+    if (carryEvents(p) < 2) continue;
+    return p;
+  }
+  return forceMedAdd();
+}
+function genMedSub() {
+  const wantAcross = Math.random() < 0.58;
+  for (let t = 0; t < 160; t++) {
+    const aLen = Math.random() < 0.42 ? 3 : 4;
+    const a = rnd(Math.pow(10, aLen - 1), Math.pow(10, aLen) - 1);
+    const bLen = Math.random() < 0.28 && aLen > 2 ? aLen - 1 : aLen;
+    const bHi = Math.min(Math.pow(10, bLen) - 1, a - 1);
+    const bLo = Math.pow(10, bLen - 1);
+    if (bHi < bLo) continue;
+    const b = rnd(bLo, bHi);
+    const p = packColumns('-', a, b, aLen, bLen);
+    if (!p) continue;
+    const borrows = borrowEvents(p);
+    if (!borrows.length) continue;
+    const across = borrows.some(function (s) { return s.acrossZero; });
+    if (wantAcross && !across) continue;
+    if (!wantAcross && borrows.length < 2) continue;
+    return p;
+  }
+  return forceMedSub();
+}
+function genExAdd() {
+  for (let t = 0; t < 80; t++) {
+    const a = rnd(1000, 8500);
+    if (9999 - a < 1000) continue;
+    const b = rnd(1000, 9999 - a);
+    const p = packColumns('+', a, b, 4, 4);
+    if (!p) continue;
+    if (carryEvents(p) < 2) continue;
+    return p;
+  }
+  return forceExAdd();
+}
+function genExSub() {
+  for (let t = 0; t < 140; t++) {
+    const a = rnd(1200, 9999);
+    const bLen = Math.random() < 0.22 ? 3 : 4;
+    const bHi = Math.min(Math.pow(10, bLen) - 1, a - 1);
+    const bLo = Math.pow(10, bLen - 1);
+    if (bHi < bLo) continue;
+    const b = rnd(bLo, bHi);
+    const p = packColumns('-', a, b, 4, bLen);
+    if (!p) continue;
+    const borrows = borrowEvents(p);
+    if (borrows.length < 2 && !borrows.some(function (s) { return s.acrossZero; })) continue;
+    return p;
+  }
+  return forceExSub();
+}
+function genAnyRegroup() {
+  for (let t = 0; t < 50; t++) {
+    if (Math.random() < 0.5) {
+      const aLen = Math.random() < 0.5 ? 3 : 4;
+      const bLen = Math.random() < 0.28 && aLen > 2 ? aLen - 1 : aLen;
+      const a = rnd(Math.pow(10, aLen - 1), Math.pow(10, aLen) - 1);
+      const bHi = Math.min(Math.pow(10, bLen) - 1, 9999 - a);
+      const bLo = Math.pow(10, bLen - 1);
+      if (bHi < bLo) continue;
+      const p = packColumns('+', a, rnd(bLo, bHi), aLen, bLen);
+      if (p && carryEvents(p) >= 1) return p;
+    } else {
+      const aLen = Math.random() < 0.55 ? 3 : 4;
+      const a = rnd(Math.pow(10, aLen - 1) + 15, Math.pow(10, aLen) - 1);
+      const bLen = Math.random() < 0.3 && aLen > 2 ? aLen - 1 : aLen;
+      const bHi = Math.min(Math.pow(10, bLen) - 1, a - 1);
+      const bLo = Math.pow(10, bLen - 1);
+      if (bHi < bLo) continue;
+      const p = packColumns('-', a, rnd(bLo, bHi), aLen, bLen);
+      if (p && borrowEvents(p).length >= 1) return p;
+    }
+  }
+  return Math.random() < 0.5 ? forceEasyAdd() : forceMedSub();
+}
+
+function digitOf(problem, blank) {
+  if (blank.which === 'a') return problem.aDigits[blank.col];
+  if (blank.which === 'b') return problem.bDigits[blank.col];
+  return problem.sumDigits[blank.col];
+}
+function blankKey(blank) { return blank.which + ':' + blank.col; }
+function isHidden(problem, which, col) {
+  if (!problem.blanks) return false;
+  const key = which + ':' + col;
+  if (G.solvedBlanks && G.solvedBlanks.indexOf(key) >= 0) return false;
+  for (let i = 0; i < problem.blanks.length; i++) {
+    if (problem.blanks[i].which === which && problem.blanks[i].col === col) return true;
+  }
+  return false;
+}
+function wasBlank(problem, which, col) {
+  if (!problem.blanks) return false;
+  for (let i = 0; i < problem.blanks.length; i++) {
+    if (problem.blanks[i].which === which && problem.blanks[i].col === col) return true;
+  }
+  return false;
+}
+
+function validLens(a, b, s, base) {
+  const aLo = Math.pow(10, base.aLen - 1);
+  const bLo = Math.pow(10, base.bLen - 1);
+  const sLo = Math.pow(10, base.sLen - 1);
+  if (a < aLo || a >= aLo * 10) return false;
+  if (b < bLo || b >= bLo * 10) return false;
+  if (s < sLo || s >= sLo * 10) return false;
+  if (base.op === '-' && a < b) return false;
+  return true;
+}
+function solutions(base, blanks) {
+  const found = [];
+  const leading = blanks.map(function (bl) {
+    const len = bl.which === 'a' ? base.aLen : bl.which === 'b' ? base.bLen : base.sLen;
+    return bl.col === len - 1;
+  });
+  function rec(i, vals) {
+    if (found.length > 1) return;
+    if (i === blanks.length) {
+      let a = base.a;
+      let b = base.b;
+      let s = base.sum;
+      for (let k = 0; k < blanks.length; k++) {
+        const bl = blanks[k];
+        if (bl.which === 'a') a = setDigit(a, bl.col, vals[k]);
+        else if (bl.which === 'b') b = setDigit(b, bl.col, vals[k]);
+        else s = setDigit(s, bl.col, vals[k]);
+      }
+      const ok = validLens(a, b, s, base) && ((base.op === '+' && a + b === s) || (base.op === '-' && a - b === s));
+      if (ok) found.push(vals.slice());
+      return;
+    }
+    const start = leading[i] ? 1 : 0;
+    for (let d = start; d <= 9; d++) {
+      vals[i] = d;
+      rec(i + 1, vals);
+    }
+  }
+  rec(0, []);
+  return found;
+}
+
+function prevCarrySentence(facts, col) {
+  if (col <= 0) return '';
+  const p = facts[col - 1];
+  if (!p) return '';
+  if (p.op === '+') {
+    const bits = [];
+    if (p.carryIn) bits.push(String(p.carryIn));
+    bits.push(String(p.a));
+    bits.push(String(p.b));
+    return COLS[col - 1] + ' column (' + bits.join(' + ') + ' = ' + p.total + ')';
+  }
+  return COLS[col - 1] + ' column';
+}
+
+function additionFacts(problem) {
+  const facts = [];
+  let carry = 0;
+  const n = Math.max(problem.aLen, problem.bLen, problem.sLen, 1);
+  for (let c = 0; c < n && c < 4; c++) {
+    const a = c < problem.aLen ? problem.aDigits[c] : 0;
+    const b = c < problem.bLen ? problem.bDigits[c] : 0;
+    const total = a + b + carry;
+    facts.push({
+      op: '+',
+      col: c,
+      a: a,
+      b: b,
+      aPresent: c < problem.aLen,
+      bPresent: c < problem.bLen,
+      s: c < problem.sLen ? problem.sumDigits[c] : 0,
+      carryIn: carry,
+      total: total,
+      answer: total % 10,
+      carryOut: Math.floor(total / 10)
+    });
+    carry = Math.floor(total / 10);
+  }
+  return facts;
+}
+function subtractionFacts(problem) {
+  const facts = [];
+  if (!problem.steps) return facts;
+  for (let i = 0; i < problem.steps.length; i++) {
+    const s = problem.steps[i];
+    if (s.kind === 'digit') facts[s.col] = s;
+  }
+  return facts;
+}
+
+function naiveForBlank(problem, blank) {
+  const correct = digitOf(problem, blank);
+  if (problem.op === '+') {
+    const facts = additionFacts(problem);
+    const f = facts[blank.col];
+    if (!f) return null;
+    let naive = null;
+    let tip = '';
+    if (blank.which === 's') {
+      naive = (f.a + f.b) % 10;
+      if (f.carryIn) {
+        tip = 'Remember the +' + f.carryIn + ' carried from the ' + prevCarrySentence(facts, blank.col) + '! Since ' + f.carryIn + ' + ' + f.a + ' + ' + f.b + ' = ' + f.total + ', the missing digit is ' + correct + ', not ' + naive + '!';
+      }
+    } else if (blank.which === 'a' || blank.which === 'b') {
+      const other = blank.which === 'a' ? f.b : f.a;
+      naive = (f.s - other + 10) % 10;
+      const shownOther = other;
+      if (f.carryIn) {
+        tip = 'Remember the +' + f.carryIn + ' carried from the ' + prevCarrySentence(facts, blank.col) + '! Since ' + f.carryIn + ' + ' + (blank.which === 'a' ? '[?]' : f.a) + ' + ' + (blank.which === 'b' ? '[?]' : f.b) + ' = ' + f.total + ', the missing digit is ' + correct + ', not ' + naive + '!';
+        if (blank.which === 'a') {
+          tip = 'Remember the +' + f.carryIn + ' carried from the ' + prevCarrySentence(facts, blank.col) + '! Since ' + f.carryIn + ' + [?] + ' + shownOther + ' = ' + f.total + ', the missing digit is ' + correct + ', not ' + naive + '!';
+        } else {
+          tip = 'Remember the +' + f.carryIn + ' carried from the ' + prevCarrySentence(facts, blank.col) + '! Since ' + f.carryIn + ' + ' + shownOther + ' + [?] = ' + f.total + ', the missing digit is ' + correct + ', not ' + naive + '!';
+        }
+      }
+    }
+    if (naive == null || naive === correct || naive < 0 || naive > 9) return null;
+    if (!tip) tip = COLS[blank.col] + ': the column total is ' + f.total + ', so [?] = ' + correct + ', not ' + naive + '.';
+    return { digit: naive, tip: tip };
+  }
+  const facts = subtractionFacts(problem);
+  const step = facts[blank.col];
+  if (!step) return null;
+  const right = COLS[Math.max(0, step.col - 1)];
+  const neighbor = step.lentTo >= 0 ? COLS[step.lentTo] : right;
+  if (blank.which === 's') {
+    if (step.bot > step.beforeReceive) {
+      const d = step.bot - step.beforeReceive;
+      if (d !== correct && d >= 0 && d <= 9) {
+        return {
+          digit: d,
+          tip: 'Never subtract bottom minus top! Since ' + step.beforeReceive + ' is smaller than ' + step.bot + ', borrow 1 ten (' + step.topUsed + ' − ' + step.bot + ' = ' + correct + ')!'
+        };
+      }
+    }
+    if (step.bridge9 && step.bot <= 10) {
+      const d = 10 - step.bot;
+      if (d !== correct && d >= 0 && d <= 9) {
+        return {
+          digit: d,
+          tip: 'After the ' + COLS[step.col] + ' Fairy lent 1 crystal to the ' + right + ' Fairy, her 10 became 9! So in the ' + COLS[step.col] + ' column, 9 − ' + step.bot + ' = ' + correct + '!'
+        };
+      }
+    }
+    if (!step.received && !step.bridge9 && step.preLend != null && step.bot <= step.preLend) {
+      const d = step.preLend - step.bot;
+      if (d !== correct && d >= 0 && d <= 9) {
+        return {
+          digit: d,
+          tip: 'The ' + COLS[step.col] + ' Fairy lent 1 crystal to the ' + neighbor + ' Fairy, so her power dropped from ' + step.preLend + ' to ' + step.topUsed + '! ' + step.topUsed + ' − ' + step.bot + ' = ' + correct + '.'
+        };
+      }
+    }
+  }
+  if (blank.which === 'a' && step.preLend != null && !step.received && step.preLend - 1 === step.topUsed) {
+    const d = step.topUsed;
+    if (d !== correct && d >= 0 && d <= 9) {
+      return {
+        digit: d,
+        tip: 'The ' + COLS[step.col] + ' Fairy lent 1 crystal to the ' + neighbor + ' Fairy, so her power dropped from ' + correct + ' to ' + step.topUsed + '! The printed digit is ' + correct + ', not ' + d + '.'
+      };
+    }
+  }
+  if (blank.which === 'b' && step.answer <= step.originalDigit) {
+    const d = step.originalDigit - step.answer;
+    if (d !== correct && d >= 0 && d <= 9 && !step.received) {
+      return {
+        digit: d,
+        tip: 'Read the renamed crystal. ' + step.topUsed + ' − [?] = ' + step.answer + ', so [?] = ' + correct + ', not ' + d + '.'
+      };
+    }
+  }
+  return null;
+}
+
+function genericMissTip(problem, blank, correct, wrong) {
+  if (problem.op === '+') {
+    const facts = additionFacts(problem);
+    const f = facts[blank.col];
+    if (!f) return 'The missing digit is ' + correct + ', not ' + wrong + '.';
+    return COLS[blank.col] + ' column totals ' + f.total + '. The missing digit is ' + correct + ', not ' + wrong + '.';
+  }
+  const facts = subtractionFacts(problem);
+  const step = facts[blank.col];
+  if (!step) return 'The missing digit is ' + correct + ', not ' + wrong + '.';
+  if (blank.which === 's') return step.topUsed + ' − ' + step.bot + ' = ' + correct + ', not ' + wrong + '.';
+  if (blank.which === 'a') return 'The printed ' + COLS[blank.col] + ' digit is ' + correct + ', not ' + wrong + '. After renaming, the fairy uses ' + step.topUsed + '.';
+  return 'The lower ' + COLS[blank.col] + ' digit is ' + correct + ', not ' + wrong + '.';
+}
+
+function pushTrap(traps, used, digit, tip) {
+  if (!Number.isInteger(digit) || digit < 0 || digit > 9 || used.has(digit)) return;
+  used.add(digit);
+  traps.push({ digit: digit, correct: false, tip: tip });
+}
+
+function optionsForDigit(step) {
+  const correct = step.answer;
+  const traps = [];
+  const used = new Set([correct]);
+  const colName = COLS[step.col];
+  if (step.op === '+') {
+    if (step.carryIn) {
+      const forget = (step.a + step.b) % 10;
+      const bits = [];
+      if (step.carryIn) bits.push(String(step.carryIn));
+      if (step.aPresent) bits.push(String(step.a));
+      if (step.bPresent) bits.push(String(step.b));
+      pushTrap(traps, used, forget, 'Remember the +' + step.carryIn + ' carried in! ' + bits.join(' + ') + ' = ' + step.sum + '. The fairy keeps ' + correct + (step.carryOut ? ' and carries +' + step.carryOut : '') + ', not ' + forget + '.');
+    }
+    if (step.sum >= 10) {
+      pushTrap(traps, used, step.carryOut, step.sum + ' is more than 9. Keep the ones digit ' + correct + ' and carry +' + step.carryOut + '. Don\'t write the carry as this column\'s crystal.');
+    }
+    if (!step.carryIn && step.sum <= 9) {
+      const diff = Math.abs(step.a - step.b);
+      pushTrap(traps, used, diff, 'This column is addition, not subtraction. ' + step.a + ' + ' + step.b + ' = ' + correct + '.');
+    }
+    pushTrap(traps, used, (correct + 1) % 10, bitsEquation(step) + ' The fairy keeps ' + correct + '.');
+    pushTrap(traps, used, (correct + 9) % 10, bitsEquation(step) + ' The fairy keeps ' + correct + '.');
+  } else {
+    const right = COLS[Math.max(0, step.col - 1)];
+    const neighbor = step.lentTo >= 0 ? COLS[step.lentTo] : right;
+    if (step.bot > step.beforeReceive) {
+      pushTrap(traps, used, step.bot - step.beforeReceive, 'Never subtract bottom minus top! Since ' + step.beforeReceive + ' is smaller than ' + step.bot + ', borrow 1 ten (' + step.topUsed + ' − ' + step.bot + ' = ' + correct + ')!');
+    }
+    if (step.bridge9) {
+      const trap = 10 - step.bot;
+      pushTrap(traps, used, trap, 'After the ' + colName + ' Fairy lent 1 crystal to the ' + right + ' Fairy, her 10 became 9! So in the ' + colName + ' column, 9 − ' + step.bot + ' = ' + correct + '!');
+    }
+    if (!step.received && !step.bridge9 && step.preLend != null && step.preLend !== step.topUsed && step.bot <= step.preLend) {
+      const dropped = step.preLend + ' to ' + step.topUsed;
+      const tail = (step.bot === 0 && step.topUsed === correct)
+        ? 'The ' + colName + ' Fairy lent 1 crystal to the ' + neighbor + ' Fairy, so her power dropped from ' + dropped + '!'
+        : 'The ' + colName + ' Fairy lent 1 crystal to the ' + neighbor + ' Fairy, so her power dropped from ' + dropped + '! ' + step.topUsed + ' − ' + step.bot + ' = ' + correct + '.';
+      pushTrap(traps, used, step.preLend - step.bot, tail);
+    }
+    if (step.received && step.originalDigit >= step.bot && (step.originalDigit - step.bot) !== correct) {
+      pushTrap(traps, used, step.originalDigit - step.bot, 'You borrowed, so the ' + colName + ' Fairy holds ' + step.topUsed + ', not ' + step.originalDigit + '. ' + step.topUsed + ' − ' + step.bot + ' = ' + correct + '.');
+    }
+    pushTrap(traps, used, (correct + 1) % 10, step.topUsed + ' − ' + step.bot + ' = ' + correct + '. Check this crystal again.');
+    pushTrap(traps, used, (correct + 9) % 10, step.topUsed + ' − ' + step.bot + ' = ' + correct + '.');
+  }
+  let guard = 0;
+  while (traps.length < 3 && guard < 12) {
+    pushTrap(traps, used, (correct + 2 + guard) % 10, fallbackTip(step));
+    guard++;
+  }
+  return shuffle([{ digit: correct, correct: true, tip: '' }].concat(traps.slice(0, 3)));
+}
+function bitsEquation(step) {
+  const bits = [];
+  if (step.carryIn) bits.push(String(step.carryIn));
+  if (step.aPresent) bits.push(String(step.a));
+  if (step.bPresent) bits.push(String(step.b));
+  if (!bits.length) bits.push(String(step.carryIn || 0));
+  return bits.join(' + ') + ' = ' + step.sum + '.';
+}
+function fallbackTip(step) {
+  if (step.op === '+') return bitsEquation(step) + ' Keep ' + step.answer + (step.carryOut ? ', carry +' + step.carryOut + '.' : '.');
+  return step.topUsed + ' − ' + step.bot + ' = ' + step.answer + '.';
+}
+
+function optionsForBlank(problem, blank) {
+  const correct = digitOf(problem, blank);
+  const traps = [];
+  const used = new Set([correct]);
+  const naive = naiveForBlank(problem, blank);
+  if (naive) pushTrap(traps, used, naive.digit, naive.tip);
+  pushTrap(traps, used, (correct + 1) % 10, genericMissTip(problem, blank, correct, (correct + 1) % 10));
+  pushTrap(traps, used, (correct + 9) % 10, genericMissTip(problem, blank, correct, (correct + 9) % 10));
+  let guard = 0;
+  while (traps.length < 3 && guard < 12) {
+    const d = (correct + 2 + guard) % 10;
+    pushTrap(traps, used, d, genericMissTip(problem, blank, correct, d));
+    guard++;
+  }
+  return shuffle([{ digit: correct, correct: true, tip: '' }].concat(traps.slice(0, 3)));
+}
+
+function finishMissing(base, blanks) {
+  const ordered = blanks.slice().sort(function (p, q) {
+    if (p.col !== q.col) return p.col - q.col;
+    const rank = { a: 0, b: 1, s: 2 };
+    return rank[p.which] - rank[q.which];
+  });
+  return {
+    kind: 'missing',
+    op: base.op,
+    a: base.a,
+    b: base.b,
+    sum: base.sum,
+    aLen: base.aLen,
+    bLen: base.bLen,
+    sLen: base.sLen,
+    aDigits: base.aDigits,
+    bDigits: base.bDigits,
+    sumDigits: base.sumDigits,
+    steps: base.steps,
+    blanks: ordered,
+    sig: base.op + ':' + base.a + ':' + base.b + '|' + ordered.map(blankKey).join(',')
+  };
+}
+
+function tryBlank(base, count) {
+  if (!base) return null;
+  const positions = [];
+  for (let c = 0; c < base.aLen; c++) positions.push({ which: 'a', col: c });
+  for (let c = 0; c < base.bLen; c++) positions.push({ which: 'b', col: c });
+  for (let c = 0; c < base.sLen; c++) positions.push({ which: 's', col: c });
+  const order = shuffle(positions);
+  if (count === 1) {
+    let plain = null;
+    for (let i = 0; i < order.length; i++) {
+      const blanks = [order[i]];
+      if (solutions(base, blanks).length !== 1) continue;
+      const naive = naiveForBlank(base, blanks[0]);
+      if (naive && naive.digit !== digitOf(base, blanks[0])) return finishMissing(base, blanks);
+      if (!plain) plain = blanks;
+    }
+    if (plain) return finishMissing(base, plain);
+    return null;
+  }
+  let tries = 0;
+  let plain = null;
+  for (let i = 0; i < order.length; i++) {
+    for (let j = i + 1; j < order.length; j++) {
+      if (tries++ > 36) break;
+      const blanks = [order[i], order[j]];
+      if (solutions(base, blanks).length !== 1) continue;
+      const interesting = blanks.some(function (bl) {
+        const n = naiveForBlank(base, bl);
+        return n && n.digit !== digitOf(base, bl);
+      });
+      if (interesting) return finishMissing(base, blanks);
+      if (!plain) plain = blanks;
+    }
+  }
+  if (plain) return finishMissing(base, plain);
+  return null;
+}
+
+function genMissing(count) {
+  for (let t = 0; t < 18; t++) {
+    const base = genAnyRegroup();
+    const p = tryBlank(base, count);
+    if (p) return p;
+  }
+  if (count === 1) {
+    const base = packColumns('+', 4878, 1153, 4, 4);
+    return finishMissing(base, [{ which: 'b', col: 2 }]);
+  }
+  const base = packColumns('-', 722, 462, 3, 3);
+  const dual = finishMissing(base, [{ which: 'a', col: 1 }, { which: 'b', col: 2 }]);
+  if (dual && solutions(base, dual.blanks).length === 1) return dual;
+  const base2 = packColumns('-', 500, 306, 3, 3);
+  return finishMissing(base2, [{ which: 'a', col: 0 }, { which: 'b', col: 2 }]);
+}
+
+function makeProblem(diff) {
+  if (diff === 'easy') return Math.random() < 0.5 ? genEasyAdd() : genEasySub();
+  if (diff === 'medium') return Math.random() < 0.5 ? genMedAdd() : genMedSub();
+  if (diff === 'hard') return genMissing(1);
+  const r = Math.random();
+  if (r < 0.42) return Math.random() < 0.5 ? genExAdd() : genExSub();
+  if (r < 0.7) return genMissing(1);
+  return genMissing(2);
+}
+
+function deal() {
+  let fallback = null;
+  for (let i = 0; i < 16; i++) {
+    const p = makeProblem(G.difficulty);
+    if (!p) continue;
+    if (!fallback) fallback = p;
+    if (G.history.indexOf(p.sig) >= 0) continue;
+    G.history.push(p.sig);
+    if (G.history.length > 8) G.history.shift();
+    return p;
+  }
+  if (!fallback) fallback = G.difficulty === 'hard' || G.difficulty === 'extreme' ? genMissing(1) : forceEasyAdd();
+  G.history.push(fallback.sig);
+  if (G.history.length > 8) G.history.shift();
+  return fallback;
+}
+
+function mult() {
+  if (G.difficulty !== 'extreme' || G.mode === 'duel') return 1;
+  if (G.combo >= 3) return 3;
+  if (G.combo >= 1) return 2;
+  return 1;
+}
+function timeLimitFor(problem) {
+  if (G.difficulty === 'easy') return 0;
+  if (G.difficulty === 'medium') return 75;
+  if (G.difficulty === 'hard') return 42;
+  if (problem && problem.kind === 'missing') return problem.blanks.length === 2 ? 36 : 22;
+  return 30;
+}
+function speedBonus() {
+  if (!G.limit) return 40;
+  return Math.round(40 + clamp(G.timeLeft / G.limit, 0, 1) * 90);
+}
+
+function curStep() {
+  if (!G.problem || G.problem.kind !== 'columns') return null;
+  return G.problem.steps[G.stepIndex] || null;
+}
+function digitStepAfterBorrow() {
+  const steps = G.problem.steps;
+  if (G.stepIndex + 1 < steps.length && steps[G.stepIndex + 1].kind === 'digit') return steps[G.stepIndex + 1];
+  return null;
+}
+
+function buildCells(p) {
+  const cells = [];
+  let maxC = Math.max(p.aLen, p.bLen, p.sLen) - 1;
+  if (p.steps) p.steps.forEach(function (s) { if (s.col > maxC) maxC = s.col; });
+  for (let c = 0; c < 4; c++) {
+    cells[c] = {
+      scratch: null,
+      scratch2: null,
+      main: c < p.aLen ? String(p.aDigits[c]) : '',
+      answer: null,
+      used: c <= maxC
+    };
+  }
+  return cells;
+}
+function applyBorrow(step) {
+  step.changes.forEach(function (ch) {
+    const cell = G.cells[ch.col];
+    if (ch.role === 'bridge') {
+      cell.scratch = String(ch.from);
+      cell.scratch2 = '10';
+      cell.main = '9';
+      return;
+    }
+    if (cell.scratch == null) cell.scratch = String(ch.from);
+    else cell.scratch2 = String(ch.from);
+    cell.main = String(ch.to);
+  });
+}
+
+function columnPrompt() {
+  const p = G.problem;
+  if (!p) return '';
+  if (G.hold && G.hold.then === 'toDigit') return 'The borrowed crystal is flying across the columns.';
+  if (G.hold && G.hold.then === 'advance') return 'Crystal locked. The next fairy wakes on the left.';
+  if (p.kind === 'missing') return missingPrompt();
+  const s = curStep();
+  if (!s) return '';
+  if (s.kind === 'borrow') {
+    const name = COLS[s.col];
+    if (s.acrossZero) {
+      return name + ' holds ' + s.topBefore + ', but ' + s.bot + ' crystals are required. Borrow +10 across the zero — the left fairy passes a crystal through.';
+    }
+    return name + ' holds ' + s.topBefore + ', which is smaller than ' + s.bot + '. Tap BORROW +10 before you choose the digit.';
+  }
+  if (s.op === '+') {
+    if (s.pureCarry) return 'A carried +' + s.carryIn + ' flies in from ' + COLS[s.col - 1] + '. What crystal does ' + COLS[s.col] + ' keep?';
+    const bits = [];
+    if (s.carryIn) bits.push('+' + s.carryIn + ' carry');
+    const expr = [];
+    if (s.aPresent) expr.push(String(s.a));
+    if (s.bPresent) expr.push(String(s.b));
+    let line = COLS[s.col] + ' COLUMN: ' + expr.join(' + ');
+    if (s.carryIn) line += ', plus the carried +' + s.carryIn;
+    return line + '. What digit does the fairy keep?';
+  }
+  const botLabel = s.botPresent || s.bot === 0 ? String(s.bot) : '0';
+  return COLS[s.col] + ' COLUMN: ' + s.topUsed + ' − ' + botLabel + '. What digit does the fairy keep?';
+}
+function missingPrompt() {
+  const p = G.problem;
+  const blank = p.blanks[G.blankAt];
+  if (!blank) return '';
+  const place = whereName(blank);
+  return 'Find the ' + COLS[blank.col] + ' digit ' + place + '. ' + chainText(p, blank);
+}
+function whereName(blank) {
+  if (blank.which === 'a') return 'in the top number';
+  if (blank.which === 'b') return 'in the lower number';
+  return 'in the answer';
+}
+function chainText(p, active) {
+  if (p.op === '+') {
+    const facts = additionFacts(p);
+    let carry = 0;
+    const parts = [];
+    for (let c = 0; c <= active.col && c < facts.length; c++) {
+      const f = facts[c];
+      const aH = isHidden(p, 'a', c);
+      const bH = isHidden(p, 'b', c);
+      const sH = isHidden(p, 's', c);
+      if (c < active.col && !aH && !bH && !sH) {
+        const bits = [];
+        if (f.carryIn) bits.push(String(f.carryIn));
+        bits.push(String(f.a));
+        bits.push(String(f.b));
+        parts.push(COL_SHORT[c] + ' ' + bits.join('+') + '=' + f.total + ' keep ' + f.answer);
+        carry = f.carryOut;
+      } else {
+        const bits = [];
+        if (carry || f.carryIn) bits.push(String(c < active.col ? f.carryIn : carry || f.carryIn));
+        bits.push(aH ? '[?]' : String(f.a));
+        bits.push(bH ? '[?]' : String(f.b));
+        parts.push(COL_SHORT[c] + ' ' + bits.join('+') + ' → keep ' + (sH ? '[?]' : String(f.s)));
+        carry = f.carryOut;
+      }
+    }
+    return parts.join('   ·   ');
+  }
+  const parts = [];
+  const borrows = {};
+  p.steps.forEach(function (s) { if (s.kind === 'borrow') borrows[s.col] = s; });
+  p.steps.forEach(function (s) {
+    if (s.kind !== 'digit' || s.col > active.col) return;
+    if (s.col < active.col && !isHidden(p, 'a', s.col) && !isHidden(p, 'b', s.col) && !isHidden(p, 's', s.col)) {
+      const b = borrows[s.col];
+      if (b && b.acrossZero) parts.push(COL_SHORT[s.col] + ' borrow across 0, ' + s.topUsed + '−' + s.bot + '=' + s.answer);
+      else if (b) parts.push(COL_SHORT[s.col] + ' borrow, ' + s.topUsed + '−' + s.bot + '=' + s.answer);
+      else if (s.bridge9) parts.push(COL_SHORT[s.col] + ' 10 became 9, ' + s.topUsed + '−' + s.bot + '=' + s.answer);
+      else parts.push(COL_SHORT[s.col] + ' ' + s.topUsed + '−' + s.bot + '=' + s.answer);
+    } else {
+      const top = isHidden(p, 'a', s.col) ? '[?]' : String(s.topUsed);
+      const bot = isHidden(p, 'b', s.col) ? '[?]' : String(s.bot);
+      const ans = isHidden(p, 's', s.col) ? '[?]' : String(s.answer);
+      const b = borrows[s.col];
+      const prefix = b && !isHidden(p, 'a', s.col) ? 'after borrow, ' : '';
+      parts.push(COL_SHORT[s.col] + ' ' + prefix + top + '−' + bot + ' → ' + ans);
+    }
+  });
+  return parts.join('   ·   ');
+}
+
+function operationBadge() {
+  const p = G.problem;
+  if (!p) return '';
+  if (p.kind === 'missing') return 'MISSING DIGIT [ ? ]';
+  if (p.op === '+') return 'ADDITION CARRY';
+  return 'SUBTRACTION RENAMING';
+}
+function equationString(p) {
+  const sign = p.op === '+' ? '+' : '−';
+  return commas(p.a) + ' ' + sign + ' ' + commas(p.b) + ' = ' + commas(p.sum);
+}
+function spokenEquation(p) {
+  if (p.kind !== 'missing') {
+    const sign = p.op === '+' ? 'plus' : 'minus';
+    return p.a + ' ' + sign + ' ' + p.b + '. Work from the ones column.';
+  }
+  return 'Missing digit. ' + formatSide(p.a, p.aLen, 'a') + (p.op === '+' ? ' plus ' : ' minus ') + formatSide(p.b, p.bLen, 'b') + ' equals ' + formatSide(p.sum, p.sLen, 's') + '.';
+}
+function formatSide(n, len, which) {
+  let s = '';
+  for (let c = len - 1; c >= 0; c--) {
+    if (isHidden(G.problem, which, c)) s += '?';
+    else s += String(Math.floor(n / Math.pow(10, c)) % 10);
+  }
+  return s;
+}
+
+function resetCursors() {
+  const start = G.phase === 'borrow' ? -1 : 0;
+  G.players.forEach(function (p) { p.cursor = start; });
+}
+function prepareStepOptions() {
+  const p = G.problem;
+  if (p.kind === 'missing') {
+    G.phase = 'missing';
+    G.options = optionsForBlank(p, p.blanks[G.blankAt]);
+    resetCursors();
+    return;
+  }
+  const s = curStep();
+  if (!s) return;
+  if (s.kind === 'borrow') {
+    G.phase = 'borrow';
+    const digit = digitStepAfterBorrow();
+    G.options = digit ? optionsForDigit(digit) : [];
+  } else {
+    G.phase = 'digit';
+    G.options = optionsForDigit(s);
+  }
+  resetCursors();
+}
+
+function loadProblem(p) {
+  G.problem = p;
+  G.stepIndex = 0;
+  G.blankAt = 0;
+  G.solvedBlanks = [];
+  G.cells = buildCells(p);
+  G.carryBadge = [0, 0, 0, 0];
+  G.feedback = null;
+  G.celebrate = 0;
+  G.roundHero = -1;
+  G.pop = null;
+  G.orbs = [];
+  G.hold = null;
+  G.clean = true;
+  G.elapsed = 0;
+  G.limit = timeLimitFor(p);
+  G.timeLeft = G.limit;
+  G.qNum += 1;
+  G.players.forEach(function (pl) {
+    pl.claims = 0;
+    pl.stun = 0;
+  });
+  syncTurn();
+  prepareStepOptions();
+  say(spokenEquation(p));
+  sfx.flutter();
+}
+
+function award(pi, kind) {
+  const m = mult();
+  const base = STEP_PTS[G.difficulty];
+  const scale = kind === 'borrow' ? 0.45 : kind === 'blank' ? 1.35 : kind === 'clear' ? 1.15 : 1;
+  const pts = Math.round(base * scale * m);
+  if (G.mode === 'duel') {
+    const pl = G.players[pi];
+    if (!pl) return pts;
+    pl.score += pts;
+    if (kind === 'digit' || kind === 'blank') {
+      pl.claims += 1;
+      pl.lastClaim = G.qNum * 20 + G.stepIndex + G.blankAt;
+    }
+    spawnFloat(playerFloatX(pi), 118, '+' + pts, pl.color || PILOTS[pi].color);
+  } else {
+    G.score += pts;
+    spawnFloat(640, 168, '+' + pts, '#ffe7a8');
+  }
+  return pts;
+}
+
+function resolveBorrow(pi) {
+  const step = curStep();
+  if (!step || step.kind !== 'borrow') return;
+  applyBorrow(step);
+  award(pi, 'borrow');
+  sfx.borrow();
+  spawnBorrowOrb(step);
+  burst(vx(step.col), 250, '#9af6ff', 16);
+  G.phase = 'anim';
+  G.hold = { t: REDUCE ? 0.16 : 0.9, then: 'toDigit' };
+}
+function resolveDigit(pi) {
+  const step = curStep();
+  if (!step || step.kind !== 'digit') return;
+  G.cells[step.col].answer = String(step.answer);
+  G.pop = { col: step.col, age: 0 };
+  award(pi, 'digit');
+  sfx.chime();
+  burst(vx(step.col), 470, '#ffe08a', 18);
+  if (step.op === '+' && step.carryOut) {
+    sfx.carry();
+    spawnCarryOrb(step.col, step.col + 1);
+    G.landCarry = { to: step.col + 1, value: step.carryOut };
+  } else {
+    G.landCarry = null;
+  }
+  G.phase = 'anim';
+  G.hold = { t: step.carryOut ? (REDUCE ? 0.2 : 0.82) : (REDUCE ? 0.1 : 0.28), then: 'advance' };
+}
+function resolveBlank(pi) {
+  const blank = G.problem.blanks[G.blankAt];
+  G.solvedBlanks.push(blankKey(blank));
+  award(pi, 'blank');
+  sfx.chime();
+  burst(vx(blank.col), blank.which === 's' ? 500 : 360, '#ffe08a', 18);
+  G.blankAt += 1;
+  G.columnsDone += 1;
+  if (G.blankAt >= G.problem.blanks.length) {
+    beginCelebrate();
+    return;
+  }
+  syncTurn();
+  G.options = optionsForBlank(G.problem, G.problem.blanks[G.blankAt]);
+  G.phase = 'missing';
+  resetCursors();
+  say(columnPrompt());
+}
+function syncTurn() {
+  if (G.mode === 'coop') G.turn = G.columnsDone % G.playersN;
+}
+function beginCelebrate() {
+  if (G.mode !== 'duel') {
+    G.score += Math.round(STEP_PTS[G.difficulty] * 1.15 * mult());
+    if (G.clean) G.combo += 1;
+    else G.combo = 0;
+  } else {
+    const w = roundWinner();
+    G.roundHero = w;
+    if (w >= 0) {
+      G.players[w].stars += 1;
+      G.players[w].score += 60 + speedBonus();
+      if (G.players[w].stars >= STAR_RACE) G.matchOver = true;
+    }
+  }
+  G.solved += 1;
+  sfx.fanfare();
+  G.phase = 'celebrate';
+  G.celebrate = REDUCE ? 0.7 : 1.45;
+  say(equationString(G.problem) + ' complete.');
+}
+function roundWinner() {
+  let best = -1;
+  for (let i = 0; i < G.players.length; i++) {
+    const pl = G.players[i];
+    if (pl.claims <= 0) continue;
+    if (best < 0) { best = i; continue; }
+    const b = G.players[best];
+    if (pl.claims > b.claims || (pl.claims === b.claims && pl.lastClaim > b.lastClaim)) best = i;
+  }
+  return best;
+}
+function advanceAfterDigit() {
+  if (G.landCarry) {
+    G.carryBadge[G.landCarry.to] = G.landCarry.value;
+    G.landCarry = null;
+  }
+  G.columnsDone += 1;
+  G.stepIndex += 1;
+  if (!G.problem || G.stepIndex >= G.problem.steps.length) {
+    beginCelebrate();
+    return;
+  }
+  syncTurn();
+  prepareStepOptions();
+  sfx.flutter();
+  say(columnPrompt());
+}
+
+function borrowFirstTip(step) {
+  return 'Tap BORROW +10 first. The ' + COLS[step.col] + ' Fairy only has ' + step.topBefore + ' crystals and the lower digit is ' + step.bot + '.';
+}
+function onWrong(pi, tip) {
+  sfx.fizzle();
+  G.feedback = { text: tip, age: 0, life: 7.2 };
+  G.combo = 0;
+  G.clean = false;
+  G.fizzle = 0.5;
+  G.shake = REDUCE ? 0 : 0.7;
+  burst(640, 420, '#ff8aa0', 22);
+  if (G.mode === 'duel') {
+    const pl = G.players[pi];
+    if (!pl || pl.out) return;
+    pl.stun = 1.5;
+    pl.lives -= 1;
+    if (pl.lives <= 0) {
+      pl.lives = 0;
+      pl.out = true;
+    }
+    if (G.players.every(function (p) { return p.out; })) {
+      G.phase = 'anim';
+      G.hold = { t: 1.15, then: 'gameover', reason: 'Every guardian ran out of fairy dust.' };
+    }
+  } else {
+    G.hearts -= 1;
+    if (G.hearts <= 0) {
+      G.hearts = 0;
+      G.phase = 'anim';
+      G.hold = { t: 1.4, then: 'gameover', reason: 'The fairy hearts faded.' };
+    }
+  }
+  say('Head Fairy: ' + tip);
+}
+function answer(pi, slot) {
+  if (G.scene !== 'play') return;
+  if (G.hold || G.phase === 'anim' || G.phase === 'celebrate') return;
+  const pl = G.players[pi];
+  if (!pl || pl.out || pl.stun > 0) return;
+  if (G.mode === 'coop' && pi !== G.turn) return;
+  if (G.mode === 'solo' && pi !== 0) return;
+  if (slot === -1) {
+    if (G.phase === 'borrow') resolveBorrow(pi);
+    return;
+  }
+  if (slot < 0 || slot > 3 || !G.options[slot]) return;
+  const opt = G.options[slot];
+  if (G.phase === 'borrow') {
+    const step = curStep();
+    onWrong(pi, opt.correct ? borrowFirstTip(step) : (opt.tip || borrowFirstTip(step)));
+    return;
+  }
+  if (G.phase === 'digit' || G.phase === 'missing') {
+    if (opt.correct) {
+      if (G.phase === 'missing') resolveBlank(pi);
+      else resolveDigit(pi);
+    } else {
+      onWrong(pi, opt.tip || 'Check that column again.');
+    }
+  }
+}
+
+function timeoutProblem() {
+  if (G.hold || G.phase === 'celebrate' || G.phase === 'anim') return;
+  G.timeLeft = 0;
+  const tip = 'Time\'s up — the fairy dust settled. ' + equationString(G.problem) + '.';
+  sfx.fizzle();
+  G.feedback = { text: tip, age: 0, life: 1.5 };
+  G.combo = 0;
+  if (G.mode === 'duel') {
+    G.players.forEach(function (pl) {
+      if (pl.out) return;
+      pl.lives -= 1;
+      if (pl.lives <= 0) { pl.lives = 0; pl.out = true; }
+    });
+    if (G.players.every(function (p) { return p.out; })) {
+      G.hold = { t: 1.2, then: 'gameover', reason: 'The timer emptied every lane.' };
+      G.phase = 'anim';
+      return;
+    }
+  } else {
+    G.hearts -= 1;
+    if (G.hearts <= 0) {
+      G.hearts = 0;
+      G.hold = { t: 1.3, then: 'gameover', reason: 'The fairy hearts faded.' };
+      G.phase = 'anim';
+      return;
+    }
+  }
+  G.phase = 'anim';
+  G.hold = { t: 1.15, then: 'next' };
+  say(tip);
+}
+
+function nextProblem() {
+  if (G.mode === 'duel' && (G.matchOver || G.players.some(function (p) { return p.stars >= STAR_RACE; }))) {
+    endRun('A guardian lit every column star.');
+    return;
+  }
+  if (G.mode === 'duel' && G.players.every(function (p) { return p.out; })) {
+    endRun('Every guardian ran out of fairy dust.');
+    return;
+  }
+  loadProblem(deal());
+}
+function endRun(reason) {
+  if (G.scene === 'results') return;
+  G.scene = 'results';
+  G.overReason = reason || 'Workshop closed.';
+  G.newRecord = false;
+  if (G.mode === 'duel') {
+    sfx.fanfare();
+  } else {
+    const bucket = G.mode === 'coop' ? G.best.coop : G.best.solo;
+    const prev = bucket[G.difficulty] || 0;
+    if (G.score > prev) {
+      bucket[G.difficulty] = G.score;
+      G.newRecord = true;
+      sfx.fanfare();
+    } else {
+      sfx.lose();
+    }
+    persist();
+  }
+  say(G.overReason);
+}
+function startRun() {
+  if ((G.mode === 'coop' || G.mode === 'duel') && G.playersN < 2) G.mode = 'solo';
+  G.players = [];
+  for (let i = 0; i < G.playersN; i++) {
+    G.players.push({
+      i: i, lives: 3, stars: 0, score: 0, stun: 0, out: false, cursor: 0, claims: 0, lastClaim: -1
+    });
+  }
+  G.turn = 0;
+  G.hearts = 3;
+  G.score = 0;
+  G.combo = 0;
+  G.clean = true;
+  G.columnsDone = 0;
+  G.solved = 0;
+  G.qNum = 0;
+  G.history = [];
+  G.matchOver = false;
+  G.scene = 'play';
+  G.floats = [];
+  G.parts = [];
+  G.orbs = [];
+  loadProblem(deal());
+}
+
+function updateHold(dt) {
+  if (!G.hold) return;
+  G.hold.t -= dt;
+  if (G.hold.t > 0) return;
+  const then = G.hold.then;
+  const reason = G.hold.reason;
+  G.hold = null;
+  if (then === 'toDigit') {
+    G.phase = 'digit';
+    const step = curStep();
+    const digit = (step && step.kind === 'borrow') ? digitStepAfterBorrow() : step;
+    if (step && step.kind === 'borrow') G.stepIndex += 1;
+    G.options = digit ? optionsForDigit(G.problem.steps[G.stepIndex]) : [];
+    G.phase = 'digit';
+    resetCursors();
+    say(columnPrompt());
+  } else if (then === 'advance') {
+    advanceAfterDigit();
+  } else if (then === 'next') {
+    nextProblem();
+  } else if (then === 'gameover') {
+    endRun(reason || 'Workshop closed.');
+  }
+}
+
+function tick(dt) {
+  G.time += dt;
+  G.fizzle = Math.max(0, G.fizzle - dt);
+  G.shake = Math.max(0, G.shake - dt * 2.4);
+  if (G.pop) {
+    G.pop.age += dt;
+    if (G.pop.age > 0.45) G.pop = null;
+  }
+  if (G.feedback) {
+    G.feedback.age += dt;
+    if (G.feedback.age > G.feedback.life) G.feedback = null;
+  }
+  G.players.forEach(function (pl) { pl.stun = Math.max(0, pl.stun - dt); });
+  G.parts.forEach(function (p) {
+    p.age += dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vy += 40 * dt;
+  });
+  G.parts = G.parts.filter(function (p) { return p.age < p.life; });
+  G.floats.forEach(function (f) { f.age += dt; f.y -= 28 * dt; });
+  G.floats = G.floats.filter(function (f) { return f.age < f.life; });
+  G.orbs.forEach(function (o) { o.age += dt; });
+  G.orbs = G.orbs.filter(function (o) { return o.age < o.dur; });
+  G.fireflies.forEach(function (f) {
+    f.age += dt;
+    f.x += Math.sin(G.time * f.s + f.ph) * 12 * dt;
+    f.y += Math.cos(G.time * f.s * 0.7 + f.ph) * 8 * dt;
+  });
+}
+
+function update(dt) {
+  scheduleMusic();
+  tick(dt);
+  if (G.scene !== 'play') {
+    pollPads();
+    return;
+  }
+  pollPads();
+  updateHold(dt);
+  if (G.phase === 'celebrate') {
+    G.celebrate -= dt;
+    if (G.celebrate <= 0) {
+      G.phase = 'digit';
+      if (G.matchOver) endRun('A guardian lit every column star.');
+      else nextProblem();
+    }
+    return;
+  }
+  if (G.hold) return;
+  if (G.limit > 0 && G.phase !== 'anim') {
+    G.timeLeft -= dt;
+    if (G.timeLeft <= 0) timeoutProblem();
+  } else if (!G.limit) {
+    G.elapsed += dt;
+  }
+}
+
+function spawnFloat(x, y, text, color) {
+  G.floats.push({ x: x, y: y, text: text, color: color, age: 0, life: 0.9 });
+}
+function burst(x, y, color, n) {
+  const count = REDUCE ? Math.min(6, n) : n;
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const s = 24 + Math.random() * 110;
+    G.parts.push({
+      x: x, y: y,
+      vx: Math.cos(a) * s,
+      vy: Math.sin(a) * s - 18,
+      life: 0.45 + Math.random() * 0.4,
+      age: 0,
+      color: color,
+      r: 1.4 + Math.random() * 2.3
+    });
+  }
+  if (G.parts.length > 120) G.parts.splice(0, G.parts.length - 120);
+}
+function spawnCarryOrb(from, to) {
+  G.orbs.push({
+    kind: 'carry',
+    x0: vx(from), y0: 340,
+    x1: vx(Math.min(3, to)), y1: 300,
+    age: 0,
+    dur: REDUCE ? 0.2 : 0.8
+  });
+}
+function spawnBorrowOrb(step) {
+  const ordered = step.changes.slice().sort(function (a, b) { return b.col - a.col; });
+  G.orbs.push({
+    kind: 'borrow',
+    pts: ordered.map(function (ch) { return { x: vx(ch.col), y: FAIRY_Y + 20 }; }),
+    age: 0,
+    dur: REDUCE ? 0.2 : 0.9
+  });
+}
+function playerFloatX(pi) {
+  if (G.playersN === 1) return 640;
+  const span = 760;
+  const left = 640 - span / 2;
+  return left + (span / Math.max(1, G.playersN - 1)) * pi;
+}
+
+function unlock() {
+  if (typeof window === 'undefined') return;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  if (!audio.ctx) {
+    const actx = new AC();
+    audio.ctx = actx;
+    audio.master = actx.createGain();
+    audio.master.gain.value = G.muted ? 0 : 0.9;
+    audio.master.connect(actx.destination);
+    audio.music = actx.createGain();
+    audio.music.gain.value = 0.18;
+    audio.music.connect(audio.master);
+    audio.sfx = actx.createGain();
+    audio.sfx.gain.value = 0.85;
+    audio.sfx.connect(audio.master);
+    const buf = actx.createBuffer(1, actx.sampleRate, actx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    audio.noise = buf;
+    audio.next = actx.currentTime + 0.05;
+    audio.step = 0;
+  }
+  if (audio.ctx.state === 'suspended') audio.ctx.resume();
+}
+function envGain(when, dur, peak, dest) {
+  const g = audio.ctx.createGain();
+  g.connect(dest || audio.sfx);
+  g.gain.setValueAtTime(0.0001, when);
+  g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), when + 0.012);
+  g.gain.exponentialRampToValueAtTime(0.0001, when + Math.max(0.05, dur));
+  return g;
+}
+function tone(freq, dur, type, peak, when, dest) {
+  if (!audio.ctx) return;
+  const t = when || audio.ctx.currentTime;
+  const o = audio.ctx.createOscillator();
+  o.type = type || 'sine';
+  o.frequency.setValueAtTime(freq, t);
+  const g = envGain(t, dur, peak, dest || audio.sfx);
+  o.connect(g);
+  o.start(t);
+  o.stop(t + dur + 0.02);
+}
+function noiseHit(dur, peak, freq, q, when) {
+  if (!audio.ctx || !audio.noise) return;
+  const t = when || audio.ctx.currentTime;
+  const src = audio.ctx.createBufferSource();
+  src.buffer = audio.noise;
+  const filter = audio.ctx.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.frequency.value = freq;
+  filter.Q.value = q || 0.8;
+  const g = envGain(t, dur, peak, audio.sfx);
+  src.connect(filter);
+  filter.connect(g);
+  src.start(t);
+  src.stop(t + dur + 0.02);
+}
+const MELODY = [523, 587, 659, 784, 659, 587, 523, 392, 440, 523, 587, 523, 494, 440, 392, 440];
+const BASS = [196, 247, 220, 175];
+function scheduleMusic() {
+  if (!audio.ctx) return;
+  if (G.muted) {
+    audio.next = audio.ctx.currentTime + 0.08;
+    return;
+  }
+  const ctxA = audio.ctx;
+  if (audio.next < ctxA.currentTime - 0.02) audio.next = ctxA.currentTime + 0.02;
+  const horizon = ctxA.currentTime + 0.35;
+  while (audio.next < horizon) {
+    const t = audio.next;
+    const f = MELODY[audio.step % MELODY.length];
+    tone(f, 0.18, 'triangle', 0.05, t, audio.music);
+    tone(f * 0.5, 0.2, 'sine', 0.02, t, audio.music);
+    if (audio.step % 4 === 0) {
+      const b = BASS[(audio.step / 4) % BASS.length];
+      tone(b, 0.32, 'sine', 0.04, t, audio.music);
+    }
+    audio.step += 1;
+    audio.next += G.difficulty === 'extreme' && G.scene === 'play' ? 0.22 : 0.28;
+  }
+}
+const sfx = {
+  flutter: function () { noiseHit(0.09, 0.05, 1800, 0.7); tone(880, 0.06, 'sine', 0.03); },
+  chime: function () {
+    tone(784, 0.12, 'sine', 0.07);
+    tone(1175, 0.16, 'triangle', 0.05);
+  },
+  carry: function () {
+    noiseHit(0.18, 0.08, 900, 0.5);
+    if (!audio.ctx) return;
+    const t = audio.ctx.currentTime;
+    const o = audio.ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(520, t);
+    o.frequency.exponentialRampToValueAtTime(1400, t + 0.16);
+    const g = envGain(t, 0.22, 0.08);
+    o.connect(g);
+    o.start(t);
+    o.stop(t + 0.24);
+    tone(1568, 0.2, 'triangle', 0.06, t + 0.12);
+  },
+  borrow: function () {
+    tone(523, 0.16, 'triangle', 0.06);
+    tone(659, 0.18, 'triangle', 0.05);
+    tone(784, 0.22, 'sine', 0.04);
+  },
+  fizzle: function () {
+    tone(140, 0.18, 'sawtooth', 0.04);
+    tone(90, 0.22, 'square', 0.03);
+    noiseHit(0.16, 0.08, 220, 0.6);
+  },
+  fanfare: function () {
+    [523, 659, 784, 1047].forEach(function (f, i) {
+      tone(f, 0.28, 'triangle', 0.07, audio.ctx ? audio.ctx.currentTime + i * 0.09 : undefined);
+    });
+  },
+  lose: function () {
+    tone(392, 0.2, 'sine', 0.05);
+    tone(311, 0.28, 'triangle', 0.05);
+    tone(233, 0.36, 'sine', 0.04);
+  }
+};
+
+function padEdges() {
+  const edges = [];
+  let pads = [];
+  try {
+    pads = (typeof navigator !== 'undefined' && navigator.getGamepads) ? navigator.getGamepads() : [];
+  } catch (e) { pads = []; }
+  for (let i = 0; i < 3; i++) {
+    const p = pads && pads[i];
+    const left = !!(p && ((p.buttons[14] && p.buttons[14].pressed) || (p.axes && p.axes[0] < -0.55)));
+    const right = !!(p && ((p.buttons[15] && p.buttons[15].pressed) || (p.axes && p.axes[0] > 0.55)));
+    const a = !!(p && p.buttons[0] && p.buttons[0].pressed);
+    edges.push({
+      left: left && !padPrev[i].l,
+      right: right && !padPrev[i].r,
+      a: a && !padPrev[i].a
+    });
+    padPrev[i].l = left;
+    padPrev[i].r = right;
+    padPrev[i].a = a;
+  }
+  return edges;
+}
+function moveCursor(pi, dir) {
+  const pl = G.players[pi];
+  if (!pl || pl.out || pl.stun > 0) return;
+  const slots = [];
+  if (G.phase === 'borrow') slots.push(-1);
+  slots.push(0, 1, 2, 3);
+  let idx = slots.indexOf(pl.cursor);
+  if (idx < 0) idx = 0;
+  idx = (idx + dir + slots.length) % slots.length;
+  pl.cursor = slots[idx];
+}
+function pollPads() {
+  const edges = padEdges();
+  if (G.scene === 'title') {
+    if (edges[0].a) startRun();
+    if (edges[0].left) cycleDiff(-1);
+    if (edges[0].right) cycleDiff(1);
+    return;
+  }
+  if (G.scene === 'results') {
+    if (edges[0].a) startRun();
+    return;
+  }
+  if (G.scene === 'pause') {
+    if (edges[0].a) G.scene = 'play';
+    return;
+  }
+  if (G.scene !== 'play') return;
+  if (G.mode === 'duel') {
+    edges.forEach(function (edge, i) {
+      if (i >= G.playersN) return;
+      if (edge.left) moveCursor(i, -1);
+      if (edge.right) moveCursor(i, 1);
+      if (edge.a) answer(i, G.players[i].cursor);
+    });
+    return;
+  }
+  const who = G.mode === 'coop' ? G.turn : 0;
+  const edge = edges[who];
+  if (!edge) return;
+  if (edge.left) moveCursor(who, -1);
+  if (edge.right) moveCursor(who, 1);
+  if (edge.a) answer(who, G.players[who].cursor);
+}
+
+function toggleMute() {
+  G.muted = !G.muted;
+  if (audio.master) audio.master.gain.value = G.muted ? 0 : 0.9;
+  persist();
+}
+function setPlayers(n) {
+  G.playersN = n;
+  if (n < 2 && (G.mode === 'coop' || G.mode === 'duel')) G.mode = 'solo';
+  sfx.chime();
+}
+function setMode(mode) {
+  if ((mode === 'coop' || mode === 'duel') && G.playersN < 2) G.playersN = 2;
+  G.mode = mode;
+  sfx.chime();
+}
+function setDiff(diff) {
+  G.difficulty = diff;
+  sfx.flutter();
+}
+function cycleDiff(dir) {
+  let i = DIFFS.indexOf(G.difficulty);
+  i = (i + dir + DIFFS.length) % DIFFS.length;
+  setDiff(DIFFS[i]);
+}
+function persist() {
+  try {
+    localStorage.setItem(SAVE_KEY, JSON.stringify({ best: G.best, muted: G.muted }));
+  } catch (e) { /* ignore quota */ }
+}
+function loadSave() {
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (!raw) return;
+    const data = JSON.parse(raw);
+    if (data.best && data.best.solo && data.best.coop) G.best = data.best;
+    if (typeof data.muted === 'boolean') G.muted = data.muted;
+  } catch (e) { /* ignore */ }
+}
+
+function fitCanvas() {
+  if (!canvas || !ctx) return;
+  const dpr = Math.min(2, (typeof window !== 'undefined' && window.devicePixelRatio) || 1);
+  canvas.width = Math.round(VW * dpr);
+  canvas.height = Math.round(VH * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const scale = Math.min(window.innerWidth / VW, window.innerHeight / VH);
+  canvas.style.width = Math.round(VW * scale) + 'px';
+  canvas.style.height = Math.round(VH * scale) + 'px';
+  canvas.style.left = Math.round((window.innerWidth - VW * scale) / 2) + 'px';
+  canvas.style.top = Math.round((window.innerHeight - VH * scale) / 2) + 'px';
+}
+function canvasPoint(ev) {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: (ev.clientX - rect.left) * (VW / rect.width),
+    y: (ev.clientY - rect.top) * (VH / rect.height)
+  };
+}
+function hitTest(x, y) {
+  for (let i = G.hits.length - 1; i >= 0; i--) {
+    const h = G.hits[i];
+    if (h.disabled) continue;
+    if (x >= h.x && y >= h.y && x <= h.x + h.w && y <= h.y + h.h) return h;
+  }
+  return null;
+}
+function addHit(id, x, y, w, h, extra) {
+  const hrec = { id: id, x: x, y: y, w: w, h: h };
+  if (extra) Object.keys(extra).forEach(function (k) { hrec[k] = extra[k]; });
+  G.hits.push(hrec);
+}
+
+function roundRect(x, y, w, h, r) {
+  const radius = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+function fillRound(x, y, w, h, r, fill, stroke, sw) {
+  roundRect(x, y, w, h, r);
+  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+  if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = sw || 2; ctx.stroke(); }
+}
+function text(str, x, y, size, color, align, baseline, weight) {
+  ctx.fillStyle = color;
+  ctx.font = (weight || 700) + ' ' + size + 'px ' + FONT;
+  ctx.textAlign = align || 'center';
+  ctx.textBaseline = baseline || 'middle';
+  ctx.fillText(str, x, y);
+}
+function drawWrapped(str, x, y, maxW, size, color, lineH, maxLines, align) {
+  ctx.font = '600 ' + size + 'px ' + FONT;
+  ctx.fillStyle = color;
+  ctx.textAlign = align || 'left';
+  ctx.textBaseline = 'top';
+  const words = String(str).split(' ');
+  const lines = [];
+  let cur = '';
+  for (let i = 0; i < words.length; i++) {
+    const next = cur ? cur + ' ' + words[i] : words[i];
+    if (ctx.measureText(next).width > maxW && cur) {
+      lines.push(cur);
+      cur = words[i];
+    } else cur = next;
+  }
+  if (cur) lines.push(cur);
+  const shown = lines.slice(0, maxLines);
+  if (lines.length > maxLines && shown.length) {
+    let last = shown[shown.length - 1];
+    while (last.length > 4 && ctx.measureText(last + '…').width > maxW) last = last.slice(0, -1);
+    shown[shown.length - 1] = last + '…';
+  }
+  for (let i = 0; i < shown.length; i++) ctx.fillText(shown[i], x, y + i * lineH);
+  return shown.length;
+}
+
+function drawBackground() {
+  const sky = ctx.createLinearGradient(0, 0, 0, VH);
+  sky.addColorStop(0, '#12352f');
+  sky.addColorStop(0.45, '#0c2822');
+  sky.addColorStop(1, '#081612');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, VW, VH);
+  const moon = ctx.createRadialGradient(1080, 92, 8, 1080, 92, 70);
+  moon.addColorStop(0, 'rgba(255, 236, 196, 0.95)');
+  moon.addColorStop(1, 'rgba(255, 236, 196, 0)');
+  ctx.fillStyle = moon;
+  ctx.beginPath();
+  ctx.arc(1080, 92, 70, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#07120f';
+  ctx.beginPath();
+  ctx.moveTo(0, 560);
+  ctx.quadraticCurveTo(120, 470, 230, 530);
+  ctx.quadraticCurveTo(300, 430, 390, 520);
+  ctx.lineTo(390, 800);
+  ctx.lineTo(0, 800);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(1280, 580);
+  ctx.quadraticCurveTo(1160, 470, 1040, 540);
+  ctx.quadraticCurveTo(980, 450, 900, 530);
+  ctx.lineTo(900, 800);
+  ctx.lineTo(1280, 800);
+  ctx.fill();
+  ctx.fillStyle = '#0a1d18';
+  ctx.fillRect(0, 640, VW, 160);
+  G.fireflies.forEach(function (f) {
+    const a = 0.25 + 0.55 * (0.5 + 0.5 * Math.sin(G.time * 3 + f.ph));
+    ctx.fillStyle = 'rgba(214, 255, 170, ' + a + ')';
+    ctx.beginPath();
+    ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+    ctx.fill();
+  });
+}
+
+function drawWing(x, y, dir, flap, color) {
+  ctx.save();
+  const base = ctx.globalAlpha;
+  ctx.translate(x, y);
+  ctx.rotate(dir * (0.38 + flap));
+  function lobe(ox, oy, rx, ry, rot, alpha) {
+    ctx.save();
+    ctx.translate(ox, oy);
+    ctx.rotate(rot);
+    ctx.globalAlpha = base * alpha;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = base * alpha * 0.42;
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.ellipse(-rx * 0.12, -ry * 0.22, rx * 0.4, ry * 0.32, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+  lobe(dir * 30, -13, 30, 18, dir * -0.2, 0.9);
+  lobe(dir * 22, 10, 20, 13, dir * 0.42, 0.76);
+  ctx.globalAlpha = base * 0.6;
+  ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+  ctx.lineWidth = 1.15;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(dir * 3, -1);
+  ctx.quadraticCurveTo(dir * 18, -10, dir * 42, -16);
+  ctx.moveTo(dir * 3, 3);
+  ctx.quadraticCurveTo(dir * 14, 10, dir * 32, 16);
+  ctx.stroke();
+  ctx.restore();
+}
+function drawSpark(x, y, s) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(Math.PI / 4);
+  ctx.fillStyle = 'rgba(255, 248, 214, ' + (0.35 + 0.65 * s) + ')';
+  ctx.fillRect(-1.1, -6 * s, 2.2, 12 * s);
+  ctx.fillRect(-6 * s, -1.1, 12 * s, 2.2);
+  ctx.restore();
+}
+function drawCrystal(x, y, label, active) {
+  const glow = ctx.createRadialGradient(x, y, 2, x, y, active ? 24 : 16);
+  glow.addColorStop(0, 'rgba(255, 244, 200, 0.95)');
+  glow.addColorStop(1, 'rgba(255, 196, 80, 0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(x, y, active ? 22 : 15, 0, Math.PI * 2);
+  ctx.fill();
+  const gem = ctx.createLinearGradient(x, y - 12, x, y + 12);
+  gem.addColorStop(0, '#fffdf4');
+  gem.addColorStop(0.45, '#ffe08a');
+  gem.addColorStop(1, '#f0a030');
+  ctx.fillStyle = gem;
+  ctx.strokeStyle = '#fff6d2';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(x, y - 13);
+  ctx.quadraticCurveTo(x + 11, y - 4, x + 7, y + 2);
+  ctx.quadraticCurveTo(x + 4, y + 12, x, y + 14);
+  ctx.quadraticCurveTo(x - 4, y + 12, x - 7, y + 2);
+  ctx.quadraticCurveTo(x - 11, y - 4, x, y - 13);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,0.85)';
+  ctx.beginPath();
+  ctx.ellipse(x - 2, y - 5, 2.2, 3.4, -0.4, 0, Math.PI * 2);
+  ctx.fill();
+  if (label != null && label !== '') {
+    text(String(label), x, y + 3, String(label).length > 1 ? 10 : 12, '#7a4510', 'center', 'middle', 800);
+  }
+}
+function drawFairy(x, y, opt) {
+  const flapAmp = REDUCE ? 0.03 : (opt.active ? 0.22 : 0.1);
+  const flap = Math.sin(G.time * (opt.active ? 6.4 : 2.8) + x * 0.02) * flapAmp;
+  const bob = REDUCE ? 0 : Math.sin(G.time * 2.1 + x) * (opt.active ? 1.6 : 1);
+  const cy = y - 8 + bob;
+  const skin = '#ffe9d4';
+  const sad = opt.mood === 'sad';
+  const wow = opt.mood === 'wow';
+  const blink = !sad && !REDUCE && Math.sin(G.time * 0.7 + x) > 0.97;
+  const headY = cy - 2;
+  const headR = 24;
+
+  if (opt.active) {
+    const g = ctx.createRadialGradient(x, headY, 8, x, headY, 70);
+    g.addColorStop(0, 'rgba(255, 236, 180, 0.55)');
+    g.addColorStop(1, 'rgba(255, 236, 180, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, headY, 70, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  drawWing(x, cy - 6, -1, flap, opt.wing);
+  drawWing(x, cy - 6, 1, flap, opt.wing);
+
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.16)';
+  ctx.beginPath();
+  ctx.ellipse(x, cy + 36, 20, 3.4, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  const dress = ctx.createLinearGradient(x, cy + 4, x, cy + 38);
+  dress.addColorStop(0, opt.dressLight);
+  dress.addColorStop(0.4, opt.dress);
+  dress.addColorStop(1, opt.dressDeep);
+  ctx.fillStyle = dress;
+  ctx.beginPath();
+  ctx.moveTo(x - 11, cy + 8);
+  ctx.quadraticCurveTo(x - 32, cy + 24, x - 22, cy + 36);
+  ctx.quadraticCurveTo(x, cy + 30, x + 22, cy + 36);
+  ctx.quadraticCurveTo(x + 32, cy + 24, x + 11, cy + 8);
+  ctx.quadraticCurveTo(x, cy + 14, x - 11, cy + 8);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+  ctx.lineWidth = 2;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(x - 17, cy + 30);
+  ctx.quadraticCurveTo(x, cy + 25, x + 17, cy + 30);
+  ctx.stroke();
+
+  ctx.strokeStyle = skin;
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(x - 10, cy + 14);
+  ctx.quadraticCurveTo(x - 24, cy + 20, x - 14, cy + 26);
+  ctx.moveTo(x + 10, cy + 14);
+  ctx.quadraticCurveTo(x + 24, cy + 20, x + 14, cy + 26);
+  ctx.stroke();
+
+  ctx.fillStyle = opt.hair;
+  ctx.beginPath();
+  ctx.ellipse(x - 20, headY + 6, 8, 16, -0.35, 0, Math.PI * 2);
+  ctx.ellipse(x + 20, headY + 8, 8, 17, 0.35, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = skin;
+  ctx.beginPath();
+  ctx.arc(x, headY, headR, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.4)';
+  ctx.beginPath();
+  ctx.ellipse(x - 8, headY - 8, 8, 4.2, -0.55, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = opt.hair;
+  ctx.beginPath();
+  ctx.arc(x, headY - 2, headR + 0.6, Math.PI * 1.15, Math.PI * 1.85);
+  ctx.quadraticCurveTo(x + 6, headY - 10, x, headY - 12);
+  ctx.quadraticCurveTo(x - 8, headY - 8, x - 22, headY - 8);
+  ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = opt.hair;
+  ctx.beginPath();
+  ctx.moveTo(x - 11, headY - 14);
+  ctx.quadraticCurveTo(x - 8, headY - 7, x - 4.5, headY - 14);
+  ctx.moveTo(x - 2.5, headY - 15);
+  ctx.quadraticCurveTo(x, headY - 7, x + 2.8, headY - 15);
+  ctx.moveTo(x + 4.6, headY - 14);
+  ctx.quadraticCurveTo(x + 8, headY - 7, x + 11.4, headY - 14);
+  ctx.stroke();
+
+  const bowX = x - 18;
+  const bowY = headY - 16;
+  ctx.fillStyle = opt.flower;
+  ctx.beginPath();
+  ctx.ellipse(bowX - 6, bowY, 6.2, 4.2, -0.6, 0, Math.PI * 2);
+  ctx.ellipse(bowX + 5, bowY + 1, 5.4, 3.6, 0.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = opt.gem;
+  ctx.beginPath();
+  ctx.arc(bowX, bowY + 1, 2.8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = opt.flower;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(bowX - 2, bowY + 3);
+  ctx.quadraticCurveTo(bowX - 6, bowY + 10, bowX - 3, bowY + 14);
+  ctx.moveTo(bowX + 2, bowY + 3);
+  ctx.quadraticCurveTo(bowX + 1, bowY + 11, bowX + 5, bowY + 13);
+  ctx.stroke();
+
+  ctx.fillStyle = opt.flower;
+  for (let i = 0; i < 5; i++) {
+    const a = -Math.PI / 2 + i * Math.PI * 2 / 5;
+    ctx.beginPath();
+    ctx.ellipse(x + 18 + Math.cos(a) * 4.2, headY - 6 + Math.sin(a) * 4.2, 3, 4.2, a, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = '#ffe7a0';
+  ctx.beginPath();
+  ctx.arc(x + 18, headY - 6, 2.6, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.save();
+  ctx.fillStyle = opt.blush;
+  ctx.globalAlpha *= 0.75;
+  ctx.beginPath();
+  ctx.ellipse(x - 13, headY + 7, 5.5, 3.2, -0.2, 0, Math.PI * 2);
+  ctx.ellipse(x + 13, headY + 7, 5.5, 3.2, 0.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  const eyeY = headY + 1;
+  if (blink) {
+    ctx.strokeStyle = '#5a3a32';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.arc(x - 8, eyeY + 1, 4.6, Math.PI * 0.12, Math.PI * 0.88, true);
+    ctx.moveTo(x + 12.8, eyeY + 1);
+    ctx.arc(x + 8.2, eyeY + 1, 4.6, Math.PI * 0.12, Math.PI * 0.88, true);
+    ctx.stroke();
+  } else if (sad) {
+    ctx.strokeStyle = '#5a3a32';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(x - 13, eyeY - 5);
+    ctx.quadraticCurveTo(x - 8, eyeY - 8, x - 3.4, eyeY - 4.4);
+    ctx.moveTo(x + 3.4, eyeY - 4.4);
+    ctx.quadraticCurveTo(x + 8, eyeY - 8, x + 13, eyeY - 5);
+    ctx.moveTo(x - 12, eyeY + 2);
+    ctx.quadraticCurveTo(x - 8, eyeY + 5.4, x - 3.6, eyeY + 2);
+    ctx.moveTo(x + 3.6, eyeY + 2);
+    ctx.quadraticCurveTo(x + 8, eyeY + 5.4, x + 12, eyeY + 2);
+    ctx.stroke();
+  } else {
+    const tall = wow ? 8.2 : 7.2;
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.ellipse(x - 8, eyeY, 5.4, tall, 0, 0, Math.PI * 2);
+    ctx.ellipse(x + 8.2, eyeY, 5.4, tall, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = opt.eye;
+    ctx.beginPath();
+    ctx.arc(x - 7.2, eyeY + 1.4, 3.3, 0, Math.PI * 2);
+    ctx.arc(x + 9, eyeY + 1.4, 3.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#241814';
+    ctx.beginPath();
+    ctx.arc(x - 6.8, eyeY + 2, 1.7, 0, Math.PI * 2);
+    ctx.arc(x + 9.4, eyeY + 2, 1.7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(x - 9, eyeY - 1.6, 1.8, 0, Math.PI * 2);
+    ctx.arc(x + 7, eyeY - 1.6, 1.8, 0, Math.PI * 2);
+    ctx.arc(x - 5.6, eyeY + 2.8, 0.8, 0, Math.PI * 2);
+    ctx.arc(x + 10.4, eyeY + 2.8, 0.8, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.lineWidth = 2.3;
+  if (sad) {
+    ctx.strokeStyle = '#e07a88';
+    ctx.beginPath();
+    ctx.arc(x, headY + 14, 4.4, Math.PI * 1.16, Math.PI * 1.84, true);
+    ctx.stroke();
+  } else if (wow) {
+    ctx.strokeStyle = '#e06a7c';
+    ctx.beginPath();
+    ctx.arc(x, headY + 6, 5.6, 0.12 * Math.PI, 0.88 * Math.PI);
+    ctx.stroke();
+    ctx.fillStyle = '#ff9aaf';
+    ctx.beginPath();
+    ctx.ellipse(x, headY + 11.5, 2.4, 1.6, 0, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    ctx.strokeStyle = '#e06a7c';
+    ctx.beginPath();
+    ctx.arc(x, headY + 6, 5.8, 0.14 * Math.PI, 0.86 * Math.PI);
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = skin;
+  ctx.beginPath();
+  ctx.arc(x - 13, cy + 24, 4.4, 0, Math.PI * 2);
+  ctx.arc(x + 15, cy + 24, 4.4, 0, Math.PI * 2);
+  ctx.fill();
+  drawCrystal(x + 1, cy + 22, opt.crystal, opt.active);
+
+  if (opt.active && !REDUCE) {
+    const tw = 0.45 + 0.55 * Math.sin(G.time * 5.5);
+    drawSpark(x - 36, headY - 16, tw);
+    drawSpark(x + 38, headY - 4, 1 - tw * 0.35);
+  }
+}
+const FAIRY_LOOKS = [
+  { dress: '#ff7aa2', dressLight: '#ffd0e0', dressDeep: '#e25484', hair: '#a33b62', wing: 'rgba(255, 196, 220, 0.95)', gem: '#ffd6ea', blush: '#ff8eab', eye: '#5a3044', flower: '#ffd0ea' },
+  { dress: '#3ecfc0', dressLight: '#d8fff6', dressDeep: '#14998c', hair: '#14665c', wing: 'rgba(190, 255, 240, 0.95)', gem: '#c8fff4', blush: '#ff9eb8', eye: '#164e48', flower: '#fff0b0' },
+  { dress: '#f0a030', dressLight: '#ffe3b0', dressDeep: '#d47a12', hair: '#8a4e10', wing: 'rgba(255, 226, 170, 0.95)', gem: '#ffe29a', blush: '#ff9a8a', eye: '#5c3412', flower: '#ffd0ea' },
+  { dress: '#b08cff', dressLight: '#e6d8ff', dressDeep: '#7a4fd4', hair: '#5b2d9b', wing: 'rgba(224, 206, 255, 0.95)', gem: '#ead8ff', blush: '#ff9ec4', eye: '#3d2468', flower: '#ffe0a8' }
+];
+
+function activePlace() {
+  if (!G.problem) return -1;
+  if (G.problem.kind === 'missing') {
+    const b = G.problem.blanks[G.blankAt];
+    return b ? b.col : -1;
+  }
+  const s = curStep();
+  return s ? s.col : -1;
+}
+function fairyMood(place) {
+  if (G.fizzle > 0.05 && place === activePlace()) return 'sad';
+  if (G.phase === 'celebrate') return 'wow';
+  if (place === activePlace()) return 'wow';
+  if (G.problem && G.problem.kind === 'columns' && G.cells[place] && G.cells[place].answer != null) return 'happy';
+  return 'happy';
+}
+function crystalLabel(place) {
+  if (!G.problem) return '';
+  if (G.problem.kind === 'missing') {
+    if (isHidden(G.problem, 'a', place)) return '?';
+    return place < G.problem.aLen ? String(G.problem.aDigits[place]) : '';
+  }
+  const cell = G.cells[place];
+  if (!cell) return '';
+  if (cell.main === '' && G.carryBadge[place]) return '+' + G.carryBadge[place];
+  return cell.main;
+}
+
+function drawStruck(str, x, y, size, color) {
+  text(str, x, y, size, color, 'center', 'middle', 700);
+  const w = ctx.measureText(str).width;
+  ctx.strokeStyle = '#ff8d8d';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x - w / 2 - 3, y + 5);
+  ctx.lineTo(x + w / 2 + 3, y - 6);
+  ctx.stroke();
+}
+function glyphFor(which, place) {
+  const p = G.problem;
+  if (which === 'a') {
+    if (p.kind === 'missing') {
+      if (isHidden(p, 'a', place)) return '?';
+      return place < p.aLen ? String(p.aDigits[place]) : '';
+    }
+    return G.cells[place] ? G.cells[place].main : '';
+  }
+  if (which === 'b') {
+    if (p.kind === 'missing' && isHidden(p, 'b', place)) return '?';
+    if (place < p.bLen) return String(p.bDigits[place]);
+    return '';
+  }
+  if (p.kind === 'missing') {
+    if (isHidden(p, 's', place)) return '?';
+    if (place < p.sLen) return String(p.sumDigits[place]);
+    return '';
+  }
+  return G.cells[place] && G.cells[place].answer != null ? G.cells[place].answer : '';
+}
+
+function drawHud() {
+  fillRound(16, 10, VW - 32, 54, 16, 'rgba(6, 24, 20, 0.82)', 'rgba(255, 206, 120, 0.35)', 1.5);
+  const meta = DIFF_META[G.difficulty];
+  const modeLabel = G.mode === 'solo' ? 'SOLO' : G.mode === 'coop' ? 'TEAM CO-OP' : 'FAIRY DUEL';
+  fillRound(28, 20, G.mode === 'duel' ? 118 : 132, 34, 10, 'rgba(255, 193, 77, 0.16)', GOLD, 1.5);
+  text(modeLabel, G.mode === 'duel' ? 87 : 94, 37, 13, GOLD, 'center', 'middle', 800);
+  const gradeLabel = meta.grade === 'EXTREME' ? 'EXTREME' : ('GR ' + meta.grade);
+  const gradeW = meta.grade === 'EXTREME' ? 108 : 96;
+  const gradeX = G.mode === 'duel' ? 154 : 168;
+  fillRound(gradeX, 20, gradeW, 34, 10, 'rgba(120, 255, 196, 0.1)', '#8dffe0', 1.5);
+  text(gradeLabel, gradeX + gradeW / 2, 37, 13, '#d8ffe8', 'center', 'middle', 800);
+  text('Q ' + Math.max(1, G.qNum), 292, 37, 16, INK, 'left', 'middle', 700);
+
+  if (G.mode === 'duel') {
+    const gap = G.playersN === 3 ? 210 : 250;
+    const start = G.playersN === 3 ? 360 : 430;
+    for (let i = 0; i < G.playersN; i++) {
+      const pl = G.players[i];
+      const x = start + i * gap;
+      text(PILOTS[i].name, x, 28, 12, PILOTS[i].color, 'left', 'middle', 800);
+      text('★ ' + pl.stars, x + 36, 28, 13, '#ffe7a8', 'left', 'middle', 800);
+      text(heartString(pl.lives, 3), x, 48, 13, pl.out ? '#6e7a74' : '#ff8aa0', 'left', 'middle', 800);
+      text(commas(pl.score), x + 78, 48, 12, INK, 'left', 'middle', 700);
+    }
+  } else {
+    const team = G.mode === 'coop';
+    text(team ? 'TEAM' : 'HEARTS', 430, 28, 12, '#9dffe0', 'left', 'middle', 800);
+    text(heartString(G.hearts, 3), 490, 30, 18, '#ff8aa0', 'left', 'middle', 800);
+    text(team ? 'TEAM SCORE' : 'SCORE', 640, 28, 12, '#9dffe0', 'left', 'middle', 800);
+    text(commas(G.score), 730, 37, 22, '#fff6d2', 'left', 'middle', 800);
+    if (G.difficulty === 'extreme') {
+      const m = mult();
+      text(m + '×', 900, 37, 18, m > 1 ? '#ffe08a' : '#8d9e96', 'left', 'middle', 800);
+    }
+  }
+
+  const timerLabel = !G.limit ? formatClock(G.elapsed) : formatClock(Math.max(0, G.timeLeft));
+  const urgent = G.limit && G.timeLeft < 8;
+  text(timerLabel, 1110, 37, 18, urgent ? '#ff8a9a' : INK, 'right', 'middle', 800);
+  drawMute(1164, 20);
+}
+function heartString(n, max) {
+  let s = '';
+  for (let i = 0; i < max; i++) s += i < n ? '♥' : '♡';
+  return s;
+}
+function formatClock(sec) {
+  const s = Math.max(0, Math.ceil(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return m + ':' + (r < 10 ? '0' : '') + r;
+}
+function drawMute(x, y) {
+  const hot = G.hover === 'mute';
+  fillRound(x, y, 84, 34, 10, hot ? 'rgba(255, 214, 140, 0.2)' : 'rgba(255,255,255,0.04)', 'rgba(255,255,255,0.25)', 1.4);
+  text(G.muted ? 'MUTED' : 'SOUND', x + 42, y + 17, 12, INK, 'center', 'middle', 800);
+  addHit('mute', x, y, 84, 34);
+}
+
+function drawDirective() {
+  fillRound(16, 72, VW - 32, 86, 16, 'rgba(10, 32, 28, 0.9)', 'rgba(255, 206, 120, 0.28)', 1.5);
+  const badge = operationBadge();
+  const bw = Math.min(360, 18 + badge.length * 9);
+  fillRound(32, 84, bw, 26, 8, 'rgba(255, 193, 77, 0.16)', GOLD, 1.2);
+  text(badge, 32 + bw / 2, 97, 12, GOLD, 'center', 'middle', 800);
+  if (G.scene === 'play' && (G.mode === 'coop' || G.mode === 'duel')) {
+    const pi = G.mode === 'coop' ? G.turn : -1;
+    if (pi >= 0) {
+      const pilot = PILOTS[pi];
+      fillRound(32 + bw + 10, 84, 168, 26, 8, pilot.deep, pilot.color, 1.5);
+      text(pilot.name + ' ' + pilot.fairy, 32 + bw + 94, 97, 12, '#fff', 'center', 'middle', 800);
+    }
+  }
+  let body = '';
+  let color = '#f4efe2';
+  if (G.feedback && G.scene === 'play') {
+    body = 'HEAD FAIRY TIP: ' + G.feedback.text;
+    color = '#ffd0d6';
+  } else if (G.phase === 'celebrate' && G.problem) {
+    body = 'Columns charged! ' + equationString(G.problem);
+    color = '#ffe7a8';
+    if (G.mode === 'duel' && G.roundHero >= 0) {
+      body = PILOTS[G.roundHero].name + ' ' + PILOTS[G.roundHero].fairy + ' locks the working! ' + equationString(G.problem);
+    }
+  } else if (G.scene === 'play') {
+    body = columnPrompt();
+  }
+  drawWrapped(body, 32, 116, VW - 80, 15, color, 18, 2, 'left');
+}
+
+function drawStage() {
+  if (!G.problem) return;
+  for (let visual = 0; visual < 4; visual++) {
+    const place = 3 - visual;
+    drawColumn(place);
+  }
+  const sign = G.problem.op === '+' ? '+' : '−';
+  let anchor = 0;
+  for (let c = 3; c >= 0; c--) {
+    if (G.cells[c] && G.cells[c].used) { anchor = c; break; }
+  }
+  text(sign, vx(anchor) - 112, 412, 34, GOLD, 'center', 'middle', 800);
+  ctx.strokeStyle = 'rgba(246, 236, 210, 0.85)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(190, 456);
+  ctx.lineTo(1090, 456);
+  ctx.stroke();
+  if (G.phase === 'celebrate') drawRainbow();
+  G.orbs.forEach(drawOrb);
+}
+
+function drawColumn(place) {
+  const x = vx(place);
+  const cell = G.cells[place];
+  const active = place === activePlace() && G.phase !== 'celebrate';
+  const used = cell && cell.used;
+  ctx.fillStyle = used ? '#6b4124' : '#3c2a1c';
+  roundRect(x - 86, 236, 172, 300, 18);
+  ctx.fill();
+  ctx.fillStyle = used ? '#8d5a32' : '#4a3424';
+  roundRect(x - 78, 228, 156, 22, 8);
+  ctx.fill();
+  const slate = used ? '#16302a' : '#10211c';
+  fillRound(x - 70, 258, 140, 262, 12, slate, active ? GOLD : 'rgba(255, 220, 160, 0.18)', active ? 3 : 1.2);
+  if (active && !REDUCE) {
+    ctx.strokeStyle = 'rgba(255, 209, 120, ' + (0.35 + 0.25 * Math.sin(G.time * 5)) + ')';
+    ctx.lineWidth = 6;
+    roundRect(x - 76, 252, 152, 274, 16);
+    ctx.stroke();
+  }
+  text(COLS[place], x, 278, 12, used ? '#ffe0a8' : '#6d6458', 'center', 'middle', 800);
+  const look = FAIRY_LOOKS[place];
+  if (!used) ctx.globalAlpha = 0.4;
+  drawFairy(x, FAIRY_Y, {
+    dress: look.dress,
+    dressLight: look.dressLight,
+    dressDeep: look.dressDeep,
+    hair: look.hair,
+    wing: look.wing,
+    gem: look.gem,
+    blush: look.blush,
+    eye: look.eye,
+    flower: look.flower,
+    active: active && used,
+    mood: used ? fairyMood(place) : 'happy',
+    crystal: crystalLabel(place)
+  });
+  ctx.globalAlpha = 1;
+  if (G.carryBadge[place]) {
+    ctx.fillStyle = '#ffc14d';
+    ctx.beginPath();
+    ctx.arc(x + 46, 286, 14, 0, Math.PI * 2);
+    ctx.fill();
+    text('+' + G.carryBadge[place], x + 46, 286, 12, '#5a3410', 'center', 'middle', 800);
+  }
+  if (cell && (cell.scratch || cell.scratch2)) {
+    if (cell.scratch && cell.scratch2) {
+      drawStruck(cell.scratch, x - 22, 308, 16, '#d7c4a4');
+      drawStruck(cell.scratch2, x + 22, 308, 16, '#d7c4a4');
+    } else {
+      drawStruck(cell.scratch || cell.scratch2, x, 306, 16, '#d7c4a4');
+    }
+  }
+  drawPlaceGlyph('a', place, x, 356, 40);
+  drawPlaceGlyph('b', place, x, 418, 36);
+  const ans = glyphFor('s', place);
+  const popping = G.pop && G.pop.col === place;
+  const scale = popping ? 1 + 0.18 * Math.sin(Math.min(1, G.pop.age / 0.2) * Math.PI) : 1;
+  ctx.save();
+  ctx.translate(x, 500);
+  ctx.scale(scale, scale);
+  if (ans === '?') drawQuestion(0, 0, active);
+  else if (ans !== '') {
+    const solvedGold = G.problem.kind === 'missing' && wasBlank(G.problem, 's', place) && !isHidden(G.problem, 's', place);
+    text(ans, 0, 0, ans.length > 1 ? 28 : 36, solvedGold ? '#ffe08a' : '#fff8ea', 'center', 'middle', 800);
+  } else if (used && G.problem.kind === 'columns') {
+    ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 16, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+function drawPlaceGlyph(which, place, x, y, size) {
+  let g = glyphFor(which, place);
+  let dim = false;
+  if (!g && which === 'b' && G.problem && G.problem.kind === 'columns' && G.problem.op === '-' && G.cells[place] && G.cells[place].used) {
+    g = '0';
+    dim = true;
+  }
+  if (g === '?') {
+    drawQuestion(x, y, activePlace() === place && G.problem.blanks[G.blankAt] && G.problem.blanks[G.blankAt].which === which);
+    return;
+  }
+  if (!g) return;
+  const gold = G.problem.kind === 'missing' && wasBlank(G.problem, which, place) && !isHidden(G.problem, which, place);
+  const color = dim ? '#7f948c' : (gold ? '#ffe08a' : '#f4efe2');
+  text(g, x, y, g.length > 1 ? size - 10 : size, color, 'center', 'middle', 800);
+}
+function drawQuestion(x, y, hot) {
+  const pulse = 0.5 + 0.5 * Math.sin(G.time * 5);
+  fillRound(x - 22, y - 20, 44, 40, 8, hot ? 'rgba(255, 196, 80, ' + (0.25 + pulse * 0.35) + ')' : 'rgba(255,255,255,0.05)', hot ? '#ffe08a' : '#d8c39a', hot ? 3 : 1.5);
+  text('?', x, y, 26, '#fff6d4', 'center', 'middle', 800);
+}
+function drawRainbow() {
+  for (let place = 0; place < 4; place++) {
+    if (!G.cells[place] || !G.cells[place].used) continue;
+    ctx.strokeStyle = 'hsla(' + ((G.time * 90 + place * 50) % 360) + ', 85%, 68%, 0.75)';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(vx(place), 230);
+    ctx.quadraticCurveTo((vx(place) + 640) / 2, 120, 640, 150);
+    ctx.stroke();
+  }
+}
+function drawOrb(o) {
+  const t = clamp(o.age / o.dur, 0, 1);
+  let x = 0;
+  let y = 0;
+  if (o.kind === 'carry') {
+    const arc = Math.sin(t * Math.PI) * -70;
+    x = o.x0 + (o.x1 - o.x0) * t;
+    y = o.y0 + (o.y1 - o.y0) * t + arc;
+    ctx.fillStyle = '#fff1c2';
+    ctx.beginPath();
+    ctx.arc(x, y, 16, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffc14d';
+    ctx.beginPath();
+    ctx.arc(x, y, 11, 0, Math.PI * 2);
+    ctx.fill();
+    text('+1', x, y, 12, '#5a3410', 'center', 'middle', 800);
+  } else if (o.pts && o.pts.length) {
+    const segs = Math.max(1, o.pts.length - 1);
+    const pos = t * segs;
+    const i = Math.min(segs - 1, Math.floor(pos));
+    const lt = pos - i;
+    const a = o.pts[i];
+    const b = o.pts[Math.min(o.pts.length - 1, i + 1)];
+    x = a.x + (b.x - a.x) * lt;
+    y = a.y + (b.y - a.y) * lt - Math.sin(lt * Math.PI) * 24;
+    ctx.fillStyle = 'rgba(160, 255, 230, 0.95)';
+    ctx.beginPath();
+    ctx.arc(x, y, 10, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawActionBar() {
+  if (G.phase === 'borrow' && !G.hold) {
+    const hot = G.hover === 'borrow' || (G.players[0] && G.players[0].cursor === -1) || (G.mode !== 'solo' && G.players.some(function (p, i) {
+      return i < G.playersN && p.cursor === -1 && (G.mode === 'duel' || i === G.turn);
+    }));
+    const x = 390;
+    const y = 548;
+    const w = 500;
+    const h = 42;
+    fillRound(x, y, w, h, 14, hot ? '#ffe08a' : '#f0b84a', '#fff6d4', 2);
+    text('BORROW  +10', x + w / 2, y + h / 2, 18, '#4a2c0c', 'center', 'middle', 800);
+    addHit('borrow', x, y, w, h);
+    text('B   ·   F   ·   J    or focus + Enter', x + w / 2, y + h + 12, 11, '#d9cbb6', 'center', 'middle', 600);
+  }
+}
+function drawDeck() {
+  const cardW = 196;
+  const cardH = 132;
+  const gap = 16;
+  const total = 4 * cardW + 3 * gap;
+  const x0 = (VW - total) / 2;
+  const y = 612;
+  for (let i = 0; i < 4; i++) {
+    const opt = G.options[i];
+    const x = x0 + i * (cardW + gap);
+    const hovered = G.hover === 'card-' + i;
+    let focused = false;
+    for (let p = 0; p < G.playersN; p++) {
+      if (G.players[p] && G.players[p].cursor === i) {
+        if (G.mode === 'duel' || (G.mode === 'coop' && p === G.turn) || (G.mode === 'solo' && p === 0)) focused = true;
+      }
+    }
+    const fill = hovered || focused ? '#203832' : '#14241f';
+    const stroke = focused ? GOLD : (hovered ? '#9dffe0' : 'rgba(255,255,255,0.16)');
+    fillRound(x, y, cardW, cardH, 16, fill, stroke, focused ? 3 : 1.5);
+    if (opt) {
+      text(String(opt.digit), x + cardW / 2, y + 52, 54, '#fff8ea', 'center', 'middle', 800);
+      text(cardLegend(i), x + cardW / 2, y + 104, 14, '#d5c7a4', 'center', 'middle', 700);
+    }
+    if (G.mode === 'duel') {
+      for (let p = 0; p < G.playersN; p++) {
+        if (G.players[p].cursor === i) {
+          ctx.fillStyle = PILOTS[p].color;
+          ctx.beginPath();
+          ctx.moveTo(x + 18 + p * 16, y + cardH - 10);
+          ctx.lineTo(x + 26 + p * 16, y + cardH - 10);
+          ctx.lineTo(x + 22 + p * 16, y + cardH - 18);
+          ctx.fill();
+        }
+      }
+    }
+    addHit('card-' + i, x, y, cardW, cardH, { slot: i });
+  }
+  text(footerHelp(), 640, 768, 13, '#cbbfa6', 'center', 'middle', 600);
+}
+function cardLegend(i) {
+  if (G.mode === 'duel') {
+    const bits = [];
+    for (let p = 0; p < G.playersN; p++) bits.push(PILOTS[p].keys[i]);
+    return bits.join('  ·  ');
+  }
+  if (G.mode === 'coop') return PILOTS[G.turn].keys[i] + '   ·   ' + PILOTS[G.turn].name;
+  return PILOTS[0].keys[i] + '    ·    click';
+}
+function footerHelp() {
+  if (G.mode === 'duel') return 'P1 mouse / 1–4 / pad 0    ·    P2 Q W E R / pad 1    ·    P3 U I O P / pad 2    ·    D-pad + A';
+  if (G.mode === 'coop') return 'Active fairy uses their keys or pad. Mouse locks a card for the guardian whose turn it is. M mutes.';
+  return 'Mouse, keys 1–4, arrows + Enter, gamepad D-pad + A.  B borrows.  M mutes.  Esc pauses.';
+}
+
+function drawFloats() {
+  G.floats.forEach(function (f) {
+    const a = 1 - f.age / f.life;
+    ctx.globalAlpha = Math.max(0, a);
+    text(f.text, f.x, f.y, 20, f.color, 'center', 'middle', 800);
+    ctx.globalAlpha = 1;
+  });
+  G.parts.forEach(function (p) {
+    ctx.globalAlpha = Math.max(0, 1 - p.age / p.life);
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  });
+}
+
+function button(id, x, y, w, h, label, sub, selected, disabled) {
+  const hot = G.hover === id;
+  let fill = 'rgba(12, 36, 32, 0.88)';
+  let stroke = 'rgba(255,255,255,0.16)';
+  if (selected) { fill = '#2a2114'; stroke = GOLD; }
+  else if (hot && !disabled) { fill = '#1a4038'; stroke = '#9dffe0'; }
+  if (disabled) fill = 'rgba(12, 20, 18, 0.7)';
+  fillRound(x, y, w, h, 14, fill, stroke, selected ? 2.5 : 1.5);
+  text(label, x + w / 2, y + (sub ? 24 : h / 2), 16, disabled ? '#6d7a74' : '#fff6e4', 'center', 'middle', 800);
+  if (sub) text(sub, x + w / 2, y + 48, 12, disabled ? '#54605b' : '#d9cbb0', 'center', 'middle', 600);
+  addHit(id, x, y, w, h, { disabled: disabled });
+}
+
+function drawTitle() {
+  text('SINGAPORE PRIMARY 2 – 4', 640, 48, 13, '#9dffe0', 'center', 'middle', 700);
+  text('NUMBER-FAIRY COLUMNS', 640, 92, 46, '#fff6d8', 'center', 'middle', 800);
+  text('Carry & Borrow Lab', 640, 136, 22, GOLD, 'center', 'middle', 700);
+  text('Place-value fairies keep a single crystal, 0 to 9. Work from Ones toward Thousands.', 640, 172, 15, '#d5e6df', 'center', 'middle', 600);
+
+  text('GUARDIANS', 640, 214, 12, '#9dffe0', 'center', 'middle', 800);
+  button('p1', 250, 230, 240, 64, '1 PLAYER', 'Solo workshop', G.playersN === 1, false);
+  button('p2', 520, 230, 240, 64, '2 PLAYERS', 'Co-op or duel', G.playersN === 2, false);
+  button('p3', 790, 230, 240, 64, '3 PLAYERS', 'Co-op or duel', G.playersN === 3, false);
+
+  text('MODE', 640, 318, 12, '#9dffe0', 'center', 'middle', 800);
+  button('solo', 180, 334, 290, 70, 'SOLO', 'Hearts & high score', G.mode === 'solo', false);
+  button('coop', 495, 334, 290, 70, 'TEAM CO-OP', 'Shared score only', G.mode === 'coop', false);
+  button('duel', 810, 334, 290, 70, 'FAIRY DUEL', 'First to 5 stars', G.mode === 'duel', false);
+
+  text('GRADE TIER', 640, 430, 12, '#9dffe0', 'center', 'middle', 800);
+  DIFFS.forEach(function (id, i) {
+    const meta = DIFF_META[id];
+    button('diff-' + id, 70 + i * 300, 446, 280, 78, meta.name + '  ·  ' + meta.grade, meta.role, G.difficulty === id, false);
+  });
+
+  const meta = DIFF_META[G.difficulty];
+  drawWrapped(meta.blurb, 640, 544, 960, 15, '#e7f3ee', 18, 2, 'center');
+  ctx.textAlign = 'center';
+  const bestBucket = G.mode === 'coop' ? G.best.coop : G.best.solo;
+  const bestLine = G.mode === 'duel'
+    ? MODE_META.duel
+    : 'Best ' + (G.mode === 'coop' ? 'team ' : '') + 'score on ' + meta.name + ': ' + commas(bestBucket[G.difficulty] || 0);
+  text(bestLine, 640, 600, 14, '#d9cbb0', 'center', 'middle', 600);
+
+  const startHot = G.hover === 'start';
+  fillRound(440, 628, 400, 64, 18, startHot ? '#ffe08a' : '#f0b84a', '#fff6d4', 2);
+  text('BEGIN THE WORKING', 640, 660, 20, '#4a2c0c', 'center', 'middle', 800);
+  addHit('start', 440, 628, 400, 64);
+  text('Arrows change tier · 1 2 3 set guardians · Enter begins · M mutes', 640, 724, 14, '#b7c4bc', 'center', 'middle', 600);
+  drawMute(1164, 20);
+}
+
+function drawPause() {
+  ctx.fillStyle = 'rgba(4, 12, 10, 0.62)';
+  ctx.fillRect(0, 0, VW, VH);
+  fillRound(340, 250, 600, 280, 22, '#10241f', GOLD, 2);
+  text('WORKSHOP PAUSED', 640, 310, 28, '#fff6d8', 'center', 'middle', 800);
+  text('The fairies are hovering. Hearts, score, and the column stay put.', 640, 356, 15, '#d5e6df', 'center', 'middle', 600);
+  button('resume', 400, 400, 220, 64, 'RESUME', '', false, false);
+  button('quit', 660, 400, 220, 64, 'TITLE', '', false, false);
+}
+
+function drawResults() {
+  fillRound(300, 150, 680, 500, 24, 'rgba(10, 28, 24, 0.94)', GOLD, 2);
+  text(G.mode === 'duel' ? 'DUEL STANDINGS' : (G.mode === 'coop' ? 'TEAM SCORE' : 'SOLO RUN'), 640, 200, 14, '#9dffe0', 'center', 'middle', 800);
+  text(G.overReason, 640, 236, 16, '#e7f3ee', 'center', 'middle', 600);
+  if (G.mode === 'duel') {
+    const ranked = G.players.slice().sort(function (a, b) {
+      if (b.stars !== a.stars) return b.stars - a.stars;
+      return b.score - a.score;
+    });
+    ranked.forEach(function (pl, i) {
+      const y = 290 + i * 64;
+      text(PILOTS[pl.i].fairy, 460, y, 20, PILOTS[pl.i].color, 'left', 'middle', 800);
+      text('★ ' + pl.stars + '    ' + commas(pl.score), 820, y, 20, INK, 'right', 'middle', 700);
+    });
+  } else {
+    text(commas(G.score), 640, 330, 64, '#fff6d2', 'center', 'middle', 800);
+    text(G.solved + ' workings cleared', 640, 390, 18, '#d5e6df', 'center', 'middle', 600);
+    if (G.newRecord) text('NEW WORKSHOP RECORD', 640, 428, 16, GOLD, 'center', 'middle', 800);
+    const bucket = G.mode === 'coop' ? G.best.coop : G.best.solo;
+    text('Best ' + DIFF_META[G.difficulty].name + ': ' + commas(bucket[G.difficulty] || 0), 640, 462, 15, '#d9cbb0', 'center', 'middle', 600);
+  }
+  button('again', 390, 520, 220, 64, 'PLAY AGAIN', '', false, false);
+  button('title', 670, 520, 220, 64, 'TITLE', '', false, false);
+}
+
+function drawPlay() {
+  drawHud();
+  drawDirective();
+  drawStage();
+  drawActionBar();
+  drawDeck();
+  drawFloats();
+  if (G.scene === 'pause') drawPause();
+}
+
+function draw() {
+  G.hits = [];
+  ctx.clearRect(0, 0, VW, VH);
+  ctx.save();
+  if (G.shake > 0) {
+    const m = G.shake * 5;
+    ctx.translate((Math.random() - 0.5) * m, (Math.random() - 0.5) * m);
+  }
+  drawBackground();
+  if (G.scene === 'title') drawTitle();
+  else if (G.scene === 'results') {
+    drawHud();
+    drawResults();
+  } else drawPlay();
+  ctx.restore();
+}
+
+function onTitleHit(id) {
+  if (id === 'p1') setPlayers(1);
+  if (id === 'p2') setPlayers(2);
+  if (id === 'p3') setPlayers(3);
+  if (id === 'solo') setMode('solo');
+  if (id === 'coop') setMode('coop');
+  if (id === 'duel') setMode('duel');
+  if (id.indexOf('diff-') === 0) setDiff(id.slice(5));
+  if (id === 'start') startRun();
+}
+function onPointerMove(ev) {
+  const p = canvasPoint(ev);
+  G.pointer = p;
+  const hit = hitTest(p.x, p.y);
+  G.hover = hit ? hit.id : null;
+  canvas.style.cursor = hit ? 'pointer' : 'default';
+}
+function onPointerDown(ev) {
+  unlock();
+  const p = canvasPoint(ev);
+  const hit = hitTest(p.x, p.y);
+  if (!hit || hit.disabled) return;
+  if (hit.id === 'mute') { toggleMute(); return; }
+  if (G.scene === 'title') { onTitleHit(hit.id); return; }
+  if (G.scene === 'results') {
+    if (hit.id === 'again') startRun();
+    if (hit.id === 'title') G.scene = 'title';
+    return;
+  }
+  if (G.scene === 'pause') {
+    if (hit.id === 'resume') G.scene = 'play';
+    if (hit.id === 'quit') G.scene = 'title';
+    return;
+  }
+  if (hit.id === 'borrow') {
+    const pi = G.mode === 'duel' ? 0 : (G.mode === 'coop' ? G.turn : 0);
+    answer(pi, -1);
+    return;
+  }
+  if (hit.id.indexOf('card-') === 0) {
+    const pi = G.mode === 'duel' ? 0 : (G.mode === 'coop' ? G.turn : 0);
+    answer(pi, hit.slot);
+  }
+}
+function onKey(ev) {
+  unlock();
+  if (ev.code === 'KeyM') { ev.preventDefault(); toggleMute(); return; }
+  if (['Space', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter'].indexOf(ev.code) >= 0) ev.preventDefault();
+  if (ev.repeat) return;
+  if (G.scene === 'title') {
+    if (ev.code === 'Digit1') setPlayers(1);
+    if (ev.code === 'Digit2') setPlayers(2);
+    if (ev.code === 'Digit3') setPlayers(3);
+    if (ev.code === 'ArrowRight') cycleDiff(1);
+    if (ev.code === 'ArrowLeft') cycleDiff(-1);
+    if (ev.code === 'Enter') startRun();
+    return;
+  }
+  if (G.scene === 'results') {
+    if (ev.code === 'Enter') startRun();
+    if (ev.code === 'Escape') G.scene = 'title';
+    return;
+  }
+  if (ev.code === 'Escape') {
+    G.scene = G.scene === 'pause' ? 'play' : 'pause';
+    return;
+  }
+  if (G.scene === 'pause') {
+    if (ev.code === 'Enter' || ev.code === 'Space') G.scene = 'play';
+    return;
+  }
+  if (G.scene !== 'play' || !G.players.length) return;
+  if (ev.code === 'KeyB') { answer(0, -1); return; }
+  if (ev.code === 'KeyF') { answer(1, -1); return; }
+  if (ev.code === 'KeyJ') { answer(2, -1); return; }
+  if (ev.code === 'ArrowLeft' || ev.code === 'ArrowRight' || ev.code === 'Enter' || ev.code === 'Space') {
+    const pi = 0;
+    if (G.mode === 'coop' && G.turn !== 0 && (ev.code === 'ArrowLeft' || ev.code === 'ArrowRight')) return;
+    if (G.mode === 'coop' && G.turn !== 0 && (ev.code === 'Enter' || ev.code === 'Space')) return;
+    if (ev.code === 'ArrowLeft') moveCursor(pi, -1);
+    else if (ev.code === 'ArrowRight') moveCursor(pi, 1);
+    else answer(G.mode === 'coop' ? G.turn : 0, G.players[G.mode === 'coop' ? G.turn : 0].cursor);
+    return;
+  }
+  const mapped = KEY_CODES[ev.code];
+  if (!mapped) return;
+  if (G.mode === 'duel') {
+    if (mapped[0] >= G.playersN) return;
+    answer(mapped[0], mapped[1]);
+    return;
+  }
+  if (G.mode === 'coop' && mapped[0] !== G.turn) return;
+  if (G.mode === 'solo' && mapped[0] !== 0) return;
+  answer(mapped[0], mapped[1]);
+}
+
+let lastFrame = 0;
+function frame(now) {
+  if (!lastFrame) lastFrame = now;
+  const dt = Math.min(0.034, (now - lastFrame) / 1000);
+  lastFrame = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+function boot() {
+  canvas = document.getElementById('game');
+  ctx = canvas.getContext('2d');
+  live = document.getElementById('live');
+  for (let i = 0; i < 22; i++) {
+    G.fireflies.push({
+      x: rnd(40, 1240),
+      y: rnd(40, 620),
+      r: 1.2 + Math.random() * 1.8,
+      s: 0.6 + Math.random() * 1.4,
+      ph: Math.random() * 6,
+      age: 0
+    });
+  }
+  loadSave();
+  fitCanvas();
+  window.addEventListener('resize', fitCanvas);
+  window.addEventListener('keydown', onKey);
+  canvas.addEventListener('pointermove', onPointerMove);
+  canvas.addEventListener('pointerdown', onPointerDown);
+  canvas.addEventListener('contextmenu', function (ev) { ev.preventDefault(); });
+  say('Number-Fairy Columns. Choose guardians, a grade tier, and a mode.');
+  requestAnimationFrame(frame);
+}
+
+if (typeof window !== 'undefined') boot();
+</script>
+</body>
+</html>
