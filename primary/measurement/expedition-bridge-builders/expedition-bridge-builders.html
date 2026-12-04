@@ -1,0 +1,3146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="grade" content="P3-P6">
+<meta name="theme-color" content="#1a1030">
+<title>Expedition Bridge-Builders: Multi-Terrain Rover Rally</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%231a1030'/%3E%3Cpath d='M6 40h18l6-8h10l6 8h12' fill='none' stroke='%235dfff0' stroke-width='3'/%3E%3Ccircle cx='18' cy='46' r='5' fill='%23ffb020'/%3E%3Ccircle cx='32' cy='46' r='5' fill='%23ffb020'/%3E%3Ccircle cx='46' cy='46' r='5' fill='%23ffb020'/%3E%3Cpath d='M14 28h36l-6 8H20z' fill='%23ff5a3c'/%3E%3C/svg%3E">
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: #12081f;
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+    outline: none;
+  }
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  noscript {
+    color: #fff6e8;
+    font-family: "Avenir Next", "Trebuchet MS", sans-serif;
+    padding: 24px;
+  }
+</style>
+</head>
+<body>
+<noscript>Expedition Bridge-Builders needs JavaScript and a canvas-capable browser.</noscript>
+<canvas id="game" tabindex="0" aria-label="Expedition Bridge-Builders. Convert mixed units, then add or subtract to build a rover bridge. Solo, team co-op, or rally duel."></canvas>
+<p id="about" class="sr">Expedition Bridge-Builders: Multi-Terrain Rover Rally. Singapore Primary 3 to 6 measurement. Convert length, mass, volume, or time to one unit, then add, subtract, compare, or find what remains. Solo uses the mouse, keys 1 2 3 4, the arrow keys with Space, or gamepad 1. Co-op shares one team score and one set of shields. Players take turns. Duel gives each player a separate track, separate problem, and 3 lives. Player 1 uses keys 1 2 3 4 or gamepad 1. Player 2 uses Q W E R or gamepad 2. Player 3 uses U I O P or gamepad 3. Press M to mute. Press Escape to pause. At least one unit category stays on.</p>
+<p id="live" class="sr" aria-live="polite"></p>
+<pre id="audit" class="sr"></pre>
+<script>
+'use strict';
+
+/* Expedition Bridge-Builders: Multi-Terrain Rover Rally
+   Singapore Primary 3–6 mixed-unit arithmetic.
+   Step 1 converts to one common unit. Step 2 adds, subtracts,
+   compares, or finds the remaining supply. */
+
+const VW = 1280;
+const VH = 720;
+const FONT = '"Avenir Next", "Trebuchet MS", "Segoe UI", sans-serif';
+const STORE_KEY = 'ebb-rover-rally-v1';
+const HISTORY_MAX = 8;
+const ROUNDS = 8;
+const DUEL_TO = 6;
+const SHIELDS_MAX = 5;
+const LIVES_MAX = 3;
+
+const COL = {
+  ink: '#1a1230',
+  cream: '#fff6e8',
+  navy: '#12081f',
+  panel: '#1b1440',
+  card: '#10203f',
+  line: '#7ee0ff',
+  holo: '#5dfff0',
+  amber: '#ffb020',
+  good: '#27d17d',
+  bad: '#ff4d6a',
+  p1: '#ff3b4e',
+  p2: '#3aa0ff',
+  p3: '#2ee08a'
+};
+
+const P_COLOR = [COL.p1, COL.p2, COL.p3];
+const P_NAME = ['P1', 'P2', 'P3'];
+const P_TITLE = ['CRIMSON', 'AZURE', 'EMERALD'];
+const KEYS = [
+  ['1', '2', '3', '4'],
+  ['Q', 'W', 'E', 'R'],
+  ['U', 'I', 'O', 'P']
+];
+const KEY_MAP = {
+  Digit1: [0, 0], Digit2: [0, 1], Digit3: [0, 2], Digit4: [0, 3],
+  Numpad1: [0, 0], Numpad2: [0, 1], Numpad3: [0, 2], Numpad4: [0, 3],
+  KeyQ: [1, 0], KeyW: [1, 1], KeyE: [1, 2], KeyR: [1, 3],
+  KeyU: [2, 0], KeyI: [2, 1], KeyO: [2, 2], KeyP: [2, 3]
+};
+
+const UNIT_WORD = {
+  km: 'kilometres', m: 'metres', cm: 'centimetres',
+  kg: 'kilograms', g: 'grams', L: 'litres', ml: 'millilitres',
+  h: 'hours', min: 'minutes', s: 'seconds'
+};
+
+const TIER_RANK = { easy: 0, medium: 1, hard: 2, extreme: 3 };
+const TIER_ORDER = ['easy', 'medium', 'hard', 'extreme'];
+const MODE_ORDER = ['solo', 'coop', 'duel'];
+const CAT_ORDER = ['length', 'mass', 'volume', 'time'];
+const TIME_MAX = { easy: 48, medium: 38, hard: 28, extreme: 18 };
+
+const TIER_META = {
+  easy: { name: 'EASY', grade: 'P3', blurb: 'Scout Rover. One compound unit plus one smaller unit.' },
+  medium: { name: 'MEDIUM', grade: 'P4', blurb: 'Pathfinder. Zero placeholders and cross-unit differences.' },
+  hard: { name: 'HARD', grade: 'P5', blurb: 'Exo-Engineer. Decimals mixed with compound units.' },
+  extreme: { name: 'EXTREME', grade: 'P5–P6', blurb: 'Commander. Three-leg routes, remaining supply, combo ×2 and ×3.' }
+};
+
+const MODE_META = {
+  solo: { name: 'SOLO EXPEDITION', blurb: 'One rover, five shields, bridges and a high score.' },
+  coop: { name: 'TEAM CO-OP CONVOY', blurb: 'One team score and shared shields. Engineers rotate each step.' },
+  duel: { name: 'ROVER RALLY DUEL', blurb: 'Separate tracks, separate problems, three lives each.' }
+};
+
+const CAT_META = {
+  length: { name: 'Length', detail: 'km ↔ m ↔ cm' },
+  mass: { name: 'Mass', detail: 'kg ↔ g' },
+  volume: { name: 'Volume', detail: 'ℓ ↔ ml' },
+  time: { name: 'Time', detail: 'h ↔ min ↔ s' }
+};
+
+const PRESET_META = [
+  { id: 'all', name: 'ALL 4 UNITS' },
+  { id: 'metric', name: 'METRIC ONLY' },
+  { id: 'lm', name: 'LENGTH & MASS' },
+  { id: 'time', name: 'TIME FOCUS' }
+];
+
+const PRESETS = {
+  all: { length: true, mass: true, volume: true, time: true },
+  metric: { length: true, mass: true, volume: true, time: false },
+  lm: { length: true, mass: true, volume: false, time: false },
+  time: { length: false, mass: false, volume: false, time: true }
+};
+
+const PAIRS = [
+  { id: 'km-m', cat: 'length', major: 'km', minor: 'm', factor: 1000, zeros: 3, tierMin: 1, base60: false },
+  { id: 'm-cm', cat: 'length', major: 'm', minor: 'cm', factor: 100, zeros: 2, tierMin: 0, base60: false },
+  { id: 'kg-g', cat: 'mass', major: 'kg', minor: 'g', factor: 1000, zeros: 3, tierMin: 0, base60: false },
+  { id: 'L-ml', cat: 'volume', major: 'L', minor: 'ml', factor: 1000, zeros: 3, tierMin: 0, base60: false },
+  { id: 'h-min', cat: 'time', major: 'h', minor: 'min', factor: 60, zeros: 2, tierMin: 0, base60: true },
+  { id: 'min-s', cat: 'time', major: 'min', minor: 's', factor: 60, zeros: 2, tierMin: 0, base60: true }
+];
+
+const TEMPLATES = {
+  easy: ['add', 'sub'],
+  medium: ['add', 'sub', 'compare'],
+  hard: ['dec-add', 'dec-sub', 'dec-mix'],
+  extreme: ['remain', 'route']
+};
+
+const NAMES = {
+  length: ['Ridge', 'Span', 'Girder', 'Causeway', 'Beam', 'Rail', 'Ledge', 'Spur'],
+  mass: ['Payload', 'Crate', 'Fuel cell', 'Booster', 'Ore drum', 'Chassis', 'Kit', 'Ballast'],
+  volume: ['Coolant', 'Canister', 'Water tank', 'Reserve', 'Flask', 'Solvent', 'Vial', 'Tank'],
+  time: ['Crossing', 'Sprint', 'Oxygen', 'Burn', 'Survey', 'Relay', 'Window', 'Delay']
+};
+
+const THEMES = {
+  canyon: { sky0: '#2a1458', sky1: '#c2410c', sky2: '#ffb020', rock: '#d84a32', rockDark: '#7a1c28', glow: '#ffb020', gap: '#2a0812' },
+  plasma: { sky0: '#101848', sky1: '#0f766e', sky2: '#5eead4', rock: '#155e75', rockDark: '#083344', glow: '#2de2c5', gap: '#042f2e' },
+  crystal: { sky0: '#1e1b4b', sky1: '#6d28d9', sky2: '#f0abfc', rock: '#5b21b6', rockDark: '#2e1065', glow: '#c4b5fd', gap: '#1a1033' },
+  dust: { sky0: '#3b1764', sky1: '#ea580c', sky2: '#fde68a', rock: '#d97706', rockDark: '#9a3412', glow: '#fbbf24', gap: '#431407' }
+};
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const live = document.getElementById('live');
+const auditEl = document.getElementById('audit');
+
+const keysDown = new Set();
+const padWas = [[], [], []];
+const padAx = [0, 0, 0];
+let store = loadStore();
+let audit = { ok: true, issues: [], samples: [] };
+
+const audio = {
+  ctx: null,
+  master: null,
+  muted: !!store.mute,
+  nextAt: 0,
+  step: 0,
+  purr: null,
+  purrGain: null
+};
+
+const view = { dpr: 1, scale: 1, ox: 0, oy: 0 };
+const pointer = { x: 0, y: 0, inside: false };
+
+const game = {
+  screen: 'title',
+  players: 1,
+  tier: 'easy',
+  mode: 'solo',
+  cats: { length: true, mass: true, volume: true, time: true },
+  focus: { row: 5, col: 0 },
+  overFocus: 0,
+  hover: '',
+  t: 0,
+  paused: false,
+  drawer: false,
+  refuse: '',
+  refuseT: 0,
+  toast: '',
+  toastT: 0,
+  lanes: [],
+  history: [],
+  cursor: { n: 0 },
+  turn: 0,
+  score: 0,
+  shields: SHIELDS_MAX,
+  bridges: 0,
+  corrects: 0,
+  wrongs: 0,
+  bestStreak: 0,
+  shake: 0,
+  endNote: '',
+  newBest: false,
+  won: false
+};
+
+function loadStore() {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch (err) { /* ignore */ }
+  return { mute: false, best: {} };
+}
+
+function saveStore() {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch (err) { /* ignore */ }
+}
+
+function bestKey() {
+  return game.mode + ':' + game.tier;
+}
+
+function readBest() {
+  return store.best[bestKey()] || 0;
+}
+
+function considerBest(score) {
+  const key = bestKey();
+  if (score > (store.best[key] || 0)) {
+    store.best[key] = score;
+    saveStore();
+    return true;
+  }
+  return false;
+}
+
+function ri(a, b) {
+  let lo = Math.ceil(Math.min(a, b));
+  let hi = Math.floor(Math.max(a, b));
+  if (hi < lo) return lo;
+  return lo + Math.floor(Math.random() * (hi - lo + 1));
+}
+
+function pick(arr) {
+  return arr[Math.floor(Math.random() * arr.length)];
+}
+
+function shuffle(arr) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+}
+
+function uLabel(id) {
+  return id === 'L' ? 'ℓ' : id;
+}
+
+function uText(n, id) {
+  return n + ' ' + uLabel(id);
+}
+
+function activeCats(cats) {
+  return CAT_ORDER.filter(function (id) { return cats[id]; });
+}
+
+function allowedPairs(tier, cats) {
+  const rank = TIER_RANK[tier];
+  return PAIRS.filter(function (p) { return cats[p.cat] && rank >= p.tierMin; });
+}
+
+function formatMetric(minor, factor, majorId) {
+  const whole = Math.floor(minor / factor);
+  const frac = minor % factor;
+  const label = uLabel(majorId);
+  if (frac === 0) return whole + ' ' + label;
+  const digits = factor === 1000 ? 3 : 2;
+  const body = String(frac).padStart(digits, '0').replace(/0+$/, '');
+  return whole + '.' + body + ' ' + label;
+}
+
+function decimalRaw(minor, factor) {
+  const text = formatMetric(minor, factor, 'm');
+  return text.split(' ')[0];
+}
+
+function tryTimeDecimal(minor, pair) {
+  for (let dp = 1; dp <= 3; dp++) {
+    const scale = Math.pow(10, dp);
+    if ((minor * scale) % pair.factor === 0) {
+      const scaled = (minor * scale) / pair.factor;
+      const whole = Math.floor(scaled / scale);
+      const frac = scaled % scale;
+      if (frac === 0) return null;
+      return whole + '.' + String(frac).padStart(dp, '0') + ' ' + uLabel(pair.major);
+    }
+  }
+  return null;
+}
+
+function describeDecimal(minor, pair) {
+  let text;
+  if (pair.base60) text = tryTimeDecimal(minor, pair);
+  else text = formatMetric(minor, pair.factor, pair.major);
+  if (!text || text.indexOf('.') < 0) return null;
+  const raw = text.split(' ')[0];
+  return {
+    text: text,
+    raw: raw,
+    minor: minor,
+    kind: 'decimal',
+    majorPart: Math.floor(minor / pair.factor),
+    minorPart: minor % pair.factor
+  };
+}
+
+function describeCompound(major, minorPart, pair) {
+  const minor = major * pair.factor + minorPart;
+  return {
+    text: major + ' ' + uLabel(pair.major) + ' ' + minorPart + ' ' + uLabel(pair.minor),
+    raw: String(major),
+    minor: minor,
+    kind: 'compound',
+    majorPart: major,
+    minorPart: minorPart
+  };
+}
+
+function describeSingle(minor, pair) {
+  return {
+    text: uText(minor, pair.minor),
+    raw: String(minor),
+    minor: minor,
+    kind: 'single',
+    majorPart: 0,
+    minorPart: minor
+  };
+}
+
+function altForms(minor, pair) {
+  const answer = uText(minor, pair.minor);
+  const out = [];
+  const maj = Math.floor(minor / pair.factor);
+  const rest = minor % pair.factor;
+  if (maj > 0 && rest > 0) {
+    out.push(maj + ' ' + uLabel(pair.major) + ' ' + rest + ' ' + uLabel(pair.minor));
+  } else if (maj > 0 && rest === 0) {
+    out.push(maj + ' ' + uLabel(pair.major));
+  }
+  let dec = null;
+  if (pair.base60) dec = tryTimeDecimal(minor, pair);
+  else if (rest !== 0) dec = formatMetric(minor, pair.factor, pair.major);
+  if (dec && out.indexOf(dec) < 0 && dec !== answer) out.push(dec);
+  return out.filter(function (item) { return item !== answer; });
+}
+
+function factLine(pair) {
+  return '1 ' + uLabel(pair.major) + ' = ' + pair.factor + ' ' + uLabel(pair.minor);
+}
+
+function equationOf(proof, pair) {
+  const L = uLabel(pair.minor);
+  if (proof.type === 'binary') {
+    const sym = proof.op === 'add' ? '+' : '−';
+    return proof.left + ' ' + L + ' ' + sym + ' ' + proof.right + ' ' + L + ' = ' + proof.result + ' ' + L;
+  }
+  if (proof.type === 'remain') {
+    return proof.supply + ' ' + L + ' − ' + proof.a + ' ' + L + ' − ' + proof.b + ' ' + L + ' = ' + proof.result + ' ' + L;
+  }
+  return proof.a + ' ' + L + ' + ' + proof.b + ' ' + L + ' + ' + proof.c + ' ' + L + ' = ' + proof.result + ' ' + L;
+}
+
+function zeroTip(focus, pair) {
+  const digits = String(focus.minorPart).length;
+  const digitWord = digits === 1 ? '1 digit' : digits + ' digits';
+  return '1 ' + uLabel(pair.major) + ' = ' + pair.factor + ' ' + uLabel(pair.minor) + ' (' + pair.zeros + ' zeros)! Since ' + focus.minorPart + ' ' + uLabel(pair.minor) + ' only has ' + digitWord + ', keep a 0 placeholder: ' + focus.text + ' = ' + focus.minor + ' ' + uLabel(pair.minor) + '!';
+}
+
+function hundredTip(focus, pair) {
+  return '1 m = 100 cm (2 zeros), not 1000! So ' + focus.text + ' = ' + (focus.majorPart * 100) + ' + ' + focus.minorPart + ' = ' + focus.minor + ' cm!';
+}
+
+function base60Tip(focus, pair) {
+  const big = pair.major === 'h' ? 'hour' : 'minute';
+  const small = pair.major === 'h' ? 'minutes' : 'seconds';
+  if (focus.kind === 'decimal') {
+    return '1 ' + big + ' = 60 ' + small + ' (NOT 100)! Convert ' + focus.text + ' = ' + focus.raw + ' × 60 = ' + focus.minor + ' ' + uLabel(pair.minor) + ' before adding or subtracting!';
+  }
+  return '1 ' + big + ' = 60 ' + small + ' (NOT 100)! Convert ' + focus.text + ' = ' + focus.majorPart + ' × 60 + ' + focus.minorPart + ' = ' + focus.minor + ' ' + uLabel(pair.minor) + ' before adding or subtracting!';
+}
+
+function shiftTip(focus, pair) {
+  return 'Check the zeros. 1 ' + uLabel(pair.major) + ' = ' + pair.factor + ' ' + uLabel(pair.minor) + ', so ' + focus.text + ' = ' + focus.minor + ' ' + uLabel(pair.minor) + '. Count every placeholder before you add or subtract.';
+}
+
+function directTip(focus, pair, equation, op) {
+  const verb = op === 'sub' || op === 'compare' || op === 'remain' ? 'subtract' : 'add';
+  return 'Never ' + verb + ' ' + uLabel(pair.major) + ' and ' + uLabel(pair.minor) + ' directly! Convert ' + focus.text + ' into ' + focus.minor + ' ' + uLabel(pair.minor) + ' FIRST so both numbers are in ' + UNIT_WORD[pair.minor] + ': ' + equation + '!';
+}
+
+function convertFallback(focus, pair) {
+  return 'Convert ' + focus.text + ' into ' + focus.minor + ' ' + uLabel(pair.minor) + ' before you calculate. ' + factLine(pair) + '.';
+}
+
+function methodFallback(equation) {
+  return 'Convert every quantity to the same unit, then compute. ' + equation + '!';
+}
+
+function decParts(raw) {
+  const bits = String(raw).split('.');
+  const dp = bits[1] ? bits[1].length : 0;
+  const scale = Math.pow(10, dp);
+  const ip = Number(bits[0]) * scale + (bits[1] ? Number(bits[1]) : 0);
+  return { ip: ip, scale: scale, dp: dp };
+}
+
+function decCombine(raw, other, op, focusIsLeft) {
+  const d = decParts(raw);
+  const a = d.ip;
+  const b = other * d.scale;
+  const r = focusIsLeft ? (op === 'add' ? a + b : a - b) : (op === 'add' ? b + a : b - a);
+  if (r <= 0) return null;
+  const whole = Math.floor(r / d.scale);
+  const frac = r % d.scale;
+  if (d.dp === 0 || frac === 0) return String(whole);
+  return whole + '.' + String(frac).padStart(d.dp, '0');
+}
+
+function sameAmount(text, pair, correctMinor) {
+  const match = String(text).trim().match(/^(\d+(?:\.\d+)?)(?:\s+)(\S+)$/);
+  if (!match) return false;
+  const unit = match[2];
+  const raw = match[1];
+  if (raw.indexOf('.') >= 0 && unit === uLabel(pair.minor)) return false;
+  const d = decParts(raw);
+  let minor = null;
+  if (unit === uLabel(pair.minor)) {
+    if (d.dp !== 0) return false;
+    minor = d.ip;
+  } else if (unit === uLabel(pair.major)) {
+    if (pair.base60) {
+      if ((d.ip * pair.factor) % d.scale !== 0) return false;
+      minor = (d.ip * pair.factor) / d.scale;
+    } else if ((d.ip * pair.factor) % d.scale === 0) {
+      minor = (d.ip * pair.factor) / d.scale;
+    }
+  }
+  return minor === correctMinor;
+}
+
+function pushTrap(list, seen, text, kind, tip, value, correctText, correctValue, pair, checkEquiv) {
+  if (!text || seen[text]) return false;
+  if (text === correctText) return false;
+  if (text.indexOf('NaN') >= 0 || text.indexOf('undefined') >= 0) return false;
+  if (checkEquiv && sameAmount(text, pair, correctValue)) return false;
+  if (value != null && value === correctValue) return false;
+  seen[text] = true;
+  list.push({ text: text, kind: kind, tip: tip, value: value == null ? null : value });
+  return true;
+}
+
+function conversionTraps(focus, pair) {
+  const L = uLabel(pair.minor);
+  const correctText = uText(focus.minor, pair.minor);
+  const list = [];
+  const seen = {};
+  function add(text, kind, tip, value) {
+    pushTrap(list, seen, text, kind, tip, value, correctText, focus.minor, pair, false);
+  }
+  if (focus.kind === 'compound') {
+    const concat = Number(String(focus.majorPart) + String(focus.minorPart));
+    if (pair.base60) {
+      add(uText(focus.majorPart * 100 + focus.minorPart, pair.minor), 'base60', base60Tip(focus, pair), focus.majorPart * 100 + focus.minorPart);
+      if (concat !== focus.minor) add(uText(concat, pair.minor), 'base60', base60Tip(focus, pair), concat);
+    } else {
+      if (concat !== focus.minor) add(uText(concat, pair.minor), 'zero', zeroTip(focus, pair), concat);
+      if (pair.factor === 100) {
+        const hun = focus.majorPart * 1000 + focus.minorPart;
+        add(uText(hun, pair.minor), 'hundred', hundredTip(focus, pair), hun);
+      }
+      const extra = focus.majorPart * pair.factor * 10 + focus.minorPart;
+      add(uText(extra, pair.minor), 'shift', shiftTip(focus, pair), extra);
+    }
+    const majorOnly = focus.majorPart * pair.factor;
+    if (majorOnly !== focus.minor) {
+      add(uText(majorOnly, pair.minor), pair.base60 ? 'base60' : 'shift', pair.base60 ? base60Tip(focus, pair) : shiftTip(focus, pair), majorOnly);
+    }
+    add(uText(focus.minorPart, pair.minor), pair.base60 ? 'base60' : 'zero', pair.base60 ? base60Tip(focus, pair) : zeroTip(focus, pair), focus.minorPart);
+  } else if (focus.kind === 'decimal') {
+    if (pair.base60) {
+      const fake = Math.round(Number(decParts(focus.raw).ip) / decParts(focus.raw).scale * 100);
+      add(uText(fake, pair.minor), 'base60', base60Tip(focus, pair), fake);
+      const dropped = Number(String(focus.raw).replace('.', ''));
+      add(uText(dropped, pair.minor), 'base60', base60Tip(focus, pair), dropped);
+      add(focus.raw + ' ' + L, 'direct', base60Tip(focus, pair), null);
+    } else {
+      add(uText(Math.round(focus.minor / 10), pair.minor), 'shift', shiftTip(focus, pair), Math.round(focus.minor / 10));
+      const dropped = Number(String(focus.raw).replace('.', ''));
+      add(uText(dropped, pair.minor), 'direct', shiftTip(focus, pair), dropped);
+      add(focus.raw + ' ' + L, 'direct', shiftTip(focus, pair), null);
+      add(uText(focus.minor * 10, pair.minor), 'shift', shiftTip(focus, pair), focus.minor * 10);
+    }
+    const whole = Math.floor(focus.minor / pair.factor) * pair.factor;
+    if (whole !== focus.minor && whole > 0) {
+      add(uText(whole, pair.minor), pair.base60 ? 'base60' : 'shift', pair.base60 ? base60Tip(focus, pair) : shiftTip(focus, pair), whole);
+    }
+  }
+  let salt = 1;
+  while (list.length < 3 && salt < 24) {
+    add(uText(focus.minor + salt * (pair.factor === 60 ? 7 : 13), pair.minor), 'near', convertFallback(focus, pair), focus.minor + salt * (pair.factor === 60 ? 7 : 13));
+    salt++;
+  }
+  return list.slice(0, 3);
+}
+
+function applyFocus(proof, value) {
+  if (proof.type === 'binary') {
+    if (proof.focusSide === 'left') return proof.op === 'add' ? value + proof.right : value - proof.right;
+    return proof.op === 'add' ? proof.left + value : proof.left - value;
+  }
+  if (proof.type === 'remain') {
+    if (proof.focusSide === 'supply') return value - proof.a - proof.b;
+    if (proof.focusSide === 'a') return proof.supply - value - proof.b;
+    return proof.supply - proof.a - value;
+  }
+  if (proof.focusSide === 'a') return value + proof.b + proof.c;
+  if (proof.focusSide === 'b') return proof.a + value + proof.c;
+  return proof.a + proof.b + value;
+}
+
+function operationTraps(focus, pair, proof, step1Traps) {
+  const L = uLabel(pair.minor);
+  const correctText = uText(proof.result, pair.minor);
+  const equation = equationOf(proof, pair);
+  const list = [];
+  const seen = {};
+  function add(text, kind, tip, value) {
+    pushTrap(list, seen, text, kind, tip, value, correctText, proof.result, pair, true);
+  }
+  const opWord = proof.type === 'binary' ? proof.op : (proof.type === 'route' ? 'add' : 'sub');
+  const dTip = directTip(focus, pair, equation, opWord);
+
+  if (focus.kind === 'decimal' && proof.type === 'binary') {
+    const mixed = decCombine(focus.raw, proof.focusSide === 'left' ? proof.right : proof.left, proof.op === 'add' ? 'add' : 'sub', proof.focusSide === 'left');
+    if (mixed) add(mixed + ' ' + L, 'direct', dTip, null);
+    const dropped = Number(String(focus.raw).replace('.', ''));
+    const followed = applyFocus(proof, dropped);
+    if (followed > 0) add(uText(followed, pair.minor), 'direct', dTip, followed);
+  }
+
+  if (focus.kind === 'compound' && proof.type === 'binary') {
+    const onlyMinor = applyFocus(proof, focus.minorPart);
+    if (onlyMinor > 0) {
+      const kind = pair.base60 ? 'base60' : 'zero';
+      const tip = pair.base60 ? base60Tip(focus, pair) : (pair.factor === 100 ? hundredTip(focus, pair) : zeroTip(focus, pair));
+      add(uText(onlyMinor, pair.minor), kind, tip, onlyMinor);
+    }
+    const concat = Number(String(focus.majorPart) + String(focus.minorPart));
+    const cApply = applyFocus(proof, concat);
+    if (cApply > 0) {
+      const kind = pair.base60 ? 'base60' : 'zero';
+      const tip = pair.base60 ? base60Tip(focus, pair) : zeroTip(focus, pair);
+      add(uText(cApply, pair.minor), kind, tip, cApply);
+    }
+    if (pair.base60) {
+      const bApply = applyFocus(proof, focus.majorPart * 100 + focus.minorPart);
+      if (bApply > 0) add(uText(bApply, pair.minor), 'base60', base60Tip(focus, pair), bApply);
+    }
+    if (pair.factor === 100) {
+      const hApply = applyFocus(proof, focus.majorPart * 1000 + focus.minorPart);
+      if (hApply > 0) add(uText(hApply, pair.minor), 'hundred', hundredTip(focus, pair), hApply);
+    }
+  }
+
+  step1Traps.forEach(function (trap) {
+    if (trap.value == null) return;
+    const followed = applyFocus(proof, trap.value);
+    if (followed > 0) add(uText(followed, pair.minor), trap.kind, trap.tip, followed);
+  });
+
+  if (proof.type === 'binary') {
+    const flipped = proof.op === 'add' ? proof.left - proof.right : proof.left + proof.right;
+    if (flipped > 0) {
+      add(uText(flipped, pair.minor), 'op', 'Read the plan. This step asks you to ' + (proof.op === 'add' ? 'ADD' : 'SUBTRACT') + '. ' + equation + '!', flipped);
+    }
+  } else if (proof.type === 'remain') {
+    add(uText(proof.supply - proof.a, pair.minor), 'leg', 'Use every leg. ' + equation + '!', proof.supply - proof.a);
+    add(uText(proof.supply - proof.b, pair.minor), 'leg', 'Use every leg. ' + equation + '!', proof.supply - proof.b);
+    add(uText(proof.a + proof.b, pair.minor), 'leg', 'That is only the amount used. Subtract it from the supply. ' + equation + '!', proof.a + proof.b);
+    add(uText(proof.supply + proof.a + proof.b, pair.minor), 'op', 'The supply is reduced by each leg. ' + equation + '!', proof.supply + proof.a + proof.b);
+  } else {
+    add(uText(proof.a + proof.b, pair.minor), 'leg', 'A three-leg route adds every leg. ' + equation + '!', proof.a + proof.b);
+    add(uText(proof.a + proof.c, pair.minor), 'leg', 'A three-leg route adds every leg. ' + equation + '!', proof.a + proof.c);
+    add(uText(proof.b + proof.c, pair.minor), 'leg', 'A three-leg route adds every leg. ' + equation + '!', proof.b + proof.c);
+  }
+
+  let salt = 1;
+  while (list.length < 3 && salt < 24) {
+    const n = proof.result + salt * 19;
+    add(uText(n, pair.minor), 'near', methodFallback(equation), n);
+    salt++;
+  }
+  return list.slice(0, 3);
+}
+
+function tagFor(template, cat) {
+  if (template === 'remain') return 'REMAINING';
+  if (template === 'route') return 'THREE-LEG ROUTE';
+  if (template === 'compare') return 'COMPARE';
+  if (template === 'sub' || template === 'dec-sub' || template === 'dec-mix') {
+    if (cat === 'length') return 'CUT';
+    if (cat === 'mass') return 'FUEL BURN';
+    if (cat === 'volume') return 'DRAW OFF';
+    return 'TIME LEFT';
+  }
+  if (cat === 'length') return 'BRIDGE GAP';
+  if (cat === 'mass') return 'PAYLOAD';
+  if (cat === 'volume') return 'COOLANT';
+  return 'MISSION TIME';
+}
+
+function terrainFor(cat) {
+  if (cat === 'volume') return Math.random() < 0.65 ? 'plasma' : 'crystal';
+  if (cat === 'mass') return Math.random() < 0.55 ? 'dust' : 'canyon';
+  if (cat === 'time') return Math.random() < 0.5 ? 'crystal' : 'canyon';
+  return Math.random() < 0.55 ? 'canyon' : 'dust';
+}
+
+function pickNames(cat, n) {
+  const pool = NAMES[cat].slice();
+  shuffle(pool);
+  const out = [];
+  for (let i = 0; i < n; i++) out.push(pool[i % pool.length]);
+  return out;
+}
+
+function stepPrompts(focus, pair, proof, note, job) {
+  const L = uLabel(pair.minor);
+  const step1 = 'This step only: ' + focus.text + ' = ? ' + L + '.';
+  let step2;
+  if (proof.type === 'binary') {
+    const sym = proof.op === 'add' ? '+' : '−';
+    step2 = 'Now calculate: ' + proof.left + ' ' + L + ' ' + sym + ' ' + proof.right + ' ' + L + ' = ? ' + L + '.';
+  } else if (proof.type === 'remain') {
+    step2 = 'Now calculate what is left: ' + proof.supply + ' ' + L + ' − ' + proof.a + ' ' + L + ' − ' + proof.b + ' ' + L + ' = ? ' + L + '.';
+  } else {
+    step2 = 'Now add every leg: ' + proof.a + ' ' + L + ' + ' + proof.b + ' ' + L + ' + ' + proof.c + ' ' + L + ' = ? ' + L + '.';
+  }
+  if (note) step2 = note.replace('GIVEN: ', 'Already converted: ') + '  ' + step2;
+  return { step1: step1, step2: step2, job: job, note: note || '' };
+}
+
+function finishPuzzle(meta, focus, proof, note, directive, markers, job) {
+  const traps1 = conversionTraps(focus, meta.pair);
+  const traps2 = operationTraps(focus, meta.pair, proof, traps1);
+  if (traps1.length < 3 || traps2.length < 3) return null;
+  const alts = altForms(proof.result, meta.pair);
+  const prompts = stepPrompts(focus, meta.pair, proof, note, job);
+  const sig = [
+    meta.pair.id, meta.template, directive, focus.text, proof.result
+  ].join('|');
+  return {
+    sig: sig,
+    tier: meta.tier,
+    cat: meta.pair.cat,
+    pairId: meta.pair.id,
+    template: meta.template,
+    terrain: meta.terrain,
+    fact: factLine(meta.pair),
+    directive: directive,
+    job: prompts.job,
+    step1Prompt: prompts.step1,
+    step2Prompt: prompts.step2,
+    step2Note: prompts.note,
+    minorLabel: uLabel(meta.pair.minor),
+    majorLabel: uLabel(meta.pair.major),
+    focusMinor: focus.minor,
+    result: proof.result,
+    correct1: { text: uText(focus.minor, meta.pair.minor), value: focus.minor },
+    correct2: { text: uText(proof.result, meta.pair.minor), value: proof.result },
+    traps1: traps1,
+    traps2: traps2,
+    alt: alts.join('  ·  '),
+    markers: markers,
+    proof: proof
+  };
+}
+
+function side(desc, name, isFocus) {
+  return {
+    text: desc.text,
+    raw: desc.raw,
+    minor: desc.minor,
+    kind: desc.kind,
+    majorPart: desc.majorPart,
+    minorPart: desc.minorPart,
+    name: name,
+    isFocus: !!isFocus
+  };
+}
+
+function binaryPuzzle(pair, tier, template, left, right, op) {
+  const focus = left.isFocus ? left : right;
+  if (!focus.isFocus) return null;
+  if (focus.kind === 'single') return null;
+  const proof = {
+    type: 'binary',
+    op: op,
+    left: left.minor,
+    right: right.minor,
+    result: op === 'add' ? left.minor + right.minor : left.minor - right.minor,
+    focusSide: left.isFocus ? 'left' : 'right',
+    focusMinor: focus.minor
+  };
+  if (proof.result <= 0) return null;
+  if (proof.focusMinor !== (left.isFocus ? left.minor : right.minor)) return null;
+  const sym = op === 'add' ? '+' : '−';
+  const words = UNIT_WORD[pair.minor];
+  const directive = tagFor(template, pair.cat) + ': ' + left.text + ' ' + left.name + ' ' + sym + ' ' + right.text + ' ' + right.name + ' = [ ? ] ' + uLabel(pair.minor);
+  const job = (op === 'add' ? 'Add ' : 'Subtract ') + left.text + ' and ' + right.text + '. Answer in ' + words + '.';
+  let note = '';
+  const other = left.isFocus ? right : left;
+  if (other.kind !== 'single') {
+    note = 'GIVEN: ' + other.text + ' = ' + other.minor + ' ' + uLabel(pair.minor);
+  }
+  const markers = [
+    { text: (left.isFocus ? 'Change this · ' : 'Other amount · ') + left.text, anchor: 'left' },
+    { text: (right.isFocus ? 'Change this · ' : 'Other amount · ') + right.text, anchor: 'right' }
+  ];
+  return finishPuzzle({
+    pair: pair,
+    tier: tier,
+    template: template,
+    terrain: terrainFor(pair.cat)
+  }, focus, proof, note, directive, markers, job);
+}
+
+function comparePuzzle(pair, tier, compound, single, nameA, nameB) {
+  const bigIsCompound = compound.minor >= single.minor;
+  const leftMinor = bigIsCompound ? compound.minor : single.minor;
+  const rightMinor = bigIsCompound ? single.minor : compound.minor;
+  const proof = {
+    type: 'binary',
+    op: 'sub',
+    left: leftMinor,
+    right: rightMinor,
+    result: leftMinor - rightMinor,
+    focusSide: bigIsCompound ? 'left' : 'right',
+    focusMinor: compound.minor
+  };
+  if (proof.result < 10) return null;
+  const biggerName = bigIsCompound ? nameA : nameB;
+  const smallerName = bigIsCompound ? nameB : nameA;
+  const biggerText = bigIsCompound ? compound.text : single.text;
+  const smallerText = bigIsCompound ? single.text : compound.text;
+  const directive = 'COMPARE: how much more is ' + biggerText + ' ' + biggerName + ' than ' + smallerText + ' ' + smallerName + '? = [ ? ] ' + uLabel(pair.minor);
+  const job = 'How much more is ' + biggerText + ' than ' + smallerText + '? Answer in ' + UNIT_WORD[pair.minor] + '.';
+  const focus = side(compound, nameA, true);
+  const note = '';
+  const markers = [
+    { text: 'Change this · ' + compound.text, anchor: 'left' },
+    { text: 'Other amount · ' + single.text, anchor: 'right' }
+  ];
+  return finishPuzzle({
+    pair: pair,
+    tier: tier,
+    template: 'compare',
+    terrain: terrainFor(pair.cat)
+  }, focus, proof, note, directive, markers, job);
+}
+
+function remainPuzzle(pair, tier, supply, leg1, leg2, focusWhich) {
+  const proof = {
+    type: 'remain',
+    supply: supply.minor,
+    a: leg1.minor,
+    b: leg2.minor,
+    result: supply.minor - leg1.minor - leg2.minor,
+    focusSide: focusWhich,
+    focusMinor: focusWhich === 'supply' ? supply.minor : leg1.minor
+  };
+  if (proof.result < 15) return null;
+  if (proof.result === leg1.minor || proof.result === leg2.minor) return null;
+  const focusDesc = focusWhich === 'supply' ? supply : leg1;
+  const focus = side(focusDesc, focusWhich === 'supply' ? 'Supply' : 'Leg 1', true);
+  if (focus.kind === 'single') return null;
+  let note = '';
+  if (focusWhich === 'supply' && leg1.kind !== 'single') {
+    note = 'GIVEN: ' + leg1.text + ' = ' + leg1.minor + ' ' + uLabel(pair.minor);
+  }
+  if (focusWhich === 'a') {
+    note = 'GIVEN: ' + supply.text + ' = ' + supply.minor + ' ' + uLabel(pair.minor);
+  }
+  const directive = 'REMAINING: ' + supply.text + ' supply − ' + leg1.text + ' leg 1 − ' + leg2.text + ' leg 2 = [ ? ] ' + uLabel(pair.minor);
+  const job = 'Start with ' + supply.text + ', take away ' + leg1.text + ' and ' + leg2.text + '. How much is left, in ' + UNIT_WORD[pair.minor] + '?';
+  const markers = [
+    { text: (focusWhich === 'supply' ? 'Change this · ' : 'Supply · ') + supply.text, anchor: 'left' },
+    { text: (focusWhich === 'a' ? 'Change this · ' : 'Leg 1 · ') + leg1.text, anchor: 'mid' },
+    { text: 'Leg 2 · ' + leg2.text, anchor: 'right' }
+  ];
+  return finishPuzzle({
+    pair: pair,
+    tier: tier,
+    template: 'remain',
+    terrain: terrainFor(pair.cat)
+  }, focus, proof, note, directive, markers, job);
+}
+
+function routePuzzle(pair, tier, leg1, leg2, leg3) {
+  const focus = side(leg1, 'Leg 1', true);
+  const proof = {
+    type: 'route',
+    a: leg1.minor,
+    b: leg2.minor,
+    c: leg3.minor,
+    result: leg1.minor + leg2.minor + leg3.minor,
+    focusSide: 'a',
+    focusMinor: leg1.minor
+  };
+  const directive = 'THREE-LEG ROUTE: ' + leg1.text + ' + ' + leg2.text + ' + ' + leg3.text + ' = [ ? ] ' + uLabel(pair.minor);
+  const job = 'Add ' + leg1.text + ', ' + leg2.text + ' and ' + leg3.text + '. Answer in ' + UNIT_WORD[pair.minor] + '.';
+  const markers = [
+    { text: 'Change this · ' + leg1.text, anchor: 'left' },
+    { text: 'Leg 2 · ' + leg2.text, anchor: 'mid' },
+    { text: 'Leg 3 · ' + leg3.text, anchor: 'right' }
+  ];
+  return finishPuzzle({
+    pair: pair,
+    tier: tier,
+    template: 'route',
+    terrain: terrainFor(pair.cat)
+  }, focus, proof, '', directive, markers, job);
+}
+
+function randMinor(pair, style) {
+  if (style === 'zero' || style === 'digit1') {
+    return ri(1, 9);
+  }
+  if (pair.factor === 60) return ri(1, 59);
+  if (style === 'easy') {
+    if (Math.random() < 0.45) return ri(1, 9);
+    return ri(10, Math.min(95, pair.factor - 1));
+  }
+  if (style === 'medium') {
+    if (pair.factor >= 1000) return Math.random() < 0.45 ? ri(1, 9) : ri(10, 99);
+    if (pair.factor === 100) return ri(1, 9);
+    return ri(1, 9);
+  }
+  return ri(1, pair.factor - 1);
+}
+
+function makeCompound(pair, style) {
+  const major = pair.base60 ? ri(1, 4) : ri(1, 7);
+  const minorPart = randMinor(pair, style === 'medium' || style === 'zero' ? 'medium' : style);
+  return describeCompound(major, minorPart, pair);
+}
+
+function makeDecimalMinor(pair) {
+  const whole = ri(1, 6);
+  if (pair.base60) {
+    const fracs = [6, 12, 15, 18, 24, 30, 36, 42, 45, 48, 54];
+    return whole * pair.factor + pick(fracs);
+  }
+  if (pair.factor === 100) {
+    if (Math.random() < 0.55) return whole * 100 + ri(1, 9) * 10;
+    let f = ri(1, 99);
+    if (f % 10 === 0) f += 1;
+    return whole * 100 + f;
+  }
+  const dp = ri(1, 3);
+  if (dp === 1) return whole * 1000 + ri(1, 9) * 100;
+  if (dp === 2) {
+    let f = ri(1, 99);
+    if (f % 10 === 0) f += 1;
+    return whole * 1000 + f * 10;
+  }
+  let g = ri(1, 999);
+  if (g % 10 === 0) g += 1;
+  return whole * 1000 + g;
+}
+
+function randSingle(pair, lo, hi) {
+  const cap = pair.factor === 60 ? 180 : pair.factor === 100 ? 350 : 2500;
+  return ri(Math.max(1, lo), Math.max(Math.max(1, lo), Math.min(hi, cap)));
+}
+
+function rollEasy(pair, template) {
+  const names = pickNames(pair.cat, 2);
+  const comp = makeCompound(pair, 'easy');
+  if (template === 'add') {
+    const singleN = Math.random() < 0.4 ? ri(1, 9) : randSingle(pair, 10, Math.min(pair.factor - 1, 90));
+    const single = describeSingle(singleN, pair);
+    const flip = Math.random() < 0.5;
+    const left = flip ? side(single, names[1], false) : side(comp, names[0], true);
+    const right = flip ? side(comp, names[0], true) : side(single, names[1], false);
+    if (flip) left.isFocus = false;
+    return binaryPuzzle(pair, 'easy', 'add', left, right, 'add');
+  }
+  const lo = comp.minorPart + 1;
+  const hi = comp.minor - 1;
+  if (hi - lo < 8) return null;
+  const singleN = ri(Math.min(hi - 1, lo + Math.floor((hi - lo) * 0.25)), hi);
+  if (singleN <= comp.minorPart || singleN >= comp.minor) return null;
+  const single = describeSingle(singleN, pair);
+  const minuendSingle = Math.random() < 0.35 && singleN < comp.minor;
+  if (minuendSingle && pair.factor === 60 && Math.random() < 0.5) {
+    const plain = describeSingle(ri(comp.minor + 15, comp.minor + ri(20, 80)), pair);
+    return binaryPuzzle(pair, 'easy', 'sub', side(plain, names[0], false), side(comp, names[1], true), 'sub');
+  }
+  return binaryPuzzle(pair, 'easy', 'sub', side(comp, names[0], true), side(single, names[1], false), 'sub');
+}
+
+function rollMedium(pair, template) {
+  const names = pickNames(pair.cat, 2);
+  const comp = makeCompound(pair, 'medium');
+  if (String(comp.minorPart).length >= pair.zeros && !(pair.base60 && comp.minorPart < 10)) {
+    /* medium must keep a placeholder or a base-60 remainder under 10 */
+    if (!pair.base60) return null;
+  }
+  if (template === 'compare') {
+    const singleN = randSingle(pair, Math.max(10, Math.floor(pair.factor * 0.25)), Math.max(20, comp.minor - 15));
+    if (Math.abs(comp.minor - singleN) < 10) return null;
+    return comparePuzzle(pair, 'medium', comp, describeSingle(singleN, pair), names[0], names[1]);
+  }
+  if (template === 'add') {
+    const singleN = randSingle(pair, pair.factor === 60 ? 8 : 15, pair.factor === 1000 ? 900 : Math.max(30, pair.factor - 1));
+    return binaryPuzzle(pair, 'medium', 'add', side(comp, names[0], true), side(describeSingle(singleN, pair), names[1], false), 'add');
+  }
+  const lo = comp.minorPart + 1;
+  const hi = comp.minor - 1;
+  if (hi - lo < 8) return null;
+  const singleN = ri(Math.min(hi - 1, Math.max(lo, Math.floor(pair.factor * 0.4))), hi);
+  if (singleN <= comp.minorPart) return null;
+  return binaryPuzzle(pair, 'medium', 'sub', side(comp, names[0], true), side(describeSingle(singleN, pair), names[1], false), 'sub');
+}
+
+function rollHard(pair, template, slot) {
+  const names = pickNames(pair.cat, 2);
+  const decMinor = makeDecimalMinor(pair);
+  const dec = describeDecimal(decMinor, pair);
+  if (!dec) return null;
+  if (template === 'dec-mix') {
+    const comp = makeCompound(pair, 'medium');
+    if (comp.minor >= dec.minor - 10) return null;
+    const convertDecimal = slot % 2 === 0;
+    if (convertDecimal) {
+      const left = side(dec, names[0], true);
+      const right = side(comp, names[1], false);
+      return binaryPuzzle(pair, 'hard', 'dec-mix', left, right, 'sub');
+    }
+    const left = side(dec, names[0], false);
+    const right = side(comp, names[1], true);
+    return binaryPuzzle(pair, 'hard', 'dec-mix', left, right, 'sub');
+  }
+  const upper = pair.factor === 1000 ? 950 : pair.factor === 100 ? 180 : 55;
+  if (template === 'dec-add') {
+    const singleN = randSingle(pair, pair.base60 ? 8 : 20, upper);
+    return binaryPuzzle(pair, 'hard', 'dec-add', side(dec, names[0], true), side(describeSingle(singleN, pair), names[1], false), 'add');
+  }
+  const hi = dec.minor - 10;
+  const lo = Math.max(5, Math.floor(dec.minor * 0.15));
+  if (hi <= lo) return null;
+  const singleN = ri(lo, Math.min(hi, upper > hi ? hi : Math.max(lo, Math.min(upper, hi))));
+  if (singleN >= dec.minor) return null;
+  return binaryPuzzle(pair, 'hard', 'dec-sub', side(dec, names[0], true), side(describeSingle(singleN, pair), names[1], false), 'sub');
+}
+
+function rollExtreme(pair, template, slot) {
+  if (template === 'route') {
+    const style = slot % 2 === 0 ? 'decimal' : 'compound';
+    let leg1 = null;
+    if (style === 'decimal') leg1 = describeDecimal(makeDecimalMinor(pair), pair);
+    if (!leg1) leg1 = makeCompound(pair, 'medium');
+    const leg2 = describeSingle(randSingle(pair, 12, pair.factor === 1000 ? 800 : pair.factor === 100 ? 160 : 50), pair);
+    const leg3 = describeSingle(randSingle(pair, 12, pair.factor === 1000 ? 700 : pair.factor === 100 ? 140 : 40), pair);
+    return routePuzzle(pair, 'extreme', leg1, leg2, leg3);
+  }
+  const leg2n = randSingle(pair, 20, pair.factor === 1000 ? 700 : pair.factor === 100 ? 180 : 40);
+  const leg1 = makeCompound(pair, 'medium');
+  const remain = randSingle(pair, 20, pair.factor === 1000 ? 800 : pair.factor === 100 ? 220 : 45);
+  const supplyMinor = leg1.minor + leg2n + remain;
+  let supply = describeDecimal(supplyMinor, pair);
+  if (!supply) supply = describeCompound(Math.floor(supplyMinor / pair.factor), supplyMinor % pair.factor, pair);
+  if (supply.kind === 'single') return null;
+  const leg2 = describeSingle(leg2n, pair);
+  const focusWhich = slot % 2 === 0 ? 'supply' : 'a';
+  return remainPuzzle(pair, 'extreme', supply, leg1, leg2, focusWhich);
+}
+
+function roll(tier, cats, slot) {
+  const pairs = allowedPairs(tier, cats);
+  if (!pairs.length) return null;
+  const pair = pairs[slot % pairs.length];
+  const templates = TEMPLATES[tier];
+  const template = templates[slot % templates.length];
+  if (tier === 'easy') return rollEasy(pair, template);
+  if (tier === 'medium') return rollMedium(pair, template);
+  if (tier === 'hard') return rollHard(pair, template, slot);
+  return rollExtreme(pair, template, slot);
+}
+
+function safePuzzle(tier, cats) {
+  const pairs = allowedPairs(tier, cats);
+  const pair = pairs.length ? pairs[0] : PAIRS[1];
+  const major = ri(2, 4);
+  const minorPart = ri(3, 9);
+  const comp = describeCompound(major, minorPart, pair);
+  const single = describeSingle(ri(8, 20), pair);
+  const names = pickNames(pair.cat, 2);
+  return binaryPuzzle(pair, tier, 'add', side(comp, names[0], true), side(single, names[1], false), 'add');
+}
+
+function validatePuzzle(p) {
+  if (!p || !p.proof) return 'empty';
+  const proof = p.proof;
+  if (p.correct1.value !== p.focusMinor) return 'step1 value';
+  if (p.correct1.text !== p.focusMinor + ' ' + p.minorLabel) return 'step1 text';
+  if (p.correct2.value !== proof.result) return 'step2 value';
+  if (proof.result <= 0) return 'nonpositive';
+  if (proof.type === 'binary') {
+    const expect = proof.op === 'add' ? proof.left + proof.right : proof.left - proof.right;
+    if (expect !== proof.result) return 'binary math ' + expect + ' vs ' + proof.result;
+    if (proof.focusSide === 'left' && proof.focusMinor !== proof.left) return 'focus left';
+    if (proof.focusSide === 'right' && proof.focusMinor !== proof.right) return 'focus right';
+  } else if (proof.type === 'remain') {
+    if (proof.supply - proof.a - proof.b !== proof.result) return 'remain math';
+  } else if (proof.type === 'route') {
+    if (proof.a + proof.b + proof.c !== proof.result) return 'route math';
+  } else return 'type';
+  const t1 = [p.correct1.text].concat(p.traps1.map(function (t) { return t.text; }));
+  const t2 = [p.correct2.text].concat(p.traps2.map(function (t) { return t.text; }));
+  if (new Set(t1).size !== 4) return 'step1 cards ' + t1.join(',');
+  if (new Set(t2).size !== 4) return 'step2 cards ' + t2.join(',');
+  if (p.traps1.some(function (t) { return !t.tip || t.tip.length < 12; })) return 'tip1';
+  if (p.traps2.some(function (t) { return !t.tip || t.tip.length < 12; })) return 'tip2';
+  if (p.traps2.some(function (t) { return sameAmount(t.text, pairById(p.pairId), proof.result); })) return 'equiv trap';
+  return '';
+}
+
+function pairById(id) {
+  for (let i = 0; i < PAIRS.length; i++) if (PAIRS[i].id === id) return PAIRS[i];
+  return PAIRS[0];
+}
+
+function makePuzzle(tier, cats, history, cursor) {
+  let guard = 0;
+  while (guard < 48) {
+    guard++;
+    const slot = cursor.n;
+    const puzzle = roll(tier, cats, slot);
+    if (!puzzle || validatePuzzle(puzzle)) {
+      if (guard % 4 === 0) cursor.n++;
+      continue;
+    }
+    if (history.indexOf(puzzle.sig) !== -1) {
+      if (guard % 3 === 0) cursor.n++;
+      continue;
+    }
+    cursor.n++;
+    history.push(puzzle.sig);
+    while (history.length > HISTORY_MAX) history.shift();
+    return puzzle;
+  }
+  const fallback = safePuzzle(tier, cats);
+  if (fallback && !validatePuzzle(fallback)) {
+    cursor.n++;
+    history.push(fallback.sig + '|' + cursor.n);
+    while (history.length > HISTORY_MAX) history.shift();
+    return fallback;
+  }
+  return fallback;
+}
+
+function cardsFrom(puzzle, step) {
+  const correct = step === 1 ? puzzle.correct1 : puzzle.correct2;
+  const traps = step === 1 ? puzzle.traps1 : puzzle.traps2;
+  const cards = [{ text: correct.text, correct: true, kind: 'ok', tip: '' }];
+  traps.forEach(function (trap) {
+    cards.push({ text: trap.text, correct: false, kind: trap.kind, tip: trap.tip });
+  });
+  return shuffle(cards);
+}
+
+function selfTest() {
+  const issues = [];
+  function check(cond, msg) { if (!cond) issues.push(msg); }
+  check(formatMetric(1400, 1000, 'km') === '1.4 km', 'fmt 1.4 km got ' + formatMetric(1400, 1000, 'km'));
+  check(formatMetric(2045, 1000, 'kg') === '2.045 kg', 'fmt 2045 got ' + formatMetric(2045, 1000, 'kg'));
+  check(formatMetric(3050, 1000, 'kg') === '3.05 kg', 'fmt 3.05 got ' + formatMetric(3050, 1000, 'kg'));
+  check(formatMetric(520, 100, 'm') === '5.2 m', 'fmt 5.2 got ' + formatMetric(520, 100, 'm'));
+  check(formatMetric(2250, 1000, 'km') === '2.25 km', 'fmt 2.25 got ' + formatMetric(2250, 1000, 'km'));
+  const hour = PAIRS[4];
+  check(tryTimeDecimal(90, hour) === '1.5 h', '1.5 h got ' + tryTimeDecimal(90, hour));
+  check(tryTimeDecimal(135, hour) === '2.25 h', '2.25 h got ' + tryTimeDecimal(135, hour));
+  check(tryTimeDecimal(85, hour) == null, '85 min should not be a clean 1–3 d.p. hour');
+
+  const km = PAIRS[0];
+  const mcm = PAIRS[1];
+  const kg = PAIRS[2];
+  const hs = PAIRS[4];
+  const ms = PAIRS[5];
+
+  const addKm = binaryPuzzle(km, 'hard', 'dec-add',
+    side(describeDecimal(1400, km), 'Ridge', true),
+    side(describeSingle(850, km), 'Span', false), 'add');
+  check(addKm && addKm.result === 2250, '1.4 km + 850 m');
+  check(addKm && addKm.correct1.text === '1400 m', 'step1 1400 m');
+  check(addKm && addKm.traps2.some(function (t) { return t.text.indexOf('851.4') === 0; }), 'direct 851.4');
+  check(addKm && addKm.traps2.some(function (t) { return t.text.indexOf('864 ') === 0; }), 'direct 864');
+
+  const cut = binaryPuzzle(mcm, 'easy', 'sub',
+    side(describeCompound(3, 20, mcm), 'Girder', true),
+    side(describeSingle(145, mcm), 'Cut', false), 'sub');
+  check(cut && cut.result === 175 && cut.correct1.text === '320 cm', '3 m 20 cm − 145 cm');
+  check(cut && cut.traps1.some(function (t) { return t.text.indexOf('3020') === 0 && t.kind === 'hundred'; }), '3020 cm trap');
+
+  const mass = binaryPuzzle(kg, 'medium', 'add',
+    side(describeCompound(2, 45, kg), 'Payload', true),
+    side(describeSingle(680, kg), 'Crate', false), 'add');
+  check(mass && mass.result === 2725 && mass.correct1.value === 2045, '2 kg 45 g + 680 g');
+  check(mass && mass.traps1.some(function (t) { return t.kind === 'zero' && t.value === 245; }), '245 g trap');
+
+  const hours = binaryPuzzle(hs, 'easy', 'add',
+    side(describeCompound(1, 25, hs), 'Crossing', true),
+    side(describeSingle(50, hs), 'Sprint', false), 'add');
+  check(hours && hours.correct1.value === 85 && hours.result === 135, '1 h 25 min + 50 min');
+  check(hours && hours.traps1.some(function (t) { return t.value === 125 && t.kind === 'base60'; }), '125 min trap');
+
+  const oxy = binaryPuzzle(ms, 'easy', 'sub',
+    side(describeSingle(180, ms), 'Oxygen', false),
+    side(describeCompound(1, 45, ms), 'Burn', true), 'sub');
+  check(oxy && oxy.result === 75 && oxy.focusMinor === 105, '180 s − 1 min 45 s');
+  check(oxy && oxy.traps1.some(function (t) { return t.kind === 'base60'; }), 'time base60 trap');
+
+  const supply = describeDecimal(520, mcm);
+  const remain = remainPuzzle(mcm, 'extreme', supply, describeCompound(1, 85, mcm), describeSingle(160, mcm), 'supply');
+  check(remain && remain.result === 175 && remain.correct1.value === 520, 'remaining 175 cm');
+
+  const fuel = binaryPuzzle(kg, 'hard', 'dec-mix',
+    side(describeDecimal(4200, kg), 'Fuel cell', true),
+    side(describeCompound(1, 350, kg), 'Booster', false), 'sub');
+  check(fuel && fuel.focusMinor === 4200 && fuel.result === 2850, '4.2 kg − 1 kg 350 g');
+
+  const idxs = [];
+  for (let i = 0; i < 16; i++) idxs.push(cardsFrom(addKm, 2).findIndex(function (c) { return c.correct; }));
+  check(new Set(idxs).size > 1, 'shuffle stuck ' + idxs.join(','));
+
+  TIER_ORDER.forEach(function (tier) {
+    const history = [];
+    const cursor = { n: 0 };
+    const cats = { length: true, mass: true, volume: true, time: true };
+    const seenCat = {};
+    for (let n = 0; n < 24; n++) {
+      const before = history.slice();
+      const puzzle = makePuzzle(tier, cats, history, cursor);
+      const why = validatePuzzle(puzzle);
+      if (why) issues.push(tier + ' invalid ' + why);
+      else {
+        seenCat[puzzle.cat] = true;
+        if (before.indexOf(puzzle.sig) !== -1) issues.push(tier + ' repeated sig');
+        if (tier === 'easy' && puzzle.pairId === 'km-m') issues.push('easy used km');
+        if (tier === 'extreme' && puzzle.template !== 'remain' && puzzle.template !== 'route') issues.push('extreme template');
+        if (puzzle.cat === 'time') {
+          const has = puzzle.traps1.concat(puzzle.traps2).some(function (t) { return t.kind === 'base60'; });
+          if (!has) issues.push('time missing base60 ' + puzzle.directive);
+          if (puzzle.proof.focusMinor === undefined) issues.push('time focus');
+        }
+      }
+    }
+    if (tier !== 'easy' && !seenCat.length) issues.push(tier + ' missed length');
+    const onlyTime = { length: false, mass: false, volume: false, time: true };
+    const th = [];
+    const tc = { n: 0 };
+    for (let n = 0; n < 8; n++) {
+      const puzzle = makePuzzle(tier, onlyTime, th, tc);
+      if (!puzzle || puzzle.cat !== 'time') issues.push(tier + ' time filter');
+    }
+  });
+
+  const samples = [];
+  const cursor = { n: 0 };
+  const history = [];
+  const cats = { length: true, mass: true, volume: true, time: true };
+  TIER_ORDER.forEach(function (tier) {
+    const puzzle = makePuzzle(tier, cats, history, cursor);
+    if (puzzle) samples.push(tier + ': ' + puzzle.directive + ' → ' + puzzle.correct2.text);
+  });
+  audit = { ok: issues.length === 0, issues: issues.slice(0, 12), samples: samples };
+  auditEl.textContent = (audit.ok ? 'self-test ok' : 'SELF-TEST FAIL') + '\n' + audit.issues.join('\n') + '\n' + samples.join('\n');
+}
+
+function unlockAudio() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  if (!audio.ctx) {
+    const actx = new AC();
+    const master = actx.createGain();
+    master.gain.value = audio.muted ? 0 : 0.9;
+    master.connect(actx.destination);
+    audio.ctx = actx;
+    audio.master = master;
+    audio.nextAt = actx.currentTime + 0.05;
+    const purr = actx.createOscillator();
+    const pg = actx.createGain();
+    purr.type = 'sawtooth';
+    purr.frequency.value = 46;
+    pg.gain.value = 0.012;
+    purr.connect(pg);
+    pg.connect(master);
+    purr.start();
+    audio.purr = purr;
+    audio.purrGain = pg;
+  }
+  if (audio.ctx.state === 'suspended') audio.ctx.resume();
+}
+
+function setMute(flag) {
+  audio.muted = flag;
+  store.mute = flag;
+  saveStore();
+  if (audio.master) audio.master.gain.value = flag ? 0 : 0.9;
+}
+
+function toggleMute() {
+  unlockAudio();
+  setMute(!audio.muted);
+}
+
+function envGain(t0, dur, peak) {
+  const g = audio.ctx.createGain();
+  g.connect(audio.master);
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(Math.max(0.001, peak), t0 + 0.02);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  return g;
+}
+
+function tone(freq, dur, type, peak, when) {
+  if (!audio.ctx || audio.muted) return;
+  const t0 = when || audio.ctx.currentTime;
+  const osc = audio.ctx.createOscillator();
+  osc.type = type || 'square';
+  osc.frequency.setValueAtTime(freq, t0);
+  const g = envGain(t0, dur, peak);
+  osc.connect(g);
+  osc.start(t0);
+  osc.stop(t0 + dur + 0.02);
+}
+
+function noiseBurst(dur, peak, from, to) {
+  if (!audio.ctx || audio.muted) return;
+  const t0 = audio.ctx.currentTime;
+  const len = Math.floor(audio.ctx.sampleRate * dur);
+  const buffer = audio.ctx.createBuffer(1, len, audio.ctx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+  const src = audio.ctx.createBufferSource();
+  src.buffer = buffer;
+  const filter = audio.ctx.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.frequency.setValueAtTime(from, t0);
+  filter.frequency.exponentialRampToValueAtTime(to, t0 + dur);
+  const g = envGain(t0, dur, peak);
+  src.connect(filter);
+  filter.connect(g);
+  src.start(t0);
+  src.stop(t0 + dur);
+}
+
+function sfxClick() { tone(660, 0.05, 'square', 0.05); }
+function sfxZap() {
+  if (!audio.ctx || audio.muted) return;
+  const t0 = audio.ctx.currentTime;
+  const osc = audio.ctx.createOscillator();
+  osc.type = 'sawtooth';
+  osc.frequency.setValueAtTime(520, t0);
+  osc.frequency.exponentialRampToValueAtTime(1480, t0 + 0.12);
+  const g = envGain(t0, 0.14, 0.06);
+  osc.connect(g);
+  osc.start(t0);
+  osc.stop(t0 + 0.16);
+}
+function sfxClang() {
+  tone(196, 0.18, 'square', 0.07);
+  tone(142, 0.22, 'triangle', 0.05);
+}
+function sfxWhoosh() { noiseBurst(0.28, 0.08, 400, 1400); }
+function sfxBad() {
+  tone(196, 0.12, 'square', 0.06);
+  tone(130, 0.2, 'square', 0.05);
+}
+function sfxFanfare() {
+  if (!audio.ctx || audio.muted) return;
+  const t0 = audio.ctx.currentTime;
+  [523, 659, 784, 1046].forEach(function (f, i) { tone(f, 0.16, 'square', 0.05, t0 + i * 0.09); });
+}
+
+const MELODY = [440, 0, 554, 659, 0, 554, 440, 330, 392, 0, 494, 587, 0, 494, 392, 294];
+
+function pumpMusic() {
+  if (!audio.ctx || audio.muted || game.paused) return;
+  const now = audio.ctx.currentTime;
+  if (audio.nextAt < now) audio.nextAt = now + 0.02;
+  while (audio.nextAt < now + 0.35) {
+    const f = MELODY[audio.step % MELODY.length];
+    if (f) tone(f, 0.13, 'square', 0.028, audio.nextAt);
+    if (audio.step % 4 === 0) tone(110, 0.16, 'triangle', 0.03, audio.nextAt);
+    audio.step++;
+    audio.nextAt += 0.18;
+  }
+}
+
+function announce(msg) {
+  live.textContent = msg;
+}
+
+function pathRound(x, y, w, h, r) {
+  const rr = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+
+function fillRound(x, y, w, h, r, color) {
+  ctx.fillStyle = color;
+  pathRound(x, y, w, h, r);
+  ctx.fill();
+}
+
+function strokeRound(x, y, w, h, r, color, width) {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width || 2;
+  pathRound(x, y, w, h, r);
+  ctx.stroke();
+}
+
+function text(str, x, y, size, color, align, weight) {
+  ctx.fillStyle = color;
+  ctx.font = (weight || 700) + ' ' + size + 'px ' + FONT;
+  ctx.textAlign = align || 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(str, x, y);
+}
+
+function fitSize(str, maxW, maxSize, weight) {
+  let size = maxSize;
+  while (size > 10) {
+    ctx.font = (weight || 700) + ' ' + size + 'px ' + FONT;
+    if (ctx.measureText(str).width <= maxW) return size;
+    size -= 1;
+  }
+  return 10;
+}
+
+function wrap(str, maxW, size, weight) {
+  ctx.font = (weight || 700) + ' ' + size + 'px ' + FONT;
+  const words = String(str).split(' ');
+  const lines = [];
+  let cur = '';
+  words.forEach(function (word) {
+    const trial = cur ? cur + ' ' + word : word;
+    if (ctx.measureText(trial).width > maxW && cur) {
+      lines.push(cur);
+      cur = word;
+    } else cur = trial;
+  });
+  if (cur) lines.push(cur);
+  return lines;
+}
+
+function clip(rect, fn) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(rect.x, rect.y, rect.w, rect.h);
+  ctx.clip();
+  fn();
+  ctx.restore();
+}
+
+function hitRect(r, x, y) {
+  return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
+}
+
+function titleLayout() {
+  const rowX = 48;
+  const rowW = 290;
+  const gap = 8;
+  function row4(y, h, id) {
+    return [0, 1, 2, 3].map(function (i) {
+      return { id: id, i: i, x: rowX + i * (rowW + gap), y: y, w: rowW, h: h };
+    });
+  }
+  const pw = 310;
+  const pGap = 16;
+  const pStart = (VW - (pw * 3 + pGap * 2)) / 2;
+  const players = [1, 2, 3].map(function (n, i) {
+    return { id: 'players', n: n, x: pStart + i * (pw + pGap), y: 132, w: pw, h: 40 };
+  });
+  const mw = (rowW * 4 + gap * 3 - gap * 2) / 3;
+  const modes = MODE_ORDER.map(function (mode, i) {
+    return { id: 'mode', mode: mode, x: rowX + i * (mw + gap), y: 394, w: mw, h: 52 };
+  });
+  return {
+    players: players,
+    cats: CAT_ORDER.map(function (cat, i) {
+      const r = row4(200, 40, 'cat')[i];
+      r.cat = cat;
+      return r;
+    }),
+    presets: PRESET_META.map(function (preset, i) {
+      const r = row4(248, 30, 'preset')[i];
+      r.preset = preset.id;
+      return r;
+    }),
+    tiers: TIER_ORDER.map(function (tier, i) {
+      const r = row4(308, 58, 'tier')[i];
+      r.tier = tier;
+      return r;
+    }),
+    modes: modes,
+    start: { id: 'start', x: 390, y: 548, w: 500, h: 50 },
+    mute: { id: 'mute', x: VW - 64, y: 16, w: 48, h: 36 }
+  };
+}
+
+function hudH() {
+  if (game.mode !== 'duel') return 52;
+  return game.players === 3 ? 44 : 48;
+}
+
+function playLayout() {
+  const h = hudH();
+  const hud = { x: 0, y: 0, w: VW, h: h };
+  const buttons = hudButtons(hud);
+  if (game.mode !== 'duel') {
+    const strip = { x: 16, y: h + 6, w: VW - 32, h: 88 };
+    const deck = { x: 16, y: VH - 214, w: VW - 32, h: 200 };
+    const stage = {
+      x: 16,
+      y: strip.y + strip.h + 6,
+      w: VW - 32,
+      h: deck.y - (strip.y + strip.h) - 12
+    };
+    return { hud: hud, buttons: buttons, lanes: [{ i: 0, header: null, strip: strip, stage: stage, deck: deck }] };
+  }
+  const n = game.players;
+  const lh = (VH - h) / n;
+  const lanes = [];
+  for (let i = 0; i < n; i++) {
+    const y = h + i * lh;
+    const headerH = n === 3 ? 22 : 26;
+    const stripH = n === 3 ? 40 : 50;
+    const deckH = n === 3 ? 66 : 96;
+    const header = { x: 12, y: y + 2, w: VW - 24, h: headerH };
+    const strip = { x: 12, y: header.y + header.h + 2, w: VW - 24, h: stripH };
+    const deck = { x: 12, y: y + lh - deckH - 4, w: VW - 24, h: deckH };
+    const stage = {
+      x: 12,
+      y: strip.y + strip.h + 2,
+      w: VW - 24,
+      h: Math.max(48, deck.y - (strip.y + strip.h) - 4)
+    };
+    lanes.push({ i: i, y: y, h: lh, header: header, strip: strip, stage: stage, deck: deck });
+  }
+  return { hud: hud, buttons: buttons, lanes: lanes };
+}
+
+function hudButtons(hud) {
+  const mute = { id: 'mute', x: hud.w - 52, y: hud.y + 8, w: 40, h: Math.max(28, hud.h - 16) };
+  const units = { id: 'drawer', x: mute.x - 8 - 168, y: hud.y + 8, w: 168, h: Math.max(28, hud.h - 16) };
+  const pause = { id: 'pause', x: units.x - 8 - 72, y: hud.y + 8, w: 72, h: Math.max(28, hud.h - 16) };
+  return { mute: mute, units: units, pause: pause };
+}
+
+function cardRects(deck) {
+  const gap = 10;
+  const w = (deck.w - gap * 3) / 4;
+  return [0, 1, 2, 3].map(function (i) {
+    return { i: i, x: deck.x + i * (w + gap), y: deck.y, w: w, h: deck.h };
+  });
+}
+
+function drawerLayout(hud) {
+  return { x: 690, y: hud.y + hud.h + 8, w: 566, h: 292 };
+}
+
+function overLayout() {
+  return {
+    again: { id: 'again', x: 390, y: 560, w: 230, h: 48 },
+    title: { id: 'title', x: 660, y: 560, w: 230, h: 48 }
+  };
+}
+
+function collectSpots() {
+  const spots = [];
+  function add(r, extra) {
+    if (!r) return;
+    const spot = { x: r.x, y: r.y, w: r.w, h: r.h, id: r.id };
+    if (extra) Object.keys(extra).forEach(function (k) { spot[k] = extra[k]; });
+    spots.push(spot);
+  }
+  if (game.screen === 'title') {
+    const lay = titleLayout();
+    add(lay.mute);
+    lay.players.forEach(function (r) { add(r, { n: r.n }); });
+    lay.cats.forEach(function (r) { add(r, { cat: r.cat }); });
+    lay.presets.forEach(function (r) { add(r, { preset: r.preset }); });
+    lay.tiers.forEach(function (r) { add(r, { tier: r.tier }); });
+    lay.modes.forEach(function (r) { add(r, { mode: r.mode }); });
+    add(lay.start);
+    return spots;
+  }
+  if (game.screen === 'over') {
+    const lay = overLayout();
+    add(lay.again);
+    add(lay.title);
+    add({ id: 'mute', x: VW - 64, y: 16, w: 48, h: 36 });
+    return spots;
+  }
+  const lay = playLayout();
+  if (game.drawer) {
+    add({ id: 'blocker', x: 0, y: 0, w: VW, h: VH });
+    const d = drawerLayout(lay.hud);
+    CAT_ORDER.forEach(function (cat, i) {
+      add({ id: 'dcat', x: d.x + 18 + (i % 2) * 270, y: d.y + 54 + Math.floor(i / 2) * 48, w: 252, h: 40 }, { cat: cat });
+    });
+    PRESET_META.forEach(function (preset, i) {
+      add({ id: 'dpreset', x: d.x + 18 + (i % 2) * 270, y: d.y + 168 + Math.floor(i / 2) * 40, w: 252, h: 34 }, { preset: preset.id });
+    });
+    add({ id: 'dclose', x: d.x + d.w - 44, y: d.y + 10, w: 32, h: 28 });
+    return spots;
+  }
+  add(lay.buttons.mute);
+  add(lay.buttons.units);
+  add(lay.buttons.pause);
+  lay.lanes.forEach(function (laneBox) {
+    if (game.mode !== 'duel') {
+      CAT_ORDER.forEach(function (cat, i) {
+        add({
+          id: 'pcat',
+          x: laneBox.strip.x + 10 + i * 118,
+          y: laneBox.strip.y + 8,
+          w: 112,
+          h: 28
+        }, { cat: cat });
+      });
+    }
+    if (game.mode !== 'duel') {
+      cardRects(laneBox.deck).forEach(function (card) {
+        add(card, { id: 'card', lane: 0, card: card.i });
+      });
+    }
+  });
+  return spots;
+}
+
+function spotAt(x, y) {
+  const spots = collectSpots();
+  for (let i = spots.length - 1; i >= 0; i--) {
+    if (hitRect(spots[i], x, y)) return spots[i];
+  }
+  return null;
+}
+
+function newLane(i) {
+  return {
+    i: i,
+    puzzle: null,
+    cards: [],
+    step: 1,
+    cursor: 0,
+    score: 0,
+    lives: LIVES_MAX,
+    bridges: 0,
+    streak: 0,
+    time: TIME_MAX[game.tier],
+    timeMax: TIME_MAX[game.tier],
+    lock: 0,
+    stall: 0,
+    tip: '',
+    tipT: 0,
+    banner: '',
+    bannerT: 0,
+    bannerGood: true,
+    bridge: 0,
+    flicker: 0,
+    boostT: 0,
+    pending: '',
+    dead: {},
+    wheel: Math.random() * 6,
+    dish: 0,
+    parts: [],
+    out: false
+  };
+}
+
+function dealCards(lane) {
+  lane.cards = cardsFrom(lane.puzzle, lane.step);
+  lane.cursor = 0;
+}
+
+function dealPuzzle(lane) {
+  lane.puzzle = makePuzzle(game.tier, game.cats, game.history, game.cursor);
+  lane.step = 1;
+  lane.bridge = 0;
+  lane.dead = {};
+  lane.timeMax = TIME_MAX[game.tier];
+  lane.time = lane.timeMax;
+  lane.boostT = 0;
+  lane.tip = '';
+  lane.tipT = 0;
+  lane.pending = '';
+  lane.flicker = 0;
+  dealCards(lane);
+}
+
+function beginRun() {
+  if (game.players < 2 && game.mode !== 'solo') game.mode = 'solo';
+  if (game.players >= 2 && game.mode === 'solo') game.mode = 'coop';
+  game.screen = 'play';
+  game.paused = false;
+  game.drawer = false;
+  game.history = [];
+  game.cursor = { n: 0 };
+  game.turn = 0;
+  game.score = 0;
+  game.shields = SHIELDS_MAX;
+  game.bridges = 0;
+  game.corrects = 0;
+  game.wrongs = 0;
+  game.bestStreak = 0;
+  game.shake = 0;
+  game.endNote = '';
+  game.newBest = false;
+  game.won = false;
+  const n = game.mode === 'duel' ? game.players : 1;
+  game.lanes = [];
+  for (let i = 0; i < n; i++) {
+    const lane = newLane(i);
+    game.lanes.push(lane);
+    dealPuzzle(lane);
+  }
+  unlockAudio();
+  announce(game.mode === 'coop' ? 'Team expedition started' : 'Expedition started');
+}
+
+function scoreOf(lane) {
+  return game.mode === 'duel' ? lane.score : game.score;
+}
+
+function addPoints(lane, n) {
+  if (game.mode === 'duel') lane.score += n;
+  else game.score += n;
+}
+
+function aliveLanes() {
+  return game.lanes.filter(function (lane) { return !lane.out; });
+}
+
+function finishRun(won, note) {
+  game.won = won;
+  game.endNote = note;
+  game.screen = 'over';
+  game.paused = false;
+  game.drawer = false;
+  const score = game.mode === 'duel'
+    ? Math.max.apply(null, game.lanes.map(function (lane) { return lane.score; }))
+    : game.score;
+  game.newBest = considerBest(score);
+  sfxFanfare();
+  announce(note);
+}
+
+function duelStandings() {
+  return game.lanes.map(function (lane, i) {
+    return { i: i, score: lane.score, bridges: lane.bridges, lives: lane.lives, out: lane.out };
+  }).sort(function (a, b) {
+    if (b.bridges !== a.bridges) return b.bridges - a.bridges;
+    return b.score - a.score;
+  });
+}
+
+function maybeEndDuel(reasonLane) {
+  if (game.mode !== 'duel') return false;
+  const hitTarget = game.lanes.some(function (lane) { return lane.bridges >= DUEL_TO; });
+  const alive = aliveLanes();
+  if (hitTarget) {
+    const winner = duelStandings()[0];
+    finishRun(true, P_NAME[winner.i] + ' finishes ' + DUEL_TO + ' bridges');
+    return true;
+  }
+  if (alive.length <= 1) {
+    if (alive.length === 1) finishRun(true, P_NAME[alive[0].i] + ' is the last rover rolling');
+    else finishRun(false, 'Every rover is out of lives');
+    return true;
+  }
+  return false;
+}
+
+function onCorrect(lane) {
+  game.corrects++;
+  if (lane.step === 1) {
+    addPoints(lane, 100);
+    lane.step = 2;
+    lane.bridge = 1;
+    lane.dead = {};
+    lane.time = lane.timeMax;
+    lane.banner = '+100 BLUEPRINT';
+    lane.bannerGood = true;
+    lane.bannerT = 0.7;
+    lane.lock = 0.28;
+    lane.pending = '';
+    dealCards(lane);
+    sfxZap();
+    burst(lane, true);
+    if (game.mode === 'coop') game.turn = (game.turn + 1) % game.players;
+    announce('Conversion locked. Step 2.');
+    return;
+  }
+  const speed = Math.round(Math.max(0, lane.time) / lane.timeMax * 120);
+  lane.streak += 1;
+  if (lane.streak > game.bestStreak) game.bestStreak = lane.streak;
+  let mult = 1;
+  if (game.tier === 'extreme') mult = lane.streak >= 3 ? 3 : lane.streak >= 2 ? 2 : 1;
+  const gain = (400 + speed) * mult;
+  addPoints(lane, gain);
+  lane.bridges += 1;
+  if (game.mode !== 'duel') game.bridges += 1;
+  lane.bridge = 2;
+  const bits = ['+' + (400 * mult)];
+  if (speed) bits.push('SPEED +' + (speed * mult));
+  if (mult > 1) bits.push('×' + mult);
+  lane.banner = bits.join('   ');
+  lane.bannerGood = true;
+  lane.bannerT = 1.15;
+  lane.lock = 0.32;
+  lane.pending = 'boost';
+  lane.tip = '';
+  lane.tipT = 0;
+  sfxClang();
+  burst(lane, true);
+  announce('Bridge locked. ' + lane.puzzle.correct2.text);
+}
+
+function onWrong(lane, card) {
+  game.wrongs++;
+  lane.streak = 0;
+  lane.flicker = 0.75;
+  lane.tip = card.tip || methodFallback(equationOf(lane.puzzle.proof, pairById(lane.puzzle.pairId)));
+  lane.tipT = 1.7;
+  lane.lock = 1.55;
+  lane.banner = '';
+  lane.bannerT = 0;
+  lane.dead[card.text] = true;
+  game.shake = 1;
+  sfxBad();
+  burst(lane, false);
+  if (game.mode === 'duel') {
+    lane.lives -= 1;
+    lane.stall = 1.5;
+    if (lane.lives <= 0) {
+      lane.out = true;
+      lane.pending = 'out';
+    } else lane.pending = 'reshuffle';
+  } else {
+    game.shields -= 1;
+    lane.pending = game.shields <= 0 ? 'fail' : 'reshuffle';
+  }
+  announce(lane.tip);
+}
+
+function onTimeout(lane) {
+  if (lane.out || lane.lock > 0 || lane.boostT > 0) return;
+  game.wrongs++;
+  lane.streak = 0;
+  lane.flicker = 0.6;
+  lane.tip = 'Time is up. Convert to one common unit, then add or subtract. ' + lane.puzzle.fact + '.';
+  lane.tipT = 1.5;
+  lane.lock = 1.4;
+  game.shake = 0.6;
+  sfxBad();
+  if (game.mode === 'duel') {
+    lane.lives -= 1;
+    lane.stall = 1.5;
+    if (lane.lives <= 0) {
+      lane.out = true;
+      lane.pending = 'out';
+    } else lane.pending = 'reshuffle';
+  } else {
+    game.shields -= 1;
+    lane.pending = game.shields <= 0 ? 'fail' : 'reshuffle';
+  }
+}
+
+function releasePending(lane) {
+  const pending = lane.pending;
+  lane.pending = '';
+  if (pending === 'boost') {
+    lane.boostT = 1.2;
+    lane.bridge = 2;
+    sfxWhoosh();
+    return;
+  }
+  if (pending === 'reshuffle') {
+    lane.time = lane.timeMax;
+    dealCards(lane);
+    return;
+  }
+  if (pending === 'fail') {
+    finishRun(false, 'Rover shields depleted');
+    return;
+  }
+  if (pending === 'out') {
+    maybeEndDuel(lane);
+  }
+}
+
+function finishBoost(lane) {
+  lane.boostT = 0;
+  if (game.mode === 'duel') {
+    if (maybeEndDuel(lane)) return;
+    if (!lane.out) dealPuzzle(lane);
+    return;
+  }
+  if (game.bridges >= ROUNDS) {
+    finishRun(true, 'Route complete — ' + ROUNDS + ' bridges');
+    return;
+  }
+  if (game.shields <= 0) {
+    finishRun(false, 'Rover shields depleted');
+    return;
+  }
+  dealPuzzle(lane);
+  if (game.mode === 'coop') {
+    /* turn already advanced on the successful step */
+  }
+}
+
+function burst(lane, good) {
+  const theme = THEMES[lane.puzzle.terrain] || THEMES.canyon;
+  const color = good ? theme.glow : COL.bad;
+  for (let i = 0; i < 16; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const s = 30 + Math.random() * 140;
+    lane.parts.push({
+      x: 180 + Math.random() * 80,
+      y: 40 + Math.random() * 40,
+      vx: Math.cos(a) * s,
+      vy: Math.sin(a) * s,
+      life: 0.7 + Math.random() * 0.4,
+      color: color,
+      r: 2 + Math.random() * 3
+    });
+  }
+}
+
+function choose(laneIndex, cardIndex) {
+  if (game.screen !== 'play' || game.paused || game.drawer) return;
+  const lane = game.lanes[laneIndex];
+  if (!lane || lane.out || lane.lock > 0 || lane.stall > 0 || lane.boostT > 0) return;
+  if (game.mode === 'coop' && laneIndex === 0) {
+    /* mouse and the active player share lane 0 */
+  }
+  const card = lane.cards[cardIndex];
+  if (!card || lane.dead[card.text]) return;
+  if (card.correct) onCorrect(lane);
+  else onWrong(lane, card);
+}
+
+function actorForLane(laneIndex) {
+  if (game.mode === 'duel') return laneIndex;
+  if (game.mode === 'coop') return game.turn;
+  return 0;
+}
+
+function inputAllowed(player) {
+  if (game.screen !== 'play' || game.paused || game.drawer) return false;
+  if (game.mode === 'solo') return player === 0;
+  if (game.mode === 'coop') return player === game.turn;
+  return player < game.players;
+}
+
+function moveCursor(player, dir) {
+  if (!inputAllowed(player)) return;
+  const laneIndex = game.mode === 'duel' ? player : 0;
+  const lane = game.lanes[laneIndex];
+  if (!lane || lane.out || lane.lock > 0 || lane.boostT > 0) return;
+  lane.cursor = (lane.cursor + dir + 4) % 4;
+}
+
+function confirmCursor(player) {
+  if (!inputAllowed(player)) return;
+  const laneIndex = game.mode === 'duel' ? player : 0;
+  const lane = game.lanes[laneIndex];
+  if (!lane) return;
+  choose(laneIndex, lane.cursor);
+}
+
+function toggleCat(id) {
+  if (game.cats[id]) {
+    if (activeCats(game.cats).length <= 1) {
+      game.refuse = id;
+      game.refuseT = 0.45;
+      sfxBad();
+      announce('Keep at least one unit category on.');
+      return;
+    }
+  }
+  game.cats[id] = !game.cats[id];
+  game.toast = 'Units change on the next sector';
+  game.toastT = 1.4;
+  sfxClick();
+  announce('Units: ' + activeCats(game.cats).map(function (cat) { return CAT_META[cat].name; }).join(', '));
+}
+
+function applyPreset(id) {
+  const next = PRESETS[id];
+  if (!next) return;
+  CAT_ORDER.forEach(function (cat) { game.cats[cat] = !!next[cat]; });
+  game.toast = 'Units change on the next sector';
+  game.toastT = 1.4;
+  sfxClick();
+}
+
+function handleSpot(spot) {
+  unlockAudio();
+  if (!spot) return;
+  if (spot.id === 'mute') { toggleMute(); return; }
+  if (spot.id === 'blocker') { game.drawer = false; return; }
+  if (spot.id === 'drawer') { game.drawer = !game.drawer; sfxClick(); return; }
+  if (spot.id === 'pause') { game.paused = !game.paused; return; }
+  if (spot.id === 'dclose') { game.drawer = false; return; }
+  if (spot.id === 'dcat' || spot.id === 'pcat' || spot.id === 'cat') { toggleCat(spot.cat); return; }
+  if (spot.id === 'dpreset' || spot.id === 'preset') { applyPreset(spot.preset); return; }
+  if (spot.id === 'players') {
+    game.players = spot.n;
+    if (game.players < 2) game.mode = 'solo';
+    else if (game.mode === 'solo') game.mode = 'coop';
+    sfxClick();
+    return;
+  }
+  if (spot.id === 'tier') { game.tier = spot.tier; sfxClick(); return; }
+  if (spot.id === 'mode') {
+    if (spot.mode !== 'solo' && game.players < 2) { sfxBad(); return; }
+    game.mode = spot.mode;
+    sfxClick();
+    return;
+  }
+  if (spot.id === 'start') { beginRun(); return; }
+  if (spot.id === 'again') { beginRun(); return; }
+  if (spot.id === 'title') { game.screen = 'title'; game.paused = false; return; }
+  if (spot.id === 'card') {
+    if (game.mode === 'duel') return;
+    choose(0, spot.card);
+  }
+}
+
+function update(dt) {
+  game.t += dt;
+  if (game.refuseT > 0) game.refuseT -= dt;
+  if (game.toastT > 0) game.toastT -= dt;
+  if (game.shake > 0) game.shake = Math.max(0, game.shake - dt * 2.4);
+  pumpMusic();
+  if (audio.purrGain && audio.ctx) {
+    const moving = game.screen === 'play' && game.lanes.some(function (lane) { return lane.boostT > 0; });
+    audio.purrGain.gain.setTargetAtTime(audio.muted ? 0 : (moving ? 0.03 : 0.008), audio.ctx.currentTime, 0.08);
+    if (moving) audio.purr.frequency.setTargetAtTime(62, audio.ctx.currentTime, 0.05);
+    else audio.purr.frequency.setTargetAtTime(46, audio.ctx.currentTime, 0.1);
+  }
+  if (game.screen !== 'play' || game.paused || game.drawer) return;
+  game.lanes.forEach(function (lane) {
+    lane.wheel += dt * (lane.boostT > 0 ? 16 : lane.stall > 0 ? 18 : 3.2);
+    lane.dish += dt * 1.3;
+    if (lane.stall > 0) lane.stall = Math.max(0, lane.stall - dt);
+    if (lane.flicker > 0) lane.flicker = Math.max(0, lane.flicker - dt);
+    if (lane.tipT > 0) lane.tipT = Math.max(0, lane.tipT - dt);
+    if (lane.bannerT > 0) lane.bannerT = Math.max(0, lane.bannerT - dt);
+    lane.parts.forEach(function (part) {
+      part.life -= dt;
+      part.x += part.vx * dt;
+      part.y += part.vy * dt;
+      part.vy += 40 * dt;
+    });
+    lane.parts = lane.parts.filter(function (part) { return part.life > 0; });
+    if (lane.lock > 0) {
+      lane.lock -= dt;
+      if (lane.lock <= 0) releasePending(lane);
+      return;
+    }
+    if (lane.out) return;
+    if (lane.boostT > 0) {
+      lane.boostT -= dt;
+      if (lane.boostT <= 0) finishBoost(lane);
+      return;
+    }
+    if (lane.stall > 0) return;
+    lane.time -= dt;
+    if (lane.time <= 0) onTimeout(lane);
+  });
+}
+
+function drawSky(theme, full) {
+  const g = ctx.createLinearGradient(0, 0, 0, full ? VH : 420);
+  g.addColorStop(0, theme.sky0);
+  g.addColorStop(0.55, theme.sky1);
+  g.addColorStop(1, theme.sky2);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, VW, full ? VH : 420);
+  ctx.fillStyle = '#fff6e8';
+  for (let i = 0; i < 36; i++) {
+    const x = (i * 97 + 20) % VW;
+    const y = (i * 53) % 180 + 8;
+    ctx.globalAlpha = 0.35 + (i % 5) * 0.1;
+    ctx.beginPath();
+    ctx.arc(x, y, i % 4 === 0 ? 1.8 : 1.1, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#fde68a';
+  ctx.beginPath();
+  ctx.arc(1040, 78, 28, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.18)';
+  ctx.beginPath();
+  ctx.arc(180, 70, 16, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawHeart(x, y, filled, scale) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scale || 1, scale || 1);
+  ctx.beginPath();
+  ctx.moveTo(0, -11);
+  ctx.lineTo(9, -6);
+  ctx.lineTo(9, 4);
+  ctx.quadraticCurveTo(9, 12, 0, 15);
+  ctx.quadraticCurveTo(-9, 12, -9, 4);
+  ctx.lineTo(-9, -6);
+  ctx.closePath();
+  if (filled) {
+    const g = ctx.createLinearGradient(0, -11, 0, 15);
+    g.addColorStop(0, '#ff8fa3');
+    g.addColorStop(1, '#e11d48');
+    ctx.fillStyle = g;
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.45)';
+    ctx.beginPath();
+    ctx.moveTo(-3, -5);
+    ctx.lineTo(2, -5);
+    ctx.lineTo(-1, 1);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    ctx.fillStyle = 'rgba(255,246,232,0.08)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,246,232,0.55)';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawWheel(ax, spin, accent) {
+  ctx.strokeStyle = '#d5deea';
+  ctx.lineWidth = 4;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(ax, -42);
+  ctx.lineTo(ax, -14);
+  ctx.stroke();
+  ctx.fillStyle = '#10141c';
+  ctx.beginPath();
+  ctx.arc(ax, 0, 16, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.save();
+  ctx.translate(ax, 0);
+  ctx.rotate(spin);
+  ctx.strokeStyle = '#4a5568';
+  ctx.lineWidth = 2.5;
+  for (let s = 0; s < 8; s++) {
+    const a = s * Math.PI / 4;
+    ctx.beginPath();
+    ctx.arc(0, 0, 13.5, a, a + 0.34);
+    ctx.stroke();
+  }
+  ctx.restore();
+  ctx.fillStyle = '#222a3c';
+  ctx.beginPath();
+  ctx.arc(ax, 0, 10, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(ax, 0, 10, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.save();
+  ctx.translate(ax, 0);
+  ctx.rotate(spin);
+  ctx.strokeStyle = '#e8eef6';
+  ctx.lineWidth = 2;
+  for (let s = 0; s < 3; s++) {
+    const a = s * (Math.PI * 2 / 3);
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * 3, Math.sin(a) * 3);
+    ctx.lineTo(Math.cos(a) * 8, Math.sin(a) * 8);
+    ctx.stroke();
+  }
+  ctx.restore();
+  ctx.fillStyle = accent;
+  ctx.beginPath();
+  ctx.arc(ax, 0, 3.2, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawRover(x, ground, sc, color, wheel, dish, arm, boost) {
+  ctx.save();
+  ctx.translate(x, ground);
+  ctx.scale(sc, sc);
+  ctx.fillStyle = 'rgba(0,0,0,0.38)';
+  ctx.beginPath();
+  ctx.ellipse(82, 8, 82, 10, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = color;
+  ctx.globalAlpha = 0.22;
+  ctx.beginPath();
+  ctx.ellipse(82, 6, 54, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  if (boost > 0.05) {
+    const flicker = 0.55 + Math.sin(game.t * 32) * 0.25;
+    ctx.fillStyle = 'rgba(255,120,40,' + flicker + ')';
+    ctx.beginPath();
+    ctx.moveTo(10, -46);
+    ctx.lineTo(-36 * boost, -34);
+    ctx.lineTo(10, -22);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,246,220,' + (flicker * 0.9) + ')';
+    ctx.beginPath();
+    ctx.moveTo(8, -40);
+    ctx.lineTo(-16 * boost, -34);
+    ctx.lineTo(8, -28);
+    ctx.fill();
+  }
+  [30, 78, 126].forEach(function (ax) { drawWheel(ax, wheel, color); });
+  ctx.fillStyle = '#2a3348';
+  [30, 78, 126].forEach(function (ax) {
+    ctx.beginPath();
+    ctx.arc(ax, -18, 20, Math.PI, 0);
+    ctx.fill();
+  });
+  const hull = ctx.createLinearGradient(0, -78, 0, -16);
+  hull.addColorStop(0, '#f7fafc');
+  hull.addColorStop(0.4, '#d5deea');
+  hull.addColorStop(1, '#6d7d96');
+  ctx.fillStyle = hull;
+  ctx.beginPath();
+  ctx.moveTo(8, -28);
+  ctx.lineTo(8, -50);
+  ctx.quadraticCurveTo(8, -62, 22, -62);
+  ctx.lineTo(118, -62);
+  ctx.lineTo(156, -42);
+  ctx.lineTo(156, -26);
+  ctx.quadraticCurveTo(156, -18, 144, -18);
+  ctx.lineTo(20, -18);
+  ctx.quadraticCurveTo(8, -18, 8, -28);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(8, -62);
+  ctx.lineTo(118, -62);
+  ctx.lineTo(132, -52);
+  ctx.lineTo(8, -52);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(20,28,44,0.35)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(28, -48);
+  ctx.lineTo(70, -48);
+  ctx.moveTo(28, -40);
+  ctx.lineTo(62, -40);
+  ctx.moveTo(128, -40);
+  ctx.lineTo(148, -32);
+  ctx.stroke();
+  ctx.fillStyle = '#121826';
+  ctx.beginPath();
+  ctx.moveTo(64, -62);
+  ctx.lineTo(108, -62);
+  ctx.lineTo(122, -78);
+  ctx.lineTo(78, -90);
+  ctx.quadraticCurveTo(62, -84, 64, -62);
+  ctx.closePath();
+  ctx.fill();
+  const glass = ctx.createLinearGradient(70, -86, 118, -62);
+  glass.addColorStop(0, '#f4fffd');
+  glass.addColorStop(0.4, '#5dfff0');
+  glass.addColorStop(1, '#0e6e8a');
+  ctx.fillStyle = glass;
+  ctx.beginPath();
+  ctx.moveTo(72, -64);
+  ctx.lineTo(106, -64);
+  ctx.lineTo(116, -76);
+  ctx.lineTo(80, -86);
+  ctx.quadraticCurveTo(70, -80, 72, -64);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.8)';
+  ctx.beginPath();
+  ctx.moveTo(84, -80);
+  ctx.lineTo(98, -80);
+  ctx.lineTo(94, -74);
+  ctx.closePath();
+  ctx.fill();
+  ctx.save();
+  ctx.translate(46, -70);
+  ctx.rotate(Math.sin(dish) * 0.35);
+  ctx.strokeStyle = '#e8eef6';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(0, 10);
+  ctx.lineTo(0, -2);
+  ctx.stroke();
+  ctx.fillStyle = '#ffb020';
+  ctx.beginPath();
+  ctx.arc(0, -2, 11, Math.PI * 1.08, Math.PI * 1.92, false);
+  ctx.lineTo(0, -2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#fff6e8';
+  ctx.beginPath();
+  ctx.arc(0, -8, 2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  const blink = Math.sin(game.t * 5) > 0.2;
+  ctx.fillStyle = blink ? '#ff4d6a' : '#7a2030';
+  ctx.beginPath();
+  ctx.arc(16, -56, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.save();
+  ctx.shadowColor = '#fff3bf';
+  ctx.shadowBlur = 10;
+  ctx.fillStyle = '#fff6c8';
+  ctx.beginPath();
+  ctx.arc(146, -40, 4, 0, Math.PI * 2);
+  ctx.arc(146, -30, 3.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  ctx.save();
+  ctx.globalAlpha = 0.22;
+  const beam = ctx.createLinearGradient(150, -36, 214, -36);
+  beam.addColorStop(0, '#fff6c2');
+  beam.addColorStop(1, 'rgba(255,246,194,0)');
+  ctx.fillStyle = beam;
+  ctx.beginPath();
+  ctx.moveTo(150, -44);
+  ctx.lineTo(214, -58);
+  ctx.lineTo(214, -16);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+  const reach = 18 + arm * 40;
+  ctx.strokeStyle = '#d5deea';
+  ctx.lineWidth = 5;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(146, -36);
+  ctx.lineTo(146 + reach * 0.5, -50);
+  ctx.lineTo(146 + reach, -34);
+  ctx.stroke();
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.arc(146, -36, 5, 0, Math.PI * 2);
+  ctx.arc(146 + reach * 0.5, -50, 4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.save();
+  ctx.shadowColor = COL.holo;
+  ctx.shadowBlur = 8;
+  ctx.fillStyle = COL.holo;
+  ctx.beginPath();
+  ctx.arc(146 + reach, -34, 5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  ctx.restore();
+}
+
+function drawGap(stage, theme, terrain) {
+  const ground = stage.y + stage.h * 0.74;
+  const gapX = stage.x + stage.w * 0.42;
+  const gapW = Math.max(90, stage.w * 0.26);
+  ctx.fillStyle = theme.rockDark;
+  ctx.beginPath();
+  ctx.moveTo(stage.x, ground);
+  ctx.lineTo(stage.x, ground - stage.h * 0.28);
+  ctx.lineTo(gapX - 10, ground - stage.h * 0.18);
+  ctx.lineTo(gapX, ground + 8);
+  ctx.lineTo(stage.x, ground + stage.h);
+  ctx.fill();
+  ctx.fillStyle = theme.rock;
+  ctx.beginPath();
+  ctx.moveTo(gapX + gapW, ground + 8);
+  ctx.lineTo(gapX + gapW + 16, ground - stage.h * 0.2);
+  ctx.lineTo(stage.x + stage.w, ground - stage.h * 0.32);
+  ctx.lineTo(stage.x + stage.w, ground + stage.h);
+  ctx.lineTo(gapX + gapW, ground + stage.h);
+  ctx.fill();
+  ctx.fillStyle = theme.gap;
+  ctx.fillRect(gapX, ground - 4, gapW, stage.y + stage.h - ground + 4);
+  if (terrain === 'plasma') {
+    ctx.strokeStyle = theme.glow;
+    ctx.lineWidth = 3;
+    ctx.globalAlpha = 0.85;
+    for (let band = 0; band < 3; band++) {
+      ctx.beginPath();
+      for (let x = 0; x <= gapW; x += 8) {
+        const y = ground + 18 + band * 10 + Math.sin(game.t * 3 + x * 0.08 + band) * 4;
+        if (x === 0) ctx.moveTo(gapX + x, y);
+        else ctx.lineTo(gapX + x, y);
+      }
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  } else if (terrain === 'crystal') {
+    ctx.fillStyle = theme.glow;
+    for (let i = 0; i < 5; i++) {
+      const cx = gapX + 16 + i * (gapW - 20) / 5;
+      ctx.globalAlpha = 0.75;
+      ctx.beginPath();
+      ctx.moveTo(cx, ground + 36);
+      ctx.lineTo(cx + 8, ground + 8);
+      ctx.lineTo(cx + 16, ground + 36);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  } else if (terrain === 'dust') {
+    ctx.fillStyle = '#fbbf24';
+    ctx.globalAlpha = 0.25;
+    ctx.beginPath();
+    ctx.ellipse(gapX + gapW / 2, ground + 28, gapW * 0.4, 12, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  } else {
+    ctx.strokeStyle = 'rgba(255,246,232,0.25)';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 4; i++) {
+      ctx.beginPath();
+      ctx.moveTo(gapX + 8, ground + 14 + i * 14);
+      ctx.lineTo(gapX + gapW - 8, ground + 20 + i * 12);
+      ctx.stroke();
+    }
+  }
+  ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(stage.x + 8, ground - stage.h * 0.26);
+  ctx.lineTo(gapX - 12, ground - stage.h * 0.16);
+  ctx.lineTo(gapX, ground);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(gapX + gapW, ground);
+  ctx.lineTo(gapX + gapW + 18, ground - stage.h * 0.18);
+  ctx.lineTo(stage.x + stage.w - 8, ground - stage.h * 0.3);
+  ctx.stroke();
+  return { ground: ground, gapX: gapX, gapW: gapW };
+}
+
+function drawBridge(geom, phase, flicker) {
+  const y = geom.ground - 8;
+  const broken = flicker > 0 && Math.sin(game.t * 40) > 0;
+  if (phase <= 0 && !broken) return;
+  ctx.save();
+  ctx.globalAlpha = broken ? 0.25 : 1;
+  if (phase < 2) {
+    const scan = (game.t * 80) % (geom.gapW + 20) - 10;
+    ctx.fillStyle = 'rgba(93,255,240,0.16)';
+    ctx.fillRect(geom.gapX, y - 18, geom.gapW, 20);
+    ctx.strokeStyle = COL.holo;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([7, 5]);
+    ctx.lineDashOffset = -game.t * 24;
+    ctx.strokeRect(geom.gapX, y - 18, geom.gapW, 20);
+    ctx.setLineDash([]);
+    ctx.lineDashOffset = 0;
+    for (let x = geom.gapX + 6; x < geom.gapX + geom.gapW; x += 16) {
+      ctx.beginPath();
+      ctx.moveTo(x, y - 18);
+      ctx.lineTo(x, y + 2);
+      ctx.stroke();
+    }
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(geom.gapX, y - 18, geom.gapW, 20);
+    ctx.clip();
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillRect(geom.gapX + scan, y - 18, 8, 20);
+    ctx.restore();
+  } else {
+    const plate = ctx.createLinearGradient(0, y - 16, 0, y + 6);
+    plate.addColorStop(0, '#f4f7fb');
+    plate.addColorStop(0.5, '#c5d0de');
+    plate.addColorStop(1, '#8ea0b4');
+    fillRound(geom.gapX, y - 16, geom.gapW, 18, 4, plate);
+    ctx.fillStyle = '#ffb020';
+    ctx.fillRect(geom.gapX, y - 16, 8, 18);
+    ctx.fillRect(geom.gapX + geom.gapW - 8, y - 16, 8, 18);
+    ctx.fillStyle = '#243044';
+    for (let i = 0; i < 5; i++) {
+      const bx = geom.gapX + 16 + i * ((geom.gapW - 32) / 4);
+      ctx.beginPath();
+      ctx.arc(bx, y - 7, 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.strokeStyle = '#5c6b80';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(geom.gapX, y - 16, geom.gapW, 18);
+  }
+  ctx.restore();
+}
+
+function drawMarkers(stage, geom, markers) {
+  markers.forEach(function (marker, i) {
+    const x = marker.anchor === 'left' ? geom.gapX - 8 : marker.anchor === 'right' ? geom.gapX + geom.gapW + 8 : geom.gapX + geom.gapW / 2;
+    const y = stage.y + 18 + (markers.length > 2 ? i * 16 : 0);
+    ctx.fillStyle = 'rgba(16, 24, 48, 0.78)';
+    const size = fitSize(marker.text, stage.w * 0.42, markers.length > 2 ? 12 : 14, 700);
+    ctx.font = '700 ' + size + 'px ' + FONT;
+    const w = Math.min(stage.w * 0.46, ctx.measureText(marker.text).width + 16);
+    const bx = Math.max(stage.x + 4, Math.min(stage.x + stage.w - w - 4, x - w / 2));
+    fillRound(bx, y, w, 20, 8, 'rgba(10, 20, 40, 0.8)');
+    strokeRound(bx, y, w, 20, 8, COL.holo, 1.5);
+    text(marker.text, bx + w / 2, y + 10, size, COL.cream, 'center', 700);
+  });
+}
+
+function drawArrowLine(geom) {
+  const y = geom.ground - 36;
+  ctx.strokeStyle = COL.cream;
+  ctx.fillStyle = COL.cream;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(geom.gapX + 8, y);
+  ctx.lineTo(geom.gapX + geom.gapW - 8, y);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(geom.gapX + 8, y);
+  ctx.lineTo(geom.gapX + 16, y - 4);
+  ctx.lineTo(geom.gapX + 16, y + 4);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(geom.gapX + geom.gapW - 8, y);
+  ctx.lineTo(geom.gapX + geom.gapW - 16, y - 4);
+  ctx.lineTo(geom.gapX + geom.gapW - 16, y + 4);
+  ctx.fill();
+}
+
+function drawStage(laneBox, lane) {
+  const puzzle = lane.puzzle;
+  const theme = THEMES[(puzzle && puzzle.terrain) || 'canyon'];
+  const stage = laneBox.stage;
+  const showMsg = lane.tipT > 0 || lane.bannerT > 0;
+  const msgH = showMsg ? Math.min(stage.h > 180 ? 72 : 36, Math.floor(stage.h * 0.4)) : 0;
+  const scene = { x: stage.x, y: stage.y, w: stage.w, h: Math.max(36, stage.h - msgH) };
+  clip(stage, function () {
+    const g = ctx.createLinearGradient(0, stage.y, 0, stage.y + stage.h);
+    g.addColorStop(0, theme.sky0);
+    g.addColorStop(0.7, theme.sky1);
+    g.addColorStop(1, theme.sky2);
+    ctx.fillStyle = g;
+    ctx.fillRect(stage.x, stage.y, stage.w, stage.h);
+    ctx.fillStyle = '#fff6e8';
+    const starN = scene.h > 120 ? 16 : 7;
+    for (let i = 0; i < starN; i++) {
+      const sx = stage.x + 10 + ((i * 83) % Math.max(20, stage.w - 24));
+      const sy = stage.y + 8 + ((i * 19) % Math.max(12, Math.floor(scene.h * 0.34)));
+      ctx.globalAlpha = 0.28 + (i % 4) * 0.14;
+      ctx.beginPath();
+      ctx.arc(sx, sy, i % 5 === 0 ? 1.7 : 1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    if (scene.h > 150) {
+      const sunX = stage.x + stage.w * 0.86;
+      const sunY = stage.y + 36;
+      ctx.fillStyle = 'rgba(255, 214, 120, 0.22)';
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, 26, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fde68a';
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, 12, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const geom = drawGap(scene, theme, puzzle ? puzzle.terrain : 'canyon');
+    const shade = ctx.createLinearGradient(0, stage.y + stage.h * 0.62, 0, stage.y + stage.h);
+    shade.addColorStop(0, 'rgba(0,0,0,0)');
+    shade.addColorStop(1, 'rgba(0,0,0,0.28)');
+    ctx.fillStyle = shade;
+    ctx.fillRect(stage.x, stage.y + stage.h * 0.62, stage.w, stage.h * 0.38);
+    drawBridge(geom, lane.bridge, lane.flicker);
+    if (lane.bridge > 0 && scene.h > 80) drawArrowLine(geom);
+    const roverScale = scene.h > 220 ? 0.9 : scene.h > 120 ? 0.58 : 0.36;
+    const boost = lane.boostT > 0 ? 1 - lane.boostT / 1.2 : 0;
+    const park = geom.gapX - 168 * roverScale;
+    const rx = park + boost * (geom.gapW + 140 * roverScale);
+    drawRover(rx, geom.ground, roverScale, P_COLOR[lane.i] || COL.p1, lane.wheel, lane.dish, lane.step === 1 ? 0.35 + Math.sin(game.t * 4) * 0.15 : 0.85, boost);
+    if (puzzle && !showMsg && scene.h > 120) drawMarkers(scene, geom, puzzle.markers);
+    lane.parts.forEach(function (part) {
+      ctx.globalAlpha = Math.max(0, part.life);
+      ctx.fillStyle = part.color;
+      ctx.beginPath();
+      ctx.arc(stage.x + part.x, stage.y + part.y, part.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    });
+    if (msgH > 0 && lane.bannerT > 0) {
+      const by = stage.y + scene.h;
+      fillRound(stage.x + 8, by + 4, stage.w - 16, msgH - 8, 8, 'rgba(8, 28, 24, 0.94)');
+      const label = lane.banner + (puzzle && puzzle.alt && lane.step === 2 ? '    also ' + puzzle.alt : '');
+      const size = fitSize(label, stage.w - 40, msgH > 50 ? 16 : 12, 800);
+      text(label, stage.x + stage.w / 2, by + msgH / 2, size, COL.good, 'center', 800);
+    } else if (msgH > 0 && lane.tipT > 0) {
+      const by = stage.y + scene.h;
+      fillRound(stage.x + 8, by + 4, stage.w - 16, msgH - 8, 8, 'rgba(42, 8, 18, 0.96)');
+      strokeRound(stage.x + 8, by + 4, stage.w - 16, msgH - 8, 8, COL.bad, 2);
+      text('CHIEF ENGINEER', stage.x + 18, by + 16, 10, COL.amber, 'left', 800);
+      const lines = wrap(lane.tip, stage.w - 40, msgH > 50 ? 13 : 11, 700).slice(0, msgH > 50 ? 3 : 1);
+      lines.forEach(function (line, i) {
+        text(line, stage.x + 18, by + 32 + i * 15, msgH > 50 ? 13 : 11, COL.cream, 'left', 700);
+      });
+    }
+    if (lane.out) {
+      ctx.fillStyle = 'rgba(8, 6, 16, 0.45)';
+      ctx.fillRect(stage.x, stage.y, stage.w, stage.h);
+      text('OUT OF LIVES', stage.x + stage.w / 2, stage.y + stage.h / 2, 18, COL.cream, 'center', 800);
+    }
+  });
+}
+
+function drawStrip(rect, lane, compact) {
+  clip(rect, function () {
+    const panel = ctx.createLinearGradient(rect.x, rect.y, rect.x, rect.y + rect.h);
+    panel.addColorStop(0, '#2c1d5c');
+    panel.addColorStop(1, '#120a28');
+    fillRound(rect.x, rect.y, rect.w, rect.h, 12, panel);
+    strokeRound(rect.x, rect.y, rect.w, rect.h, 12, 'rgba(126,224,255,0.4)', 1.5);
+    ctx.fillStyle = lane.step === 1 ? COL.holo : COL.amber;
+    ctx.fillRect(rect.x + 3, rect.y + 12, 3, Math.max(8, rect.h - 24));
+    const puzzle = lane.puzzle;
+    let left = rect.x + 12;
+    let textTop = rect.y + 10;
+    if (!compact && game.mode !== 'duel') {
+      CAT_ORDER.forEach(function (cat, i) {
+        const on = game.cats[cat];
+        const x = rect.x + 10 + i * 118;
+        const hot = game.refuse === cat && game.refuseT > 0;
+        fillRound(x, rect.y + 8, 112, 28, 14, on ? '#ffb020' : 'rgba(255,246,232,0.08)');
+        strokeRound(x, rect.y + 8, 112, 28, 14, hot ? COL.bad : (on ? '#8a5a10' : 'rgba(255,246,232,0.25)'), hot ? 3 : 1.5);
+        text((on ? '✓ ' : '') + CAT_META[cat].name, x + 56, rect.y + 22, 12, on ? COL.ink : COL.cream, 'center', 800);
+      });
+      left = rect.x + 490;
+      textTop = rect.y + 14;
+      if (game.mode === 'coop') {
+        const who = game.turn;
+        ctx.fillStyle = P_COLOR[who];
+        ctx.beginPath();
+        ctx.arc(rect.x + 24, rect.y + 58, 8, 0, Math.PI * 2);
+        ctx.fill();
+        text(P_NAME[who] + ' ' + P_TITLE[who] + ' · YOUR STEP', rect.x + 40, rect.y + 58, 13, COL.cream, 'left', 800);
+      } else {
+        text('Pick a card. 8 bridges wins. A miss costs a shield.', rect.x + 16, rect.y + 58, 13, COL.amber, 'left', 700);
+      }
+    }
+    if (!puzzle) return;
+    const ask = lane.step === 1 ? puzzle.step1Prompt : puzzle.step2Prompt;
+    const job = puzzle.job || '';
+    const rightW = compact ? 132 : 150;
+    const maxW = rect.w - (left - rect.x) - rightW - 12;
+    const chip = lane.step === 1 ? 'STEP 1 OF 2' : 'STEP 2 OF 2';
+    const chipH = compact ? 18 : 22;
+    const chipX = rect.x + rect.w - rightW + 8;
+    const chipW = rightW - 18;
+    fillRound(chipX, rect.y + 8, chipW, chipH, 8, lane.step === 1 ? '#14532d' : '#7c2d12');
+    strokeRound(chipX, rect.y + 8, chipW, chipH, 8, lane.step === 1 ? '#4ade80' : '#fb923c', 1.5);
+    text(chip, chipX + chipW / 2, rect.y + 8 + chipH / 2, compact ? 10 : 12, COL.cream, 'center', 800);
+    if (job && rect.h >= 70) {
+      text(job, left, rect.y + 18, fitSize(job, maxW, 14, 700), COL.amber, 'left', 700);
+      text(ask, left, rect.y + 44, fitSize(ask, maxW, 16, 800), COL.cream, 'left', 800);
+      if (puzzle.fact) text(puzzle.fact, left, rect.y + 66, fitSize(puzzle.fact, maxW, 12, 700), 'rgba(255,246,232,0.75)', 'left', 700);
+    } else {
+      text(ask, left, textTop + Math.min(18, (rect.h - (textTop - rect.y)) / 2), fitSize(ask, maxW, compact ? 13 : 15, 800), COL.cream, 'left', 800);
+    }
+    const ratio = Math.max(0, lane.time / lane.timeMax);
+    const barW = Math.max(40, maxW);
+    const barY = rect.y + rect.h - 7;
+    ctx.fillStyle = 'rgba(255,255,255,0.12)';
+    ctx.fillRect(left, barY, barW, 3);
+    ctx.fillStyle = ratio > 0.45 ? COL.good : ratio > 0.2 ? COL.amber : COL.bad;
+    ctx.fillRect(left, barY, barW * ratio, 3);
+  });
+}
+
+function drawCards(deck, lane) {
+  const rects = cardRects(deck);
+  const actor = actorForLane(lane.i);
+  rects.forEach(function (rect, i) {
+    const card = lane.cards[i];
+    if (!card) return;
+    const dead = !!lane.dead[card.text];
+    const hot = lane.cursor === i && !dead;
+    const hover = game.hover === 'card-' + lane.i + '-' + i && game.mode !== 'duel';
+    ctx.save();
+    if (hot || hover) {
+      ctx.shadowColor = P_COLOR[actor];
+      ctx.shadowBlur = 18;
+    }
+    const face = ctx.createLinearGradient(rect.x, rect.y, rect.x, rect.y + rect.h);
+    if (dead) {
+      face.addColorStop(0, '#4a2834');
+      face.addColorStop(1, '#241018');
+    } else {
+      face.addColorStop(0, hot || hover ? '#1d3d72' : '#173056');
+      face.addColorStop(1, '#081226');
+    }
+    fillRound(rect.x, rect.y, rect.w, rect.h, 14, face);
+    ctx.restore();
+    strokeRound(rect.x, rect.y, rect.w, rect.h, 14, dead ? '#6b3a48' : (hot || hover ? P_COLOR[actor] : 'rgba(126,224,255,0.45)'), hot ? 3.5 : 1.5);
+    if (deck.h > 90) {
+      ctx.save();
+      pathRound(rect.x, rect.y, rect.w, rect.h, 14);
+      ctx.clip();
+      ctx.strokeStyle = 'rgba(126,224,255,0.08)';
+      ctx.lineWidth = 1;
+      for (let gx = rect.x + 16; gx < rect.x + rect.w; gx += 18) {
+        ctx.beginPath();
+        ctx.moveTo(gx, rect.y + 34);
+        ctx.lineTo(gx, rect.y + rect.h - 28);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = 'rgba(126,224,255,0.2)';
+      ctx.beginPath();
+      ctx.moveTo(rect.x + 12, rect.y + 32);
+      ctx.lineTo(rect.x + rect.w - 12, rect.y + 32);
+      ctx.stroke();
+      ctx.restore();
+    }
+    const badge = KEYS[actor][i];
+    const br = deck.h > 100 ? 13 : 9;
+    ctx.fillStyle = P_COLOR[actor];
+    ctx.beginPath();
+    ctx.arc(rect.x + 20, rect.y + 18, br, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    text(badge, rect.x + 20, rect.y + 18, deck.h > 100 ? 13 : 10, '#fff', 'center', 800);
+    const size = fitSize(card.text, rect.w - 24, deck.h > 140 ? 30 : deck.h > 80 ? 20 : 15, 800);
+    text(card.text, rect.x + rect.w / 2, rect.y + rect.h / 2 + (deck.h > 80 ? 6 : 2), size, dead ? '#c7b4bc' : COL.cream, 'center', 800);
+    if (dead) {
+      ctx.strokeStyle = COL.bad;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(rect.x + 16, rect.y + rect.h / 2);
+      ctx.lineTo(rect.x + rect.w - 16, rect.y + rect.h / 2);
+      ctx.stroke();
+    }
+    if (deck.h > 90) {
+      const hint = game.mode === 'solo' ? 'KEY ' + badge + '  ·  CLICK' : (P_NAME[actor] + ' ' + badge);
+      text(hint, rect.x + rect.w / 2, rect.y + rect.h - 16, 11, 'rgba(255,246,232,0.7)', 'center', 700);
+    }
+  });
+}
+
+function drawHUD(lay) {
+  const hud = lay.hud;
+  const bar = ctx.createLinearGradient(0, hud.y, 0, hud.y + hud.h);
+  bar.addColorStop(0, '#24143f');
+  bar.addColorStop(1, '#10081f');
+  ctx.fillStyle = bar;
+  ctx.fillRect(hud.x, hud.y, hud.w, hud.h);
+  ctx.fillStyle = 'rgba(93,255,240,0.35)';
+  ctx.fillRect(hud.x, hud.y + hud.h - 4, hud.w, 1);
+  ctx.fillStyle = COL.amber;
+  ctx.fillRect(hud.x, hud.y + hud.h - 2, hud.w, 2);
+  const grade = TIER_META[game.tier];
+  text(MODE_META[game.mode].name, 14, hud.y + hud.h / 2, 13, COL.cream, 'left', 800);
+  text(grade.name + ' ' + grade.grade, 228, hud.y + hud.h / 2, 13, COL.amber, 'left', 800);
+  if (game.mode === 'duel') {
+    let x = 400;
+    game.lanes.forEach(function (lane) {
+      text(P_NAME[lane.i] + ' ' + lane.score, x, hud.y + hud.h / 2, 13, P_COLOR[lane.i], 'left', 800);
+      for (let h = 0; h < LIVES_MAX; h++) drawHeart(x + 108 + h * 14, hud.y + hud.h / 2 - 7, h < lane.lives, 0.62);
+      x += 186;
+    });
+  } else {
+    const mult = game.tier === 'extreme' && game.lanes[0] && game.lanes[0].streak >= 2
+      ? '  ×' + (game.lanes[0].streak >= 3 ? 3 : 2) : '';
+    const label = (game.mode === 'coop' ? 'TEAM ' : '') + game.score + mult;
+    text('SECTOR ' + Math.min(ROUNDS, game.bridges + 1) + '/' + ROUNDS, 400, hud.y + hud.h / 2, 13, COL.cream, 'left', 800);
+    text('BRIDGES ' + game.bridges, 548, hud.y + hud.h / 2, 13, COL.cream, 'left', 800);
+    ctx.font = '800 16px ' + FONT;
+    const scoreW = ctx.measureText(label).width;
+    fillRound(672, hud.y + 10, Math.max(56, scoreW + 20), hud.h - 20, 9, 'rgba(255,176,32,0.16)');
+    strokeRound(672, hud.y + 10, Math.max(56, scoreW + 20), hud.h - 20, 9, 'rgba(255,176,32,0.45)', 1);
+    text(label, 682, hud.y + hud.h / 2, 16, COL.amber, 'left', 800);
+    for (let h = 0; h < SHIELDS_MAX; h++) drawHeart(860 + h * 16, hud.y + hud.h / 2 - 7, h < game.shields, 0.72);
+  }
+  const b = lay.buttons;
+  const uh = game.hover === 'drawer';
+  buttonChip(b.units, 'TERRAIN UNITS', uh || game.drawer);
+  buttonChip(b.pause, game.paused ? 'RESUME' : 'PAUSE', game.hover === 'pause');
+  buttonChip(b.mute, audio.muted ? 'MUTE' : 'SOUND', game.hover === 'mute');
+}
+
+function buttonChip(r, label, hot) {
+  const g = ctx.createLinearGradient(r.x, r.y, r.x, r.y + r.h);
+  if (hot) {
+    g.addColorStop(0, '#ffe08a');
+    g.addColorStop(1, '#e09612');
+  } else {
+    g.addColorStop(0, '#3a2c6c');
+    g.addColorStop(1, '#1c143c');
+  }
+  fillRound(r.x, r.y, r.w, r.h, 8, g);
+  strokeRound(r.x, r.y, r.w, r.h, 8, hot ? '#8a5a10' : 'rgba(180,210,255,0.28)', 1.5);
+  const size = fitSize(label, r.w - 10, 12, 800);
+  text(label, r.x + r.w / 2, r.y + r.h / 2, size, hot ? COL.ink : COL.cream, 'center', 800);
+}
+
+function drawDrawer(hud) {
+  ctx.fillStyle = 'rgba(8, 6, 16, 0.45)';
+  ctx.fillRect(0, 0, VW, VH);
+  const d = drawerLayout(hud);
+  fillRound(d.x, d.y, d.w, d.h, 16, '#241848');
+  strokeRound(d.x, d.y, d.w, d.h, 16, COL.amber, 2);
+  text('TERRAIN UNITS', d.x + 18, d.y + 24, 16, COL.cream, 'left', 800);
+  text('Next sector', d.x + 180, d.y + 24, 12, COL.amber, 'left', 700);
+  buttonChip({ x: d.x + d.w - 44, y: d.y + 10, w: 32, h: 28 }, 'X', game.hover === 'dclose');
+  CAT_ORDER.forEach(function (cat, i) {
+    const r = { x: d.x + 18 + (i % 2) * 270, y: d.y + 54 + Math.floor(i / 2) * 48, w: 252, h: 40 };
+    const on = game.cats[cat];
+    fillRound(r.x, r.y, r.w, r.h, 10, on ? COL.amber : '#12081f');
+    strokeRound(r.x, r.y, r.w, r.h, 10, game.refuse === cat && game.refuseT > 0 ? COL.bad : '#8a5a10', 2);
+    text((on ? '✓ ' : '') + CAT_META[cat].name + '  ' + CAT_META[cat].detail, r.x + r.w / 2, r.y + r.h / 2, 13, on ? COL.ink : COL.cream, 'center', 800);
+  });
+  PRESET_META.forEach(function (preset, i) {
+    const r = { x: d.x + 18 + (i % 2) * 270, y: d.y + 168 + Math.floor(i / 2) * 40, w: 252, h: 34 };
+    buttonChip(r, preset.name, game.hover === 'dpreset-' + preset.id);
+  });
+}
+
+function drawLaneHeader(box, lane) {
+  if (!box.header) return;
+  text(P_NAME[lane.i] + ' ' + P_TITLE[lane.i], box.header.x + 8, box.header.y + box.header.h / 2, 12, P_COLOR[lane.i], 'left', 800);
+  text(KEYS[lane.i].join(' ') + '  ·  PAD ' + (lane.i + 1), box.header.x + 168, box.header.y + box.header.h / 2, 11, COL.cream, 'left', 700);
+  if (game.tier === 'extreme' && lane.streak >= 2) {
+    text('COMBO ×' + (lane.streak >= 3 ? 3 : 2), box.header.x + 360, box.header.y + box.header.h / 2, 11, COL.good, 'left', 800);
+  }
+  text(String(lane.bridges) + ' bridges', box.header.x + box.header.w - 210, box.header.y + box.header.h / 2, 12, COL.cream, 'right', 700);
+  text(String(lane.score), box.header.x + box.header.w - 90, box.header.y + box.header.h / 2, 13, COL.amber, 'right', 800);
+  for (let h = 0; h < LIVES_MAX; h++) drawHeart(box.header.x + box.header.w - 70 + h * 16, box.header.y + 4, h < lane.lives, 0.65);
+}
+
+function drawPlay() {
+  ctx.fillStyle = COL.navy;
+  ctx.fillRect(0, 0, VW, VH);
+  const lay = playLayout();
+  ctx.save();
+  if (game.shake > 0) ctx.translate(Math.sin(game.t * 70) * 5 * game.shake, 0);
+  lay.lanes.forEach(function (box, i) {
+    const lane = game.lanes[i];
+    if (!lane) return;
+    if (game.mode === 'duel') {
+      ctx.fillStyle = i % 2 === 0 ? '#1a1030' : '#140c28';
+      ctx.fillRect(0, box.y || box.strip.y - 30, VW, box.h || 300);
+      drawLaneHeader(box, lane);
+    }
+    drawStrip(box.strip, lane, game.mode === 'duel');
+    drawStage(box, lane);
+    drawCards(box.deck, lane);
+  });
+  ctx.restore();
+  drawHUD(lay);
+  if (!audit.ok) {
+    text(audit.issues[0] || 'check', 16, VH - 8, 10, COL.bad, 'left', 700);
+  }
+  if (game.drawer) drawDrawer(lay.hud);
+  if (game.paused && !game.drawer) {
+    ctx.fillStyle = 'rgba(8, 6, 16, 0.55)';
+    ctx.fillRect(0, 0, VW, VH);
+    fillRound(390, 250, 500, 160, 16, '#1a1038');
+    strokeRound(390, 250, 500, 160, 16, COL.amber, 2);
+    text('Expedition paused', 640, 300, 28, COL.cream, 'center', 800);
+    text('Enter resumes    ·    Esc closes', 640, 344, 16, '#ffe0b0', 'center', 700);
+    fillRound(540, 368, 200, 36, 10, COL.amber);
+    text('RESUME', 640, 386, 16, COL.ink, 'center', 800);
+  }
+}
+
+function chip(r, on, label, sub, focused, hot) {
+  if (on) {
+    const g = ctx.createLinearGradient(r.x, r.y, r.x, r.y + r.h);
+    g.addColorStop(0, '#ffe08a');
+    g.addColorStop(1, '#f0a010');
+    fillRound(r.x, r.y, r.w, r.h, 12, g);
+  } else {
+    fillRound(r.x, r.y, r.w, r.h, 12, hot ? 'rgba(48, 32, 92, 0.85)' : 'rgba(10, 6, 24, 0.42)');
+    ctx.fillStyle = 'rgba(255,255,255,0.06)';
+    pathRound(r.x + 3, r.y + 2, r.w - 6, Math.max(4, Math.min(12, r.h * 0.4)), 8);
+    ctx.fill();
+  }
+  strokeRound(r.x, r.y, r.w, r.h, 12, focused ? COL.p1 : (on ? '#8a5a10' : 'rgba(255,246,232,0.28)'), focused ? 4 : 2);
+  const size = fitSize(label, r.w - 16, sub ? 15 : 16, 800);
+  text(label, r.x + r.w / 2, r.y + (sub ? 22 : r.h / 2), size, on ? COL.ink : COL.cream, 'center', 800);
+  if (sub) {
+    const ss = fitSize(sub, r.w - 16, 12, 700);
+    text(sub, r.x + r.w / 2, r.y + 42, ss, on ? '#5c3a12' : 'rgba(255,246,232,0.75)', 'center', 700);
+  }
+}
+
+function drawTitle() {
+  drawSky(THEMES.canyon, true);
+  ctx.fillStyle = 'rgba(12, 6, 24, 0.28)';
+  ctx.fillRect(0, 0, VW, VH);
+  const lay = titleLayout();
+  text('MULTI-TERRAIN ROVER RALLY', 640, 28, 13, COL.amber, 'center', 800);
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.55)';
+  ctx.shadowBlur = 12;
+  text('EXPEDITION BRIDGE-BUILDERS', 640, 58, 34, COL.cream, 'center', 800);
+  ctx.restore();
+  const lead = 'Pick the card that answers the gold line. Convert first, then calculate. Eight bridges finish the run.';
+  text(lead, 640, 90, fitSize(lead, 1100, 15, 700), '#ffe0b0', 'center', 700);
+  text('PLAYERS', 640, 118, 12, COL.amber, 'center', 800);
+  lay.players.forEach(function (r) {
+    const on = game.players === r.n;
+    chip(r, on, r.n + (r.n === 1 ? ' PLAYER' : ' PLAYERS'), '', game.focus.row === 0 && game.focus.col === r.n - 1, game.hover === 'players-' + r.n);
+  });
+  text('UNIT CATEGORIES', 640, 188, 12, COL.amber, 'center', 800);
+  lay.cats.forEach(function (r, i) {
+    const on = game.cats[r.cat];
+    const meta = CAT_META[r.cat];
+    chip(r, on, (on ? '✓ ' : '') + meta.name + '  ' + meta.detail, '', game.focus.row === 1 && game.focus.col === i, game.hover === 'cat-' + r.cat);
+  });
+  lay.presets.forEach(function (r, i) {
+    chip(r, false, PRESET_META[i].name, '', game.focus.row === 2 && game.focus.col === i, game.hover === 'preset-' + r.preset);
+  });
+  text('GRADE', 640, 294, 12, COL.amber, 'center', 800);
+  lay.tiers.forEach(function (r, i) {
+    const meta = TIER_META[r.tier];
+    chip(r, game.tier === r.tier, meta.name + '  ' + meta.grade, meta.name === 'EASY' ? 'Compound + smaller unit' : meta.name === 'MEDIUM' ? 'Zeros and compare' : meta.name === 'HARD' ? 'Decimals + compound' : '3 legs · combo', game.focus.row === 3 && game.focus.col === i, game.hover === 'tier-' + r.tier);
+  });
+  text('MODE', 640, 380, 12, COL.amber, 'center', 800);
+  lay.modes.forEach(function (r, i) {
+    const locked = r.mode !== 'solo' && game.players < 2;
+    chip(r, game.mode === r.mode, MODE_META[r.mode].name, locked ? 'Needs 2 or 3 players' : '', game.focus.row === 4 && game.focus.col === i, game.hover === 'mode-' + r.mode);
+  });
+  const blurb = MODE_META[game.mode].blurb + '  ' + TIER_META[game.tier].blurb;
+  wrap(blurb, 980, 14, 700).slice(0, 2).forEach(function (line, i) {
+    text(line, 640, 464 + i * 18, 14, COL.cream, 'center', 700);
+  });
+  text('BEST ' + readBest(), 640, 508, 14, COL.amber, 'center', 800);
+  const startHot = game.hover === 'start' || game.focus.row === 5;
+  ctx.save();
+  ctx.shadowColor = 'rgba(255,176,32,0.7)';
+  ctx.shadowBlur = 22;
+  const launch = ctx.createLinearGradient(lay.start.x, lay.start.y, lay.start.x, lay.start.y + lay.start.h);
+  launch.addColorStop(0, startHot ? '#fff1c2' : '#ffd36a');
+  launch.addColorStop(1, '#e09612');
+  fillRound(lay.start.x, lay.start.y, lay.start.w, lay.start.h, 14, launch);
+  ctx.restore();
+  strokeRound(lay.start.x, lay.start.y, lay.start.w, lay.start.h, 14, game.focus.row === 5 ? COL.p1 : '#8a5a10', game.focus.row === 5 ? 4 : 2);
+  text('LAUNCH EXPEDITION', 640, lay.start.y + 25, 22, COL.ink, 'center', 800);
+  text('Arrows choose  ·  Enter launches  ·  1–4 / Q W E R / U I O P  ·  M mute  ·  Esc pause', 640, 616, 13, COL.cream, 'center', 700);
+  text('1 km = 1000 m     1 m = 100 cm     1 kg = 1000 g     1 ℓ = 1000 ml     1 h = 60 min     1 min = 60 s', 640, 636, 13, '#ffe0b0', 'center', 700);
+  if (!audit.ok) text(audit.issues[0], 640, 658, 12, COL.bad, 'center', 700);
+  clip({ x: 0, y: 652, w: VW, h: 68 }, function () {
+    drawRover(64, 708, 0.34, COL.p1, game.t * 3, game.t, 0.45, 0);
+    drawRover(1096, 710, 0.3, COL.p2, game.t * 3, game.t, 0.7, 0);
+  });
+  buttonChip(lay.mute, audio.muted ? 'MUTE' : 'SOUND', game.hover === 'mute');
+}
+
+function drawOver() {
+  drawSky(THEMES.dust, true);
+  ctx.fillStyle = 'rgba(8, 6, 16, 0.45)';
+  ctx.fillRect(0, 0, VW, VH);
+  fillRound(220, 70, 840, 560, 18, 'rgba(255,246,232,0.97)');
+  const heading = game.mode === 'duel' ? 'RALLY STANDINGS' : game.mode === 'coop' ? 'TEAM RESULT' : 'EXPEDITION RESULT';
+  text(heading, 640, 112, 14, '#6a4a32', 'center', 800);
+  if (game.mode === 'duel') {
+    const rows = duelStandings();
+    text(game.endNote || '', 640, 150, 22, P_COLOR[rows[0].i], 'center', 800);
+    rows.forEach(function (row, n) {
+      const y = 210 + n * 70;
+      text(P_NAME[row.i] + ' ' + P_TITLE[row.i], 360, y, 20, P_COLOR[row.i], 'left', 800);
+      text(row.score + ' pts', 700, y, 20, COL.ink, 'left', 800);
+      text(row.bridges + ' bridges', 860, y, 16, '#6a4a32', 'left', 700);
+    });
+  } else {
+    text(String(game.score), 640, 180, 64, COL.ink, 'center', 800);
+    text(game.mode === 'coop' ? 'TEAM SCORE' : 'SCORE', 640, 230, 14, '#6a4a32', 'center', 800);
+    text(game.endNote || '', 640, 268, 18, COL.ink, 'center', 700);
+    text('Bridges ' + game.bridges + '     Shields ' + Math.max(0, game.shields) + '     Best combo ' + game.bestStreak, 640, 310, 16, COL.ink, 'center', 700);
+  }
+  text(game.newBest ? 'NEW BEST' : 'BEST ' + readBest(), 640, 390, 18, '#a87412', 'center', 800);
+  text('Correct ' + game.corrects + '     Misses ' + game.wrongs, 640, 424, 15, '#6a4a32', 'center', 700);
+  const lay = overLayout();
+  chip(lay.again, game.overFocus === 0, 'RALLY AGAIN', '', game.overFocus === 0, game.hover === 'again');
+  chip(lay.title, false, 'TITLE', '', game.overFocus === 1, game.hover === 'title');
+  buttonChip({ x: VW - 64, y: 16, w: 48, h: 36 }, audio.muted ? 'MUTE' : 'SOUND', game.hover === 'mute');
+}
+
+function draw() {
+  ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
+  ctx.fillStyle = COL.navy;
+  ctx.fillRect(0, 0, canvas.width / view.dpr, canvas.height / view.dpr);
+  ctx.save();
+  ctx.translate(view.ox, view.oy);
+  ctx.scale(view.scale, view.scale);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  if (game.screen === 'title') drawTitle();
+  else if (game.screen === 'over') drawOver();
+  else drawPlay();
+  ctx.restore();
+  canvas.style.cursor = game.hover ? 'pointer' : 'default';
+}
+
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  view.dpr = dpr;
+  view.scale = Math.min(window.innerWidth / VW, window.innerHeight / VH);
+  view.ox = (window.innerWidth - VW * view.scale) / 2;
+  view.oy = (window.innerHeight - VH * view.scale) / 2;
+  canvas.width = Math.max(1, Math.round(window.innerWidth * dpr));
+  canvas.height = Math.max(1, Math.round(window.innerHeight * dpr));
+}
+
+function toWorld(cx, cy) {
+  return { x: (cx - view.ox) / view.scale, y: (cy - view.oy) / view.scale };
+}
+
+function refreshHover(x, y) {
+  pointer.x = x;
+  pointer.y = y;
+  const spot = spotAt(x, y);
+  if (!spot) { game.hover = ''; return; }
+  if (spot.id === 'card') game.hover = 'card-' + spot.lane + '-' + spot.card;
+  else if (spot.cat) game.hover = spot.id + '-' + spot.cat;
+  else if (spot.preset) game.hover = spot.id + '-' + spot.preset;
+  else if (spot.mode) game.hover = 'mode-' + spot.mode;
+  else if (spot.tier) game.hover = 'tier-' + spot.tier;
+  else if (spot.n) game.hover = 'players-' + spot.n;
+  else game.hover = spot.id;
+  if (spot.id === 'card' && game.mode !== 'duel' && game.lanes[0]) {
+    const card = game.lanes[0].cards[spot.card];
+    if (card && !game.lanes[0].dead[card.text]) game.lanes[0].cursor = spot.card;
+  }
+}
+
+function rowCount(row) {
+  return [3, 4, 4, 4, 3, 1][row];
+}
+
+function moveFocus(dx, dy) {
+  if (game.screen === 'over') {
+    game.overFocus = game.overFocus ? 0 : 1;
+    return;
+  }
+  if (game.screen !== 'title') return;
+  let row = game.focus.row;
+  let col = game.focus.col;
+  row = Math.max(0, Math.min(5, row + dy));
+  const count = rowCount(row);
+  if (dy !== 0) col = Math.min(col, count - 1);
+  col = (col + dx + count) % count;
+  game.focus = { row: row, col: col };
+}
+
+function activateFocus() {
+  if (game.screen === 'over') {
+    if (game.overFocus === 0) beginRun();
+    else game.screen = 'title';
+    return;
+  }
+  if (game.screen !== 'title') {
+    confirmCursor(0);
+    return;
+  }
+  const lay = titleLayout();
+  const row = game.focus.row;
+  const col = game.focus.col;
+  if (row === 0) handleSpot(lay.players[col]);
+  else if (row === 1) handleSpot(lay.cats[col]);
+  else if (row === 2) handleSpot(lay.presets[col]);
+  else if (row === 3) handleSpot(lay.tiers[col]);
+  else if (row === 4) handleSpot(lay.modes[col]);
+  else handleSpot(lay.start);
+}
+
+function pollPads() {
+  const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+  for (let i = 0; i < 3; i++) {
+    const pad = pads && pads[i];
+    if (!pad) continue;
+    const a = pad.buttons[0] && pad.buttons[0].pressed;
+    if (a && !padWas[i][0]) {
+      unlockAudio();
+      if (game.screen === 'title') activateFocus();
+      else if (game.screen === 'over') activateFocus();
+      else confirmCursor(i);
+    }
+    padWas[i][0] = !!a;
+    let dir = 0;
+    const x = pad.axes && pad.axes[0] ? pad.axes[0] : 0;
+    if (x > 0.55) dir = 1;
+    else if (x < -0.55) dir = -1;
+    if (pad.buttons[14] && pad.buttons[14].pressed) dir = -1;
+    if (pad.buttons[15] && pad.buttons[15].pressed) dir = 1;
+    if (dir !== 0 && dir !== padAx[i]) {
+      unlockAudio();
+      if (game.screen === 'play') moveCursor(i, dir);
+      else if (i === 0) moveFocus(dir, 0);
+    }
+    if (!(pad.buttons[14] && pad.buttons[14].pressed) && !(pad.buttons[15] && pad.buttons[15].pressed) && Math.abs(x) <= 0.55) dir = 0;
+    padAx[i] = dir;
+    const up = pad.buttons[12] && pad.buttons[12].pressed;
+    const down = pad.buttons[13] && pad.buttons[13].pressed;
+    if (up && !padWas[i][12] && i === 0 && game.screen !== 'play') moveFocus(0, -1);
+    if (down && !padWas[i][13] && i === 0 && game.screen !== 'play') moveFocus(0, 1);
+    padWas[i][12] = !!up;
+    padWas[i][13] = !!down;
+  }
+}
+
+function frame(now) {
+  if (!frame.last) frame.last = now;
+  const dt = Math.min(0.05, (now - frame.last) / 1000);
+  frame.last = now;
+  pollPads();
+  update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+
+window.addEventListener('keydown', function (e) {
+  if (e.repeat) return;
+  unlockAudio();
+  if (e.code === 'KeyM') { toggleMute(); e.preventDefault(); return; }
+  if (e.code === 'Escape') {
+    if (game.screen === 'play') {
+      if (game.drawer) game.drawer = false;
+      else game.paused = !game.paused;
+    }
+    e.preventDefault();
+    return;
+  }
+  if (e.code === 'Enter' || e.code === 'Space') {
+    if (game.screen === 'title' || game.screen === 'over' || game.paused) {
+      if (game.paused) game.paused = false;
+      else activateFocus();
+      e.preventDefault();
+      return;
+    }
+  }
+  if (game.screen === 'title' || game.screen === 'over') {
+    if (e.code === 'ArrowLeft') moveFocus(-1, 0);
+    else if (e.code === 'ArrowRight') moveFocus(1, 0);
+    else if (e.code === 'ArrowUp') moveFocus(0, -1);
+    else if (e.code === 'ArrowDown') moveFocus(0, 1);
+    else return;
+    e.preventDefault();
+    return;
+  }
+  if (game.paused || game.drawer) return;
+  if (e.code === 'ArrowLeft') { moveCursor(0, -1); e.preventDefault(); return; }
+  if (e.code === 'ArrowRight') { moveCursor(0, 1); e.preventDefault(); return; }
+  if (e.code === 'Enter' || e.code === 'Space') { confirmCursor(0); e.preventDefault(); return; }
+  const mapped = KEY_MAP[e.code];
+  if (!mapped) return;
+  e.preventDefault();
+  const player = mapped[0];
+  const card = mapped[1];
+  if (!inputAllowed(player)) return;
+  const laneIndex = game.mode === 'duel' ? player : 0;
+  choose(laneIndex, card);
+});
+
+window.addEventListener('keyup', function (e) { keysDown.delete(e.code); });
+window.addEventListener('resize', resize);
+canvas.addEventListener('pointerdown', function (e) {
+  canvas.focus();
+  unlockAudio();
+  const p = toWorld(e.clientX - canvas.getBoundingClientRect().left, e.clientY - canvas.getBoundingClientRect().top);
+  if (game.paused && game.screen === 'play' && !game.drawer) { game.paused = false; return; }
+  handleSpot(spotAt(p.x, p.y));
+});
+canvas.addEventListener('pointermove', function (e) {
+  const rect = canvas.getBoundingClientRect();
+  const p = toWorld(e.clientX - rect.left, e.clientY - rect.top);
+  pointer.inside = true;
+  refreshHover(p.x, p.y);
+});
+canvas.addEventListener('pointerleave', function () { pointer.inside = false; game.hover = ''; });
+canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
+selfTest();
+resize();
+canvas.focus();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
