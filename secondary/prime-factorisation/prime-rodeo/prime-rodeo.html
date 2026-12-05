@@ -1,0 +1,2806 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="grade" content="S1">
+<meta name="theme-color" content="#1a3d28">
+<title>Prime Rodeo: Factor-Ring Lasso</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%231a3d28'/%3E%3Ccircle cx='32' cy='34' r='16' fill='none' stroke='%23e6c98a' stroke-width='4'/%3E%3Ccircle cx='32' cy='22' r='6' fill='%23d7263d'/%3E%3Cpath d='M44 18c8 6 8 16 2 20' fill='none' stroke='%23f0c14a' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: #143222;
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+    overscroll-behavior: none;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+    outline: none;
+  }
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  noscript {
+    color: #fff6e4;
+    font-family: "Avenir Next", "Trebuchet MS", sans-serif;
+    padding: 24px;
+  }
+</style>
+</head>
+<body>
+<noscript>Prime Rodeo needs JavaScript and a canvas-capable browser.</noscript>
+<canvas id="game" tabindex="0" aria-label="Prime Rodeo: Factor-Ring Lasso. Singapore Secondary 1. Highest common factor and lowest common multiple from prime factorisation in index notation."></canvas>
+<p id="about" class="sr">Prime Rodeo: Factor-Ring Lasso. Singapore Secondary 1. Two numbers are shown in index notation, each inside its own rectangle. The prime-power factors run inside that rectangle. Tap a factor to put it on the belt. There is no second comparison step. For HCF, tap the lowest power of each prime that appears in both rectangles. For LCM, tap the highest power of every prime, including a prime in only one rectangle. Solo uses the mouse, or keys 1 and 3 to move and 2 and 4 to tap, or the arrow keys with Space or Enter, or gamepad 0. Co-op shares one team score and shared hearts. Players take turns. Duel is a race on the same two rectangles: Player 1 uses 1 2 3 4 or the mouse or gamepad 0, Player 2 uses Q W E R or gamepad 1, Player 3 uses U I O P or gamepad 2. The first player to tap every required factor wins the star. A wrong tap costs a lane life and stuns that player for 1.5 seconds. Press M to mute. Press Escape to pause.</p>
+<p id="live" class="sr" aria-live="polite"></p>
+<pre id="audit" class="sr"></pre>
+<script>
+'use strict';
+
+/* Prime Rodeo: Factor-Ring Lasso
+   Singapore Secondary 1.
+   HCF and LCM from prime factorisation in index notation.
+   HCF = lowest power of each prime common to every number.
+   LCM = highest power of every prime that appears in any number. */
+
+const VW = 1280;
+const VH = 720;
+const FONT = '"Avenir Next", "Trebuchet MS", "Segoe UI", sans-serif';
+const STORE_KEY = 'prime-rodeo-factor-ring-v1';
+const HISTORY_MAX = 8;
+const GOAL = 8;
+const DUEL_GOAL = 5;
+const SUP = '⁰¹²³⁴⁵⁶⁷⁸⁹';
+
+const BANNER_Y = 48;
+const BANNER_H = 80;
+const TIP_Y = 132;
+const TIP_H = 44;
+const ARENA_X = 14;
+const ARENA_Y = 180;
+const ARENA_W = 1252;
+const ARENA_H = 322;
+const CARD_Y = 508;
+const CARD_H = 198;
+const CARD_GAP = 12;
+const CARD_X0 = 16;
+const CARD_W = Math.floor((VW - CARD_X0 * 2 - CARD_GAP * 3) / 4);
+
+const TIMES = { easy: 26, medium: 18, hard: 16, extreme: 10 };
+const PACE = { easy: 72, medium: 56, hard: 48, extreme: 30 };
+const GRADE = { easy: 'SEC 1 EASY', medium: 'SEC 1 MED', hard: 'SEC 1 HARD', extreme: 'EXTREME' };
+const GRADE_NAME = {
+  easy: 'Rookie Wrangler',
+  medium: 'Arena Roper',
+  hard: 'Champion Outrider',
+  extreme: 'Grand-Rodeo Marshal'
+};
+const MODE_LABEL = { solo: 'SOLO RODEO', coop: 'TEAM CO-OP', duel: 'LASSO DUEL' };
+
+const ROSTER = [
+  { id: 'P1', name: 'Crimson', badge: 'RED', color: '#d7263d', keys: ['1', '2', '3', '4'], face: ['1', '2', '3', '4'] },
+  { id: 'P2', name: 'Azure', badge: 'BLUE', color: '#2f6fed', keys: ['q', 'w', 'e', 'r'], face: ['Q', 'W', 'E', 'R'] },
+  { id: 'P3', name: 'Emerald', badge: 'GREEN', color: '#1aa86a', keys: ['u', 'i', 'o', 'p'], face: ['U', 'I', 'O', 'P'] }
+];
+const KEYMAP = {};
+ROSTER.forEach(function (r, pi) {
+  r.keys.forEach(function (k, ci) { KEYMAP[k] = { pi: pi, ci: ci }; });
+});
+
+const PRIME_LOOK = {
+  2:  { body: '#c0392b', dark: '#7b1e16', flag: '#ffd8d2', ink: '#4a120e' },
+  3:  { body: '#2a62c9', dark: '#163a7a', flag: '#dce8ff', ink: '#10284f' },
+  5:  { body: '#e0a106', dark: '#8a6404', flag: '#fff3c4', ink: '#4a3804' },
+  7:  { body: '#1e9d57', dark: '#0e5c32', flag: '#dcffe9', ink: '#08331c' },
+  11: { body: '#8e44ad', dark: '#542868', flag: '#f6e5ff', ink: '#3b1450' },
+  13: { body: '#d35400', dark: '#7d3200', flag: '#ffe6d4', ink: '#4a2208' },
+  17: { body: '#0e7490', dark: '#08485c', flag: '#d5f6ff', ink: '#063644' }
+};
+
+const FOCUS_META = {
+  hcf: { name: 'HCF ONLY', blurb: 'Lowest common powers' },
+  lcm: { name: 'LCM ONLY', blurb: 'Highest power of every prime' },
+  mixed: { name: 'HCF & LCM MIXED', blurb: 'The mission switches every corral' }
+};
+const TIER_META = {
+  easy: { name: 'EASY', blurb: '2 numbers · primes 2, 3, 5' },
+  medium: { name: 'MEDIUM', blurb: 'A prime in only one number' },
+  hard: { name: 'HARD', blurb: '2 numbers · primes up to 11' },
+  extreme: { name: 'EXTREME', blurb: 'Coprime numbers, fast clock' }
+};
+const MODE_META = {
+  solo: { name: 'SOLO RODEO', blurb: '3 hearts. Clear 8 corrals.' },
+  coop: { name: 'TEAM CO-OP POSSE', blurb: 'One team score. Shared hearts.' },
+  duel: { name: 'LASSO DUEL', blurb: 'First to 5 stars. A miss stuns.' }
+};
+
+const FALLBACK = {
+  easy: [{ 2: 2, 3: 1, 5: 1 }, { 2: 1, 3: 2, 5: 1 }],
+  medium: [{ 2: 3, 3: 2, 5: 1 }, { 2: 2, 3: 3, 7: 1 }],
+  hard: [{ 2: 4, 3: 2, 5: 1, 11: 1 }, { 2: 2, 3: 3, 7: 1 }],
+  extreme: [{ 2: 3, 5: 1 }, { 3: 2, 7: 1 }]
+};
+
+const view = { dpr: 1, scale: 1, ox: 0, oy: 0 };
+let canvas, ctx;
+let audioCtx = null;
+let master = null;
+let musicGain = null;
+let sfxGain = null;
+let noiseBuf = null;
+let nextNote = 0;
+let noteIndex = 0;
+let lastPointerAt = 0;
+
+const LEAD = [0, 2, 4, 2, 3, 4, 2, 0, 4, 5, 4, 2, 3, 2, 0, 4];
+const BASS = [0, 0, 3, 4];
+const PENT = [196.0, 220.0, 246.94, 293.66, 329.63, 392.0, 440.0];
+const BEAT = 0.29;
+
+function tierZeros() {
+  return { easy: 0, medium: 0, hard: 0, extreme: 0 };
+}
+function emptyBest() {
+  return { solo: tierZeros(), coop: tierZeros(), duel: tierZeros() };
+}
+
+const game = {
+  screen: 'title',
+  playersN: 1,
+  tier: 'easy',
+  mode: 'solo',
+  focus: 'mixed',
+  hearts: 3,
+  score: 0,
+  cleared: 0,
+  combo: 0,
+  round: 0,
+  step: 0,
+  timeLeft: 26,
+  roundClean: true,
+  problem: null,
+  history: [],
+  belt: {},
+  phase: 'lasso',
+  activePrime: 0,
+  cards: [],
+  riders: [],
+  p: [
+    { lives: 3, stars: 0, score: 0, stun: 0, out: false, combo: 0 },
+    { lives: 3, stars: 0, score: 0, stun: 0, out: false, combo: 0 },
+    { lives: 3, stars: 0, score: 0, stun: 0, out: false, combo: 0 }
+  ],
+  cursor: [0, 1, 2],
+  tip: '',
+  tipBad: false,
+  tipHold: 0,
+  stamp: 0,
+  celebrate: 0,
+  reveal: null,
+  pendingEnd: '',
+  winner: -1,
+  reason: '',
+  newBest: false,
+  snap: null,
+  shake: 0,
+  floats: [],
+  fx: [],
+  dust: [],
+  t: 0,
+  pointer: { x: 0, y: 0, inside: false },
+  hoverPrime: 0,
+  ui: [],
+  wantPointer: false,
+  muted: false,
+  best: emptyBest(),
+  musicOn: false,
+  padPrev: [
+    { l: false, r: false, a: false },
+    { l: false, r: false, a: false },
+    { l: false, r: false, a: false }
+  ],
+  stickArm: [true, true, true]
+};
+
+function randInt(a, b) {
+  if (b < a) b = a;
+  return a + Math.floor(Math.random() * (b - a + 1));
+}
+function pick(arr) {
+  return arr[randInt(0, arr.length - 1)];
+}
+function shuffle(list) {
+  const a = list.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = a[i];
+    a[i] = a[j];
+    a[j] = tmp;
+  }
+  return a;
+}
+function cloneMap(m) {
+  const o = {};
+  Object.keys(m).forEach(function (k) {
+    const e = m[k];
+    if (e > 0) o[k] = e;
+  });
+  return o;
+}
+function primesOf(m) {
+  return Object.keys(m).map(Number).filter(function (p) { return m[p] > 0; }).sort(function (a, b) { return a - b; });
+}
+function allPrimesList(maps) {
+  const seen = {};
+  maps.forEach(function (m) {
+    primesOf(m).forEach(function (p) { seen[p] = 1; });
+  });
+  return Object.keys(seen).map(Number).sort(function (a, b) { return a - b; });
+}
+function intersectPrimes(maps) {
+  return allPrimesList(maps).filter(function (p) {
+    return maps.every(function (m) { return (m[p] || 0) > 0; });
+  });
+}
+function supDigits(n) {
+  return String(n).replace(/\d/g, function (ch) { return SUP[Number(ch)]; });
+}
+function formatTerm(p, e) {
+  if (e <= 1) return String(p);
+  return String(p) + supDigits(e);
+}
+function formatIndexProduct(map) {
+  const primes = primesOf(map);
+  if (!primes.length) return '1';
+  return primes.map(function (p) { return formatTerm(p, map[p]); }).join(' × ');
+}
+function signature(maps) {
+  return maps.map(formatIndexProduct).join(' | ');
+}
+function valueOf(map) {
+  let n = 1;
+  primesOf(map).forEach(function (p) {
+    for (let i = 0; i < map[p]; i++) n *= p;
+  });
+  return n;
+}
+function computeHCF(maps) {
+  const result = {};
+  allPrimesList(maps).forEach(function (p) {
+    if (maps.every(function (m) { return (m[p] || 0) > 0; })) {
+      let mn = Infinity;
+      maps.forEach(function (m) { if (m[p] < mn) mn = m[p]; });
+      result[p] = mn;
+    }
+  });
+  return result;
+}
+function computeLCM(maps) {
+  const result = {};
+  allPrimesList(maps).forEach(function (p) {
+    let mx = 0;
+    maps.forEach(function (m) { if ((m[p] || 0) > mx) mx = m[p]; });
+    if (mx > 0) result[p] = mx;
+  });
+  return result;
+}
+function gcd(a, b) {
+  a = Math.abs(a);
+  b = Math.abs(b);
+  while (b) {
+    const t = a % b;
+    a = b;
+    b = t;
+  }
+  return a || 1;
+}
+function bruteLcm(a, b) {
+  if (!a || !b) return a || b || 1;
+  return a / gcd(a, b) * b;
+}
+function fmtInt(n) {
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+function lookOf(p) {
+  return PRIME_LOOK[p] || PRIME_LOOK[17];
+}
+
+function acceptable(maps) {
+  if (!maps.every(function (m) { return primesOf(m).length > 0; })) return false;
+  const keys = maps.map(formatIndexProduct);
+  if (new Set(keys).size !== keys.length) return false;
+  const vals = maps.map(valueOf);
+  if (vals.some(function (v) { return v < 2 || v > 60000; })) return false;
+  if (valueOf(computeLCM(maps)) > 400000) return false;
+  return true;
+}
+function tierOk(tier, maps) {
+  const used = allPrimesList(maps);
+  if (!used.length) return false;
+  if (tier === 'easy') {
+    if (maps.length !== 2) return false;
+    if (used.some(function (p) { return p > 5; })) return false;
+    if (!used.every(function (p) { return maps[0][p] && maps[1][p]; })) return false;
+    if (!used.some(function (p) { return maps[0][p] !== maps[1][p]; })) return false;
+    return true;
+  }
+  if (tier === 'medium') {
+    if (maps.length !== 2) return false;
+    if (used.some(function (p) { return p > 7; })) return false;
+    const common = intersectPrimes(maps);
+    if (common.length < 1) return false;
+    if (used.length === common.length) return false;
+    return true;
+  }
+  if (tier === 'hard') {
+    if (maps.length !== 2) return false;
+    if (!used.some(function (p) { return p >= 11; })) return false;
+    const common = intersectPrimes(maps);
+    if (common.length < 1) return false;
+    if (used.length === common.length) return false;
+    if (!common.some(function (p) { return maps[0][p] !== maps[1][p]; })) return false;
+    return true;
+  }
+  return maps.length === 2 && used.length >= 2;
+}
+
+function genEasyMaps() {
+  const use = Math.random() < 0.28 ? pick([[2, 3], [2, 5], [3, 5]]) : [2, 3, 5];
+  const A = {};
+  const B = {};
+  use.forEach(function (p) {
+    A[p] = randInt(1, 3);
+    B[p] = randInt(1, 3);
+  });
+  if (use.every(function (p) { return A[p] === B[p]; })) {
+    const p = pick(use);
+    B[p] = A[p] === 3 ? 1 : A[p] + 1;
+  }
+  return [A, B];
+}
+function genMediumMaps() {
+  const A = { 2: randInt(1, 4), 3: randInt(1, 3) };
+  const B = { 2: randInt(1, 4), 3: randInt(1, 4) };
+  if (A[2] === B[2] && A[3] === B[3]) B[2] = A[2] >= 4 ? 2 : A[2] + 1;
+  const pattern = randInt(0, 2);
+  if (pattern === 0) {
+    A[5] = randInt(1, 2);
+    B[7] = randInt(1, 2);
+  } else if (pattern === 1) {
+    A[5] = randInt(1, 2);
+    B[5] = randInt(1, 2);
+    B[7] = 1;
+  } else {
+    A[7] = 1;
+    A[5] = randInt(1, 2);
+    B[5] = randInt(1, 2);
+  }
+  return [A, B];
+}
+function genHardMaps() {
+  const A = { 2: randInt(1, 4), 3: randInt(1, 3) };
+  const B = { 2: randInt(1, 4), 3: randInt(1, 3) };
+  if (A[2] === B[2]) B[2] = A[2] >= 4 ? 1 : A[2] + 1;
+  if (A[3] === B[3]) B[3] = A[3] >= 4 ? 1 : A[3] + 1;
+  const extras = shuffle([5, 7, 11]);
+  A[extras[0]] = 1;
+  B[extras[1]] = 1;
+  if (Math.random() < 0.65) {
+    const home = Math.random() < 0.5 ? A : B;
+    home[11] = home[11] ? home[11] : 1;
+  } else {
+    A[11] = 1;
+  }
+  if (!A[11] && !B[11]) A[11] = 1;
+  return [A, B];
+}
+function genCoprime2() {
+  const A = { 2: randInt(1, 3) };
+  const B = { 3: randInt(1, 3) };
+  if (Math.random() < 0.7) A[5] = 1;
+  if (Math.random() < 0.7) B[7] = 1;
+  return [A, B];
+}
+function genCoprime3() {
+  const maps = [{ 2: randInt(1, 3) }, { 3: randInt(1, 3) }, { 5: 1 }];
+  if (Math.random() < 0.85) {
+    maps[0][7] = 1;
+    maps[1][7] = randInt(1, 2);
+  }
+  if (Math.random() < 0.55) {
+    maps[1][11] = 1;
+    maps[2][11] = 1;
+  }
+  return maps;
+}
+function genExtremeMaps(salt) {
+  const kind = Math.abs(salt) % 3;
+  if (kind === 0) return genCoprime2();
+  if (kind === 1) return genMediumMaps();
+  return genHardMaps();
+}
+function genMaps(tier, salt) {
+  for (let attempt = 0; attempt < 48; attempt++) {
+    let maps;
+    if (tier === 'easy') maps = genEasyMaps();
+    else if (tier === 'medium') maps = genMediumMaps();
+    else if (tier === 'hard') maps = genHardMaps();
+    else maps = genExtremeMaps((salt || 0) + attempt);
+    if (tierOk(tier, maps) && acceptable(maps)) return maps.map(cloneMap);
+  }
+  return FALLBACK[tier].map(cloneMap);
+}
+function describe(maps, mission) {
+  const clean = maps.map(cloneMap);
+  const hcf = computeHCF(clean);
+  const lcm = computeLCM(clean);
+  return {
+    maps: clean,
+    mission: mission,
+    hcf: hcf,
+    lcm: lcm,
+    hcfPrimes: primesOf(hcf),
+    allPrimes: primesOf(lcm),
+    values: clean.map(valueOf),
+    sig: signature(clean),
+    target: mission === 'hcf' ? hcf : lcm
+  };
+}
+function selectMission(focus, roundIndex) {
+  if (focus === 'hcf') return 'hcf';
+  if (focus === 'lcm') return 'lcm';
+  return roundIndex % 2 === 0 ? 'hcf' : 'lcm';
+}
+function nudgeMaps(maps, tier) {
+  const copy = maps.map(cloneMap);
+  const p = primesOf(copy[0])[0];
+  const cap = tier === 'easy' ? 3 : 4;
+  copy[0][p] = copy[0][p] >= cap ? Math.max(1, copy[0][p] - 1) : copy[0][p] + 1;
+  return copy;
+}
+function generate(tier, history, focus, roundIndex) {
+  const mission = selectMission(focus, roundIndex);
+  let maps = genMaps(tier, roundIndex * 13 + 1);
+  let guard = 0;
+  while (guard < 24 && history.indexOf(signature(maps)) !== -1) {
+    maps = genMaps(tier, roundIndex * 13 + guard + 3);
+    guard += 1;
+  }
+  if (history.indexOf(signature(maps)) !== -1) {
+    for (let i = 0; i < 8; i++) {
+      const nudged = nudgeMaps(maps, tier);
+      if (history.indexOf(signature(nudged)) === -1 && tierOk(tier, nudged) && acceptable(nudged)) {
+        maps = nudged;
+        break;
+      }
+    }
+  }
+  return describe(maps, mission);
+}
+
+function neededPrimes(problem, belt) {
+  const src = problem.mission === 'hcf' ? problem.hcfPrimes : problem.allPrimes;
+  return src.filter(function (p) { return !belt[p]; });
+}
+function presentExps(problem, prime) {
+  const list = [];
+  problem.maps.forEach(function (m) { if (m[prime] > 0) list.push(m[prime]); });
+  return list;
+}
+function correctExp(problem, prime) {
+  const present = presentExps(problem, prime);
+  const minE = Math.min.apply(null, present);
+  const maxE = Math.max.apply(null, present);
+  return problem.mission === 'hcf' ? minE : maxE;
+}
+function ringWord(maps) {
+  return maps.length === 2 ? 'BOTH numbers' : 'EVERY ring';
+}
+function numbersWord(maps) {
+  return maps.length === 2 ? 'both numbers' : 'all of the numbers';
+}
+function missingRings(maps, prime) {
+  const letters = ['A', 'B', 'C'];
+  const missing = [];
+  maps.forEach(function (m, i) {
+    if (!(m[prime] > 0)) missing.push(letters[i]);
+  });
+  if (!missing.length) return 'a ring';
+  if (missing.length === 1) return 'Ring ' + missing[0];
+  return missing.map(function (L) { return 'Ring ' + L; }).join(' and ');
+}
+function hcfMissTip(maps, prime) {
+  return 'For HCF, a prime factor MUST appear in EVERY ring! Since ' + prime + ' is missing from ' + missingRings(maps, prime) + ', leave it out of the HCF!';
+}
+function joinOr(list) {
+  if (list.length === 1) return String(list[0]);
+  if (list.length === 2) return list[0] + ' or ' + list[1];
+  return list.slice(0, -1).join(', ') + ' or ' + list[list.length - 1];
+}
+function lcmForgetTip(primes) {
+  return "For LCM, EVERY prime base from ANY ring must be included at its highest power — don't leave " + joinOr(primes) + ' behind!';
+}
+function stillNeedTip(needed) {
+  if (needed.length === 1) {
+    return 'Prime ' + needed[0] + ' is still in every ring. The HCF needs it at the lowest power.';
+  }
+  return 'Primes ' + needed.join(' and ') + ' are still in every ring. The HCF needs each one at its lowest power.';
+}
+function powerTip(problem, prime, chosenExp) {
+  const present = presentExps(problem, prime);
+  const minE = Math.min.apply(null, present);
+  const maxE = Math.max.apply(null, present);
+  const low = formatTerm(prime, minE);
+  const high = formatTerm(prime, maxE);
+  if (problem.mission === 'hcf') {
+    if (chosenExp === 0) {
+      return 'Prime ' + prime + ' is in EVERY ring. It belongs in the HCF at its lowest power, ' + low + '.';
+    }
+    if (chosenExp > minE) {
+      return 'HCF stands for Highest Common FACTOR — a factor must divide ' + ringWord(problem.maps) + '! Choose the SMALLER power (' + low + '), because ' + formatTerm(prime, chosenExp) + ' cannot divide ' + low + '!';
+    }
+    return 'The rings share ' + low + '. A smaller power is a common factor, but the HCF uses the full lowest power, ' + low + '.';
+  }
+  if (chosenExp === 0) {
+    return "For LCM, EVERY prime base from ANY ring must be included at its highest power — don't leave " + high + ' behind!';
+  }
+  if (chosenExp < maxE) {
+    return 'LCM stands for Lowest Common MULTIPLE — a multiple must contain ALL prime factors of ' + numbersWord(problem.maps) + '! Choose the LARGER power (' + high + ')!';
+  }
+  return 'The highest power in the rings is ' + high + '. Do not raise it to ' + formatTerm(prime, chosenExp) + '.';
+}
+function presenceLine(maps, prime) {
+  const letters = ['A', 'B', 'C'];
+  return maps.map(function (m, i) {
+    return letters[i] + ' ' + (m[prime] ? formatTerm(prime, m[prime]) : '–');
+  }).join('   ');
+}
+function coachFor(problem) {
+  if (problem.mission === 'hcf' && problem.hcfPrimes.length === 0) {
+    return 'No prime is in both pens. Tap HCF = 1. Leave every running factor out.';
+  }
+  if (problem.mission === 'hcf') {
+    return 'FIND HCF. Tap the lowest power of each prime that is in both pens.';
+  }
+  return 'FIND LCM. Tap the highest power of every prime, including a prime in only one pen.';
+}
+function powerCoach(problem, prime) {
+  const letters = ['A', 'B', 'C'];
+  const bits = [];
+  problem.maps.forEach(function (m, i) {
+    if (m[prime]) bits.push('Ring ' + letters[i] + ' ' + formatTerm(prime, m[prime]));
+  });
+  const list = bits.join(' and ');
+  if (problem.mission === 'hcf') {
+    return list + '. HCF takes the LOWER power, because a factor must divide every ring.';
+  }
+  return list + '. LCM takes the HIGHER power, so the multiple contains every ring.';
+}
+function valueCoach() {
+  if (game.tier === 'extreme') return 'Lock the value of the belt.';
+  return 'Multiply the powers on the belt. An index like 2³ means 2 × 2 × 2.';
+}
+
+function buildLassoCards(problem, belt) {
+  const maps = problem.maps;
+  const mission = problem.mission;
+  const needed = neededPrimes(problem, belt);
+  const cards = [];
+  const used = {};
+  function add(card) {
+    if (used[card.label]) return;
+    used[card.label] = true;
+    cards.push(card);
+  }
+  if (mission === 'hcf' && problem.hcfPrimes.length === 0) {
+    add({
+      label: 'HCF = 1', correct: true, action: 'one', prime: 0, trap: '',
+      kicker: 'EMPTY CORRAL', sub: 'no prime in every ring'
+    });
+    allPrimesList(maps).forEach(function (p) {
+      add({
+        label: 'Base ' + p, correct: false, action: 'prime', prime: p, trap: 'noncommon',
+        kicker: 'PRIME FAMILY', sub: presenceLine(maps, p), tip: hcfMissTip(maps, p)
+      });
+    });
+  } else {
+    needed.forEach(function (p) {
+      add({
+        label: 'Base ' + p, correct: true, action: 'prime', prime: p, trap: '',
+        kicker: 'PRIME FAMILY', sub: presenceLine(maps, p)
+      });
+    });
+    if (mission === 'hcf') {
+      allPrimesList(maps).forEach(function (p) {
+        if (needed.indexOf(p) !== -1 || belt[p]) return;
+        add({
+          label: 'Base ' + p, correct: false, action: 'prime', prime: p, trap: 'noncommon',
+          kicker: 'PRIME FAMILY', sub: presenceLine(maps, p), tip: hcfMissTip(maps, p)
+        });
+      });
+      if (needed.length) {
+        add({
+          label: 'Lock the belt', correct: false, action: 'early', prime: 0, trap: 'early',
+          kicker: 'FINISH?', sub: 'stop too soon', tip: stillNeedTip(needed)
+        });
+      }
+    } else if (needed.length) {
+      add({
+        label: 'Lock the belt', correct: false, action: 'early', prime: 0, trap: 'early',
+        kicker: 'FINISH?', sub: 'stop lassoing', tip: lcmForgetTip(needed)
+      });
+      const solos = needed.filter(function (p) {
+        return maps.filter(function (m) { return m[p] > 0; }).length === 1;
+      });
+      if (solos.length) {
+        add({
+          label: 'Skip solo primes', correct: false, action: 'early', prime: solos[0], trap: 'skip',
+          kicker: 'FINISH?', sub: 'ignore a one-ring prime', tip: lcmForgetTip(solos)
+        });
+      }
+    }
+    [2, 3, 5, 7, 11, 13].forEach(function (p) {
+      if (maps.some(function (m) { return m[p] > 0; })) return;
+      add({
+        label: 'Base ' + p, correct: false, action: 'prime', prime: p, trap: 'absent',
+        kicker: 'PRIME FAMILY', sub: 'check the banners',
+        tip: 'Prime ' + p + ' is not in any ring. Lasso a prime base you can see on the banners.'
+      });
+    });
+  }
+  const rank = { noncommon: 0, early: 1, skip: 2, absent: 3 };
+  const good = cards.filter(function (c) { return c.correct; });
+  const bad = cards.filter(function (c) { return !c.correct; }).sort(function (a, b) {
+    return (rank[a.trap] == null ? 9 : rank[a.trap]) - (rank[b.trap] == null ? 9 : rank[b.trap]);
+  });
+  let chosen = good.length >= 4 ? good.slice(0, 4) : good.concat(bad.slice(0, 4 - good.length));
+  let extra = 17;
+  while (chosen.length < 4 && extra < 48) {
+    const label = 'Base ' + extra;
+    if (!chosen.some(function (c) { return c.label === label; })) {
+      chosen.push({
+        label: label, correct: false, action: 'prime', prime: extra, trap: 'absent',
+        kicker: 'PRIME FAMILY', sub: 'check the banners',
+        tip: 'Prime ' + extra + ' is not in any ring. Lasso a prime base you can see on the banners.'
+      });
+    }
+    extra += 2;
+  }
+  return shuffle(chosen);
+}
+function buildPowerCards(problem, prime) {
+  const present = presentExps(problem, prime);
+  const minE = Math.min.apply(null, present);
+  const maxE = Math.max.apply(null, present);
+  const correctE = problem.mission === 'hcf' ? minE : maxE;
+  const traps = [];
+  const used = {};
+  function add(exp, trap) {
+    const label = exp === 0 ? ('Leave ' + prime + ' out') : formatTerm(prime, exp);
+    if (used[label]) return;
+    if (exp !== 0 && exp === correctE) return;
+    used[label] = true;
+    traps.push({
+      label: label, correct: false, action: 'power', exp: exp, prime: prime, trap: trap,
+      kicker: 'WHICH POWER', sub: '', tip: powerTip(problem, prime, exp)
+    });
+  }
+  if (problem.mission === 'hcf') {
+    if (maxE !== minE) add(maxE, 'high-for-hcf');
+    const uniq = Array.from(new Set(present)).sort(function (a, b) { return a - b; });
+    if (uniq.length === 3) add(uniq[1], 'middle');
+    add(0, 'drop-common');
+    add(correctE + 1, 'too-high');
+    if (correctE > 1) add(correctE - 1, 'too-low');
+    add(present.reduce(function (a, b) { return a + b; }, 0), 'sum');
+  } else {
+    if (minE !== maxE) add(minE, 'low-for-lcm');
+    add(0, 'forget-prime');
+    const uniq = Array.from(new Set(present)).sort(function (a, b) { return a - b; });
+    if (uniq.length === 3) add(uniq[1], 'middle');
+    if (maxE > 1) add(maxE - 1, 'one-down');
+    add(maxE + 1, 'too-high');
+    add(present.reduce(function (a, b) { return a + b; }, 0), 'sum');
+  }
+  let extra = Math.max(maxE, correctE) + 2;
+  while (traps.length < 3 && extra < correctE + 10) {
+    add(extra, 'off');
+    extra += 1;
+  }
+  const correct = {
+    label: formatTerm(prime, correctE), correct: true, action: 'power', exp: correctE,
+    prime: prime, trap: '', kicker: 'WHICH POWER', sub: '', tip: ''
+  };
+  return shuffle([correct].concat(traps.slice(0, 3)));
+}
+function buildValueCards(problem) {
+  const target = problem.mission === 'hcf' ? problem.hcf : problem.lcm;
+  const other = problem.mission === 'hcf' ? problem.lcm : problem.hcf;
+  const name = problem.mission === 'hcf' ? 'HCF' : 'LCM';
+  const otherName = problem.mission === 'hcf' ? 'LCM' : 'HCF';
+  const correctVal = valueOf(target);
+  const correctIdx = formatIndexProduct(target);
+  const traps = [];
+  const used = {};
+  used[fmtInt(correctVal)] = true;
+  function push(label, trap, tip) {
+    if (!label || used[label]) return;
+    used[label] = true;
+    traps.push({
+      label: label, correct: false, action: 'value', trap: trap, tip: tip,
+      kicker: 'LOCK THE VALUE', sub: ''
+    });
+  }
+  if (correctIdx !== fmtInt(correctVal)) {
+    push(correctIdx, 'index-form', 'That is the index form. Multiply the powers out: ' + correctIdx + ' = ' + fmtInt(correctVal) + '.');
+  }
+  push(fmtInt(valueOf(other)), 'swapped', 'That is the ' + otherName + ', ' + formatIndexProduct(other) + ' = ' + fmtInt(valueOf(other)) + '. The ' + name + ' is ' + correctIdx + ' = ' + fmtInt(correctVal) + '.');
+  const prod = problem.values.reduce(function (a, b) { return a * b; }, 1);
+  push(fmtInt(prod), 'multiply-rings', 'Multiplying the ring numbers is not the ' + name + '. Use the prime powers: ' + correctIdx + ' = ' + fmtInt(correctVal) + '.');
+  problem.values.forEach(function (v, i) {
+    push(fmtInt(v), 'one-ring', fmtInt(v) + ' is Ring ' + 'ABC'[i] + ' on its own. The ' + name + ' of the rings is ' + fmtInt(correctVal) + '.');
+  });
+  const ps = primesOf(target);
+  if (ps.length) {
+    const partial = cloneMap(target);
+    delete partial[ps[ps.length - 1]];
+    push(fmtInt(valueOf(partial)), 'partial', 'A prime power is missing. The full ' + name + ' is ' + correctIdx + ' = ' + fmtInt(correctVal) + '.');
+    const bumped = cloneMap(target);
+    bumped[ps[0]] += 1;
+    push(fmtInt(valueOf(bumped)), 'bumped', 'One power is too high. The ' + name + ' is ' + correctIdx + ' = ' + fmtInt(correctVal) + '.');
+  }
+  const sum = problem.values.reduce(function (a, b) { return a + b; }, 0);
+  push(fmtInt(sum), 'add-rings', 'Adding the rings does not find the ' + name + '. ' + correctIdx + ' = ' + fmtInt(correctVal) + '.');
+  let bump = 1;
+  while (traps.length < 3 && bump < 24) {
+    push(fmtInt(correctVal + bump * 10), 'off', 'Work out ' + correctIdx + '. That equals ' + fmtInt(correctVal) + '.');
+    bump += 1;
+  }
+  const correct = {
+    label: fmtInt(correctVal), correct: true, action: 'value', value: correctVal,
+    kicker: 'LOCK THE VALUE', sub: '', tip: ''
+  };
+  return shuffle([correct].concat(traps.slice(0, 3)));
+}
+
+function penGeom() {
+  const gap = 16;
+  const x0 = 16;
+  const w = Math.floor((VW - x0 * 2 - gap) / 2);
+  const pens = [
+    { x: x0, y: ARENA_Y, w: w, h: ARENA_H, letter: 'A', color: '#d04a32' },
+    { x: x0 + w + gap, y: ARENA_Y, w: w, h: ARENA_H, letter: 'B', color: '#2a62c9' }
+  ];
+  pens.forEach(function (pen) {
+    pen.cx = pen.x + pen.w / 2;
+    pen.cy = pen.y + pen.h / 2 + 16;
+  });
+  return { pens: pens };
+}
+function penInner(pen) {
+  return {
+    left: pen.x + 22,
+    right: pen.x + pen.w - 22,
+    top: pen.y + 58,
+    bottom: pen.y + pen.h - 22
+  };
+}
+function roamSpeed() {
+  const base = { easy: 78, medium: 98, hard: 116, extreme: 142 }[game.tier] || 100;
+  return base * (0.78 + Math.random() * 0.4);
+}
+function roamPoint(pen, avoid, ri) {
+  const b = penInner(pen);
+  for (let n = 0; n < 28; n++) {
+    const x = b.left + Math.random() * (b.right - b.left);
+    const y = b.top + Math.random() * (b.bottom - b.top);
+    let crowded = false;
+    for (let i = 0; i < avoid.length; i++) {
+      if (avoid[i].ring !== ri) continue;
+      const dx = x - avoid[i].x;
+      const dy = y - avoid[i].y;
+      if (dx * dx + dy * dy < 54 * 54) crowded = true;
+    }
+    if (!crowded) return { x: x, y: y };
+  }
+  return {
+    x: (b.left + b.right) / 2,
+    y: (b.top + b.bottom) / 2
+  };
+}
+function spawnRiders(problem) {
+  const pens = penGeom().pens;
+  const riders = [];
+  problem.maps.forEach(function (m, ri) {
+    const pen = pens[ri];
+    primesOf(m).forEach(function (p) {
+      const pos = roamPoint(pen, riders, ri);
+      riders.push({
+        ring: ri,
+        prime: p,
+        exp: m[p],
+        heading: Math.random() * Math.PI * 2,
+        speed: roamSpeed(),
+        turnIn: 0.35 + Math.random() * 1.15,
+        phase: Math.random() * Math.PI * 2,
+        frozen: false,
+        done: false,
+        dustT: Math.random() * 0.2,
+        x: pos.x,
+        y: pos.y
+      });
+    });
+  });
+  return shuffle(riders);
+}
+function reflectHeading(r, nx, ny) {
+  const vx = Math.cos(r.heading);
+  const vy = Math.sin(r.heading);
+  const dot = vx * nx + vy * ny;
+  if (dot >= 0) return;
+  r.heading = Math.atan2(vy - 2 * dot * ny, vx - 2 * dot * nx);
+}
+function bounceRider(r) {
+  const pen = penGeom().pens[r.ring];
+  if (!pen) return;
+  const b = penInner(pen);
+  if (r.x < b.left) {
+    r.x = b.left;
+    r.heading = Math.PI - r.heading;
+  } else if (r.x > b.right) {
+    r.x = b.right;
+    r.heading = Math.PI - r.heading;
+  }
+  if (r.y < b.top) {
+    r.y = b.top;
+    r.heading = -r.heading;
+  } else if (r.y > b.bottom) {
+    r.y = b.bottom;
+    r.heading = -r.heading;
+  }
+}
+function separateRoam() {
+  const list = game.riders;
+  const minD = 64;
+  for (let i = 0; i < list.length; i++) {
+    for (let j = i + 1; j < list.length; j++) {
+      const a = list[i];
+      const b = list[j];
+      if (a.ring !== b.ring) continue;
+      let dx = b.x - a.x;
+      let dy = b.y - a.y;
+      let d = Math.sqrt(dx * dx + dy * dy);
+      if (d >= minD) continue;
+      if (d < 0.001) {
+        dx = Math.cos(a.heading || 0);
+        dy = Math.sin(a.heading || 0);
+        d = 1;
+      }
+      const push = (minD - d) * 0.5;
+      const nx = dx / d;
+      const ny = dy / d;
+      if (!a.done) {
+        a.x -= nx * push;
+        a.y -= ny * push;
+      }
+      if (!b.done) {
+        b.x += nx * push;
+        b.y += ny * push;
+      }
+    }
+  }
+}
+
+function missionName(m) {
+  return m === 'hcf' ? 'HCF' : 'LCM';
+}
+function missionLabel(m) {
+  return m === 'hcf' ? 'FIND HCF: LOWEST COMMON POWERS' : 'FIND LCM: HIGHEST ALL POWERS';
+}
+function explainResult(problem) {
+  if (problem.mission === 'hcf' && problem.hcfPrimes.length === 0) {
+    return 'No prime appears in every ring, so the highest common factor is 1.';
+  }
+  const letters = ['A', 'B', 'C'];
+  const primes = problem.mission === 'hcf' ? problem.hcfPrimes : problem.allPrimes;
+  const bits = primes.map(function (p) {
+    const parts = [];
+    problem.maps.forEach(function (m, i) {
+      if (m[p]) parts.push(letters[i] + ' ' + formatTerm(p, m[p]));
+    });
+    const exp = problem.mission === 'hcf' ? problem.hcf[p] : problem.lcm[p];
+    return parts.join(', ') + ' → ' + formatTerm(p, exp);
+  });
+  if (problem.mission === 'hcf') {
+    const skipped = allPrimesList(problem.maps).filter(function (p) {
+      return problem.hcfPrimes.indexOf(p) === -1;
+    });
+    if (skipped.length) bits.push('leave out ' + skipped.join(', '));
+  }
+  return bits.join('   ·   ');
+}
+function makeReveal(problem) {
+  const target = problem.mission === 'hcf' ? problem.hcf : problem.lcm;
+  const name = missionName(problem.mission);
+  const empty = primesOf(target).length === 0;
+  return {
+    eq: empty ? (name + ' = 1') : (name + ' = ' + formatIndexProduct(target) + ' = ' + fmtInt(valueOf(target))),
+    rule: problem.mission === 'hcf'
+      ? (empty ? 'No shared prime, so HCF = 1.' : 'Lowest power of each prime that sits in every ring.')
+      : 'Highest power of every prime from any ring.',
+    detail: explainResult(problem)
+  };
+}
+
+function activeIndex() {
+  if (game.mode !== 'coop') return 0;
+  return game.step % game.playersN;
+}
+function comboOf(pi) {
+  if (game.mode === 'duel') return game.p[pi].combo || 0;
+  return game.combo;
+}
+function nextMult(pi) {
+  if (game.tier !== 'extreme') return 1;
+  const c = comboOf(pi == null ? 0 : pi);
+  if (c >= 3) return 3;
+  if (c >= 1) return 2;
+  return 1;
+}
+function award(pi, base) {
+  const mult = nextMult(pi);
+  const pts = base * mult;
+  if (game.mode === 'duel') game.p[pi].score += pts;
+  else game.score += pts;
+  return { pts: pts, mult: mult };
+}
+function floatText(str, x, y, color, life) {
+  game.floats.push({ str: str, x: x, y: y, color: color || '#fff6e4', age: 0, life: life || 1.1 });
+  if (game.floats.length > 10) game.floats.shift();
+}
+function burst(x, y, colors, n) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const s = 50 + Math.random() * 170;
+    game.fx.push({
+      x: x, y: y,
+      vx: Math.cos(a) * s,
+      vy: Math.sin(a) * s - 30,
+      life: 0.7 + Math.random() * 0.45,
+      age: 0,
+      color: colors[i % colors.length]
+    });
+  }
+}
+function speak(msg) {
+  const el = document.getElementById('live');
+  if (el) el.textContent = msg;
+}
+function tipLine() {
+  let prefix = '';
+  if (game.mode === 'coop' && game.screen === 'play' && game.phase !== 'celebrate') {
+    const r = ROSTER[activeIndex()];
+    prefix = r.id + ' ' + r.name.toUpperCase() + ' · ';
+  }
+  return prefix + (game.tip || '');
+}
+
+function beginRound() {
+  const problem = generate(game.tier, game.history, game.focus, game.round);
+  game.round += 1;
+  game.history.push(problem.sig);
+  if (game.history.length > HISTORY_MAX) game.history.shift();
+  game.problem = problem;
+  game.belt = {};
+  game.phase = 'lasso';
+  game.activePrime = 0;
+  game.cards = [];
+  game.riders = spawnRiders(problem);
+  game.roundClean = true;
+  game.timeLeft = game.mode === 'duel' ? PACE[game.tier] : TIMES[game.tier];
+  game.tipBad = false;
+  game.tipHold = 0;
+  game.tip = coachFor(problem);
+  game.stamp = 1;
+  game.celebrate = 0;
+  game.reveal = null;
+  game.snap = null;
+  for (let i = 0; i < 3; i++) game.cursor[i] = game.riders.length ? i % game.riders.length : 0;
+  const who = game.mode === 'coop' ? ROSTER[activeIndex()].name + '. ' : '';
+  speak(who + missionLabel(problem.mission) + '. ' + game.tip);
+}
+function startMatch() {
+  unlockAudio();
+  if (game.mode === 'solo') game.playersN = 1;
+  if ((game.mode === 'coop' || game.mode === 'duel') && game.playersN < 2) game.playersN = 2;
+  game.score = 0;
+  game.hearts = 3;
+  game.cleared = 0;
+  game.combo = 0;
+  game.round = 0;
+  game.step = 0;
+  game.history = [];
+  game.pendingEnd = '';
+  game.winner = -1;
+  game.reason = '';
+  game.newBest = false;
+  game.floats = [];
+  game.fx = [];
+  game.dust = [];
+  game.shake = 0;
+  for (let i = 0; i < 3; i++) {
+    game.p[i] = { lives: 3, stars: 0, score: 0, stun: 0, out: false, combo: 0 };
+    game.cursor[i] = i % 4;
+  }
+  beginRound();
+  game.screen = 'play';
+  playStamp();
+}
+function goTitle() {
+  game.screen = 'title';
+  game.problem = null;
+  game.cards = [];
+  game.riders = [];
+  game.phase = 'lasso';
+}
+function endMatch(reason) {
+  game.reason = reason;
+  game.screen = 'over';
+  const sc = game.mode === 'duel'
+    ? game.p.slice(0, game.playersN).reduce(function (m, p) { return Math.max(m, p.score); }, 0)
+    : game.score;
+  const prev = game.best[game.mode][game.tier] || 0;
+  game.newBest = sc > prev && sc > 0;
+  if (game.newBest) game.best[game.mode][game.tier] = sc;
+  saveData();
+  if (reason === 'hearts') playDefeat();
+  else playFanfare();
+  speak(reason === 'hearts' ? 'Round over.' : 'Corral complete.');
+}
+
+function enterPower(pi, prime) {
+  const got = award(pi, 50);
+  game.activePrime = prime;
+  game.phase = 'power';
+  game.step += 1;
+  game.riders.forEach(function (r) { r.frozen = r.prime === prime; });
+  game.cards = buildPowerCards(game.problem, prime);
+  game.tip = powerCoach(game.problem, prime);
+  game.tipBad = false;
+  game.tipHold = 0;
+  if (game.mode !== 'duel') game.timeLeft = TIMES[game.tier];
+  floatText('+' + got.pts, 640, 300, '#fff6e4', 0.9);
+  playWhirr();
+  speak('Base ' + prime + ' is roped. ' + game.tip);
+}
+function lockPower(pi, exp) {
+  const got = award(pi, 80);
+  const prime = game.activePrime;
+  game.belt[prime] = exp;
+  game.step += 1;
+  game.riders.forEach(function (r) {
+    r.frozen = false;
+    if (r.prime === prime) r.done = true;
+  });
+  floatText('+' + got.pts, 640, 300, '#ffe08a', 0.9);
+  const needed = neededPrimes(game.problem, game.belt);
+  if (!needed.length) {
+    if (game.tier === 'easy') finishCorral(pi);
+    else {
+      game.phase = 'value';
+      game.activePrime = 0;
+      game.cards = buildValueCards(game.problem);
+      game.tip = valueCoach();
+      game.tipBad = false;
+      game.tipHold = 0;
+      if (game.mode !== 'duel') game.timeLeft = TIMES[game.tier];
+      playDing();
+      speak(game.tip);
+    }
+    return;
+  }
+  game.phase = 'lasso';
+  game.activePrime = 0;
+  game.cards = buildLassoCards(game.problem, game.belt);
+  game.tip = coachFor(game.problem);
+  game.tipBad = false;
+  game.tipHold = 0;
+  if (game.mode !== 'duel') game.timeLeft = TIMES[game.tier];
+  playDing();
+}
+function finishCorral(pi) {
+  const clean = game.roundClean;
+  const mult = clean ? nextMult(pi) : 1;
+  if (clean) {
+    if (game.mode === 'duel') game.p[pi].combo += 1;
+    else game.combo += 1;
+  }
+  const speed = Math.max(0, Math.round(game.timeLeft * (game.mode === 'duel' ? 8 : 4)));
+  const pts = (240 + speed) * mult;
+  if (game.mode === 'duel') game.p[pi].score += pts;
+  else game.score += pts;
+  game.cleared += 1;
+  if (game.mode === 'duel') {
+    game.p[pi].stars += 1;
+    game.winner = pi;
+    if (game.p[pi].stars >= DUEL_GOAL) game.pendingEnd = 'stars';
+  } else if (game.cleared >= GOAL) {
+    game.pendingEnd = 'champion';
+  }
+  game.reveal = makeReveal(game.problem);
+  game.phase = 'celebrate';
+  game.celebrate = 1.85;
+  game.cards = [];
+  game.activePrime = 0;
+  game.riders.forEach(function (r) { r.frozen = false; });
+  const pens = penGeom().pens;
+  pens.forEach(function (pen) {
+    burst(pen.cx, pen.cy, ['#f0c14a', '#fff6e4', pen.color], 18);
+  });
+  const multNote = mult > 1 ? ' ×' + mult : '';
+  floatText('+' + pts + multNote, 640, 300, '#fff6e4', 1.4);
+  playFanfare();
+  speak(game.reveal.eq);
+}
+function punish(pi, tip, prime, soft) {
+  if (soft) {
+    floatText(tip, 640, 310, '#fff6e4', 0.9);
+    playTick();
+    return;
+  }
+  if (game.screen !== 'play' || game.phase === 'celebrate') return;
+  game.roundClean = false;
+  if (game.mode === 'duel') game.p[pi].combo = 0;
+  else game.combo = 0;
+  game.tip = tip;
+  game.tipBad = true;
+  game.tipHold = 1.35;
+  game.shake = 0.42;
+  game.snap = { t: 0.55, prime: prime || 0 };
+  if (game.cards && game.cards.length) game.cards = shuffle(game.cards);
+  playTwang();
+  speak(tip);
+  if (game.mode === 'duel') {
+    const p = game.p[pi];
+    p.stun = 1.5;
+    p.lives -= 1;
+    if (p.lives <= 0) {
+      p.lives = 0;
+      p.out = true;
+    }
+    floatText('Rope tangled', 640, 300, ROSTER[pi].color, 1);
+    checkDuelKnockout();
+  } else {
+    game.hearts -= 1;
+    floatText('−1 heart', 640, 300, '#ffd0cc', 1);
+    if (game.hearts <= 0) {
+      game.hearts = 0;
+      endMatch('hearts');
+    } else {
+      game.timeLeft = TIMES[game.tier];
+    }
+  }
+}
+function checkDuelKnockout() {
+  if (game.mode !== 'duel' || game.screen !== 'play') return;
+  const live = [];
+  for (let i = 0; i < game.playersN; i++) {
+    if (!game.p[i].out && game.p[i].lives > 0) live.push(i);
+  }
+  if (live.length <= 1) {
+    game.winner = live.length === 1 ? live[0] : 0;
+    endMatch(live.length === 1 ? 'knockout' : 'draw');
+  }
+}
+function primeVerdict(problem, belt, prime) {
+  const needed = neededPrimes(problem, belt);
+  if (problem.mission === 'hcf' && problem.hcfPrimes.length === 0) {
+    return { ok: false, tip: hcfMissTip(problem.maps, prime), soft: false };
+  }
+  if (needed.indexOf(prime) !== -1) return { ok: true };
+  if (belt[prime]) return { ok: false, tip: 'Base ' + prime + ' is already on the belt.', soft: true };
+  const present = problem.maps.some(function (m) { return m[prime] > 0; });
+  if (problem.mission === 'hcf' && present) {
+    return { ok: false, tip: hcfMissTip(problem.maps, prime), soft: false };
+  }
+  if (!present) {
+    return { ok: false, tip: 'Prime ' + prime + ' is not in any ring. Lasso a prime base you can see on the banners.', soft: false };
+  }
+  return { ok: false, tip: 'Base ' + prime + ' is already on the belt.', soft: true };
+}
+function termVerdict(problem, belt, prime, exp) {
+  if (problem.mission === 'hcf' && problem.hcfPrimes.length === 0) {
+    return { ok: false, tip: hcfMissTip(problem.maps, prime), soft: false };
+  }
+  if (belt[prime]) {
+    return { ok: false, tip: formatTerm(prime, belt[prime]) + ' is already on the belt.', soft: true };
+  }
+  const present = presentExps(problem, prime);
+  if (!present.length) {
+    return { ok: false, tip: 'Prime ' + prime + ' is not in either pen.', soft: false };
+  }
+  if (problem.mission === 'hcf' && problem.hcfPrimes.indexOf(prime) === -1) {
+    return { ok: false, tip: hcfMissTip(problem.maps, prime), soft: false };
+  }
+  if (exp === correctExp(problem, prime)) return { ok: true };
+  return { ok: false, tip: powerTip(problem, prime, exp), soft: false };
+}
+function lockTerm(pi, rider) {
+  const got = award(pi, 100);
+  game.belt[rider.prime] = rider.exp;
+  game.step += 1;
+  game.riders.forEach(function (r) {
+    if (r.prime === rider.prime) r.done = true;
+  });
+  floatText('+' + got.pts, rider.x, rider.y - 26, '#ffe08a', 0.9);
+  playDing();
+  if (!neededPrimes(game.problem, game.belt).length) {
+    finishCorral(pi);
+    return;
+  }
+  game.tip = coachFor(game.problem);
+  game.tipBad = false;
+  game.tipHold = 0;
+  if (game.mode !== 'duel') game.timeLeft = TIMES[game.tier];
+  speak(formatTerm(rider.prime, rider.exp) + ' is on the belt. ' + game.tip);
+}
+function answerTerm(pi, rider) {
+  if (!canAnswer(pi)) return;
+  if (!rider || game.phase === 'celebrate') return;
+  const verdict = termVerdict(game.problem, game.belt, rider.prime, rider.exp);
+  if (verdict.ok) lockTerm(pi, rider);
+  else punish(pi, verdict.tip, rider.prime, verdict.soft);
+}
+function answerOne(pi) {
+  if (!canAnswer(pi)) return;
+  if (game.phase === 'celebrate') return;
+  if (game.problem.mission === 'hcf' && game.problem.hcfPrimes.length === 0) finishCorral(pi);
+  else punish(pi, 'Factors are still missing from the belt.', 0, false);
+}
+function tapCursor(pi) {
+  if (!canAnswer(pi)) {
+    if (game.mode === 'coop' && game.screen === 'play' && game.phase !== 'celebrate') {
+      floatText(ROSTER[activeIndex()].name + "'s lasso", 640, 280, ROSTER[activeIndex()].color, 0.75);
+      playTick();
+    }
+    return;
+  }
+  if (game.problem && game.problem.mission === 'hcf' && game.problem.hcfPrimes.length === 0) {
+    answerOne(pi);
+    return;
+  }
+  const rider = game.riders[game.cursor[pi]];
+  if (rider) answerTerm(pi, rider);
+}
+function canAnswer(i) {
+  if (game.screen !== 'play' || game.phase === 'celebrate') return false;
+  if (i < 0 || i >= game.playersN) return false;
+  if (game.mode === 'duel') {
+    if (game.p[i].stun > 0 || game.p[i].lives <= 0 || game.p[i].out) return false;
+    return true;
+  }
+  return i === activeIndex();
+}
+function clickRider(pi, rider) {
+  if (!canAnswer(pi)) {
+    if (game.mode === 'coop' && game.screen === 'play' && game.phase !== 'celebrate') {
+      floatText(ROSTER[activeIndex()].name + "'s lasso", 640, 280, ROSTER[activeIndex()].color, 0.75);
+      playTick();
+    }
+    return;
+  }
+  answerTerm(pi, rider);
+}
+
+function loadData() {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (!raw) return { muted: false, best: emptyBest() };
+    const data = JSON.parse(raw);
+    const best = emptyBest();
+    ['solo', 'coop', 'duel'].forEach(function (mode) {
+      ['easy', 'medium', 'hard', 'extreme'].forEach(function (tier) {
+        const n = data.best && data.best[mode] && data.best[mode][tier];
+        best[mode][tier] = typeof n === 'number' ? n : 0;
+      });
+    });
+    return { muted: !!data.muted, best: best };
+  } catch (err) {
+    return { muted: false, best: emptyBest() };
+  }
+}
+function saveData() {
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify({ muted: game.muted, best: game.best }));
+  } catch (err) { /* private mode */ }
+}
+function ensureAudio() {
+  if (audioCtx) {
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    return;
+  }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  try {
+    audioCtx = new AC();
+    master = audioCtx.createGain();
+    master.gain.value = game.muted ? 0 : 1;
+    master.connect(audioCtx.destination);
+    musicGain = audioCtx.createGain();
+    musicGain.gain.value = 0.13;
+    musicGain.connect(master);
+    sfxGain = audioCtx.createGain();
+    sfxGain.gain.value = 0.5;
+    sfxGain.connect(master);
+  } catch (err) {
+    audioCtx = null;
+  }
+}
+function unlockAudio() {
+  ensureAudio();
+  if (audioCtx && !game.musicOn) {
+    game.musicOn = true;
+    nextNote = audioCtx.currentTime + 0.05;
+    noteIndex = 0;
+  }
+}
+function applyMute() {
+  if (!audioCtx || !master) return;
+  master.gain.setTargetAtTime(game.muted ? 0 : 1, audioCtx.currentTime, 0.03);
+}
+function toggleMute() {
+  unlockAudio();
+  game.muted = !game.muted;
+  applyMute();
+  if (!game.muted && audioCtx) nextNote = audioCtx.currentTime + 0.05;
+  saveData();
+}
+function sfxOk() { return !!(audioCtx && sfxGain && !game.muted); }
+function envOsc(time, freq, dur, type, vol, dest, endFreq) {
+  if (!audioCtx || !dest) return;
+  const o = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(Math.max(40, freq), time);
+  if (endFreq) o.frequency.exponentialRampToValueAtTime(Math.max(40, endFreq), time + Math.max(0.02, dur));
+  g.gain.setValueAtTime(Math.max(0.0001, vol), time);
+  g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+  o.connect(g);
+  g.connect(dest);
+  o.start(time);
+  o.stop(time + dur + 0.03);
+}
+function noiseBurst(time, dur, vol, freq) {
+  if (!sfxOk()) return;
+  if (!noiseBuf) {
+    const len = Math.floor(audioCtx.sampleRate * 0.5);
+    noiseBuf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+    const data = noiseBuf.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+  }
+  const src = audioCtx.createBufferSource();
+  src.buffer = noiseBuf;
+  const filter = audioCtx.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.frequency.setValueAtTime(freq || 800, time);
+  filter.Q.value = 0.8;
+  const g = audioCtx.createGain();
+  g.gain.setValueAtTime(vol, time);
+  g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+  src.connect(filter);
+  filter.connect(g);
+  g.connect(sfxGain);
+  src.start(time);
+  src.stop(time + dur + 0.02);
+}
+function scheduleNote(time, index) {
+  const degree = LEAD[index % LEAD.length];
+  envOsc(time, PENT[degree], 0.2, 'triangle', 0.07, musicGain);
+  envOsc(time + 0.02, PENT[degree] * 2, 0.08, 'square', 0.012, musicGain);
+  if (index % 4 === 0) {
+    const b = BASS[(index / 4) % BASS.length];
+    envOsc(time, PENT[b] / 2, 0.42, 'sine', 0.05, musicGain);
+  }
+  if (game.screen === 'play') {
+    noiseBurst(time, 0.035, 0.05, 190);
+    noiseBurst(time + 0.09, 0.028, 0.038, 250);
+  } else if (index % 2 === 0) {
+    noiseBurst(time, 0.03, 0.02, 1400);
+  }
+}
+function pumpMusic() {
+  if (!audioCtx || !game.musicOn || game.muted) return;
+  if (nextNote < audioCtx.currentTime - 0.02) nextNote = audioCtx.currentTime + 0.02;
+  let guard = 0;
+  while (nextNote < audioCtx.currentTime + 0.28 && guard < 6) {
+    scheduleNote(nextNote, noteIndex);
+    nextNote += BEAT;
+    noteIndex = (noteIndex + 1) % LEAD.length;
+    guard += 1;
+  }
+}
+function playTick() {
+  if (!sfxOk()) return;
+  envOsc(audioCtx.currentTime, 620, 0.05, 'triangle', 0.04, sfxGain);
+}
+function playWhirr() {
+  if (!sfxOk()) return;
+  const t = audioCtx.currentTime;
+  envOsc(t, 160, 0.22, 'sawtooth', 0.04, sfxGain, 540);
+  noiseBurst(t, 0.16, 0.06, 980);
+  envOsc(t + 0.16, 720, 0.07, 'square', 0.05, sfxGain, 980);
+}
+function playDing() {
+  if (!sfxOk()) return;
+  const t = audioCtx.currentTime;
+  envOsc(t, 880, 0.18, 'sine', 0.06, sfxGain);
+  envOsc(t + 0.02, 1320, 0.14, 'triangle', 0.03, sfxGain);
+}
+function playTwang() {
+  if (!sfxOk()) return;
+  const t = audioCtx.currentTime;
+  envOsc(t, 340, 0.28, 'sawtooth', 0.05, sfxGain, 70);
+  noiseBurst(t, 0.08, 0.05, 420);
+}
+function playFanfare() {
+  if (!sfxOk()) return;
+  const t = audioCtx.currentTime;
+  [392, 494, 587, 784].forEach(function (f, i) {
+    envOsc(t + i * 0.1, f, 0.24, 'triangle', 0.07, sfxGain);
+    envOsc(t + i * 0.1, f / 2, 0.24, 'sine', 0.03, sfxGain);
+  });
+}
+function playDefeat() {
+  if (!sfxOk()) return;
+  const t = audioCtx.currentTime;
+  envOsc(t, 220, 0.3, 'triangle', 0.06, sfxGain, 90);
+  envOsc(t + 0.16, 140, 0.34, 'sine', 0.05, sfxGain, 70);
+}
+function playStamp() {
+  if (!sfxOk()) return;
+  const t = audioCtx.currentTime;
+  envOsc(t, 523, 0.08, 'square', 0.03, sfxGain);
+  envOsc(t + 0.08, 659, 0.1, 'triangle', 0.04, sfxGain);
+}
+
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  view.dpr = dpr;
+  view.scale = Math.min(window.innerWidth / VW, window.innerHeight / VH);
+  view.ox = (window.innerWidth - VW * view.scale) / 2;
+  view.oy = (window.innerHeight - VH * view.scale) / 2;
+  canvas.width = Math.max(1, Math.round(window.innerWidth * dpr));
+  canvas.height = Math.max(1, Math.round(window.innerHeight * dpr));
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+function toWorld(cx, cy) {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: (cx - rect.left - view.ox) / view.scale,
+    y: (cy - rect.top - view.oy) / view.scale
+  };
+}
+function roundRect(x, y, w, h, r) {
+  const rr = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+function fillRound(x, y, w, h, r, fill) {
+  roundRect(x, y, w, h, r);
+  ctx.fillStyle = fill;
+  ctx.fill();
+}
+function strokeRound(x, y, w, h, r, stroke, lw) {
+  ctx.lineWidth = lw || 2;
+  ctx.strokeStyle = stroke;
+  roundRect(x, y, w, h, r);
+  ctx.stroke();
+}
+function hit(id, x, y, w, h) {
+  game.ui.push({ id: id, x: x, y: y, w: w, h: h });
+}
+function uiAt(x, y) {
+  for (let i = game.ui.length - 1; i >= 0; i--) {
+    const u = game.ui[i];
+    if (x >= u.x && x <= u.x + u.w && y >= u.y && y <= u.y + u.h) return u.id;
+  }
+  return '';
+}
+function pointIn(px, py, box) {
+  return px >= box.x && px <= box.x + box.w && py >= box.y && py <= box.y + box.h;
+}
+function cardBox(i) {
+  return { x: CARD_X0 + i * (CARD_W + CARD_GAP), y: CARD_Y, w: CARD_W, h: CARD_H };
+}
+function textAt(str, x, y, size, color, align, weight) {
+  ctx.fillStyle = color;
+  ctx.textAlign = align || 'left';
+  ctx.textBaseline = 'middle';
+  ctx.font = (weight || 700) + ' ' + size + 'px ' + FONT;
+  ctx.fillText(str, x, y);
+}
+function fitText(str, x, y, maxW, size, color, align, weight) {
+  let s = size;
+  ctx.textAlign = align || 'center';
+  ctx.textBaseline = 'middle';
+  while (s > 11) {
+    ctx.font = (weight || 700) + ' ' + s + 'px ' + FONT;
+    if (ctx.measureText(str).width <= maxW) break;
+    s -= 1;
+  }
+  ctx.fillStyle = color;
+  ctx.fillText(str, x, y);
+}
+function wrapText(str, maxW, maxLines) {
+  const words = String(str || '').split(' ');
+  const lines = [];
+  let cur = '';
+  for (let i = 0; i < words.length; i++) {
+    const test = cur ? cur + ' ' + words[i] : words[i];
+    if (cur && ctx.measureText(test).width > maxW) {
+      lines.push(cur);
+      cur = words[i];
+      if (lines.length === maxLines - 1) {
+        lines.push(words.slice(i).join(' '));
+        return lines.slice(0, maxLines);
+      }
+    } else cur = test;
+  }
+  if (cur) lines.push(cur);
+  return lines.slice(0, maxLines);
+}
+function drawHeart(x, y, filled, color, s) {
+  const k = s || 1;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(k, k);
+  ctx.beginPath();
+  ctx.moveTo(0, 2.2);
+  ctx.bezierCurveTo(-6.5, -4.2, -12, 1.2, 0, 8.2);
+  ctx.bezierCurveTo(12, 1.2, 6.5, -4.2, 0, 2.2);
+  ctx.fillStyle = filled ? color : 'rgba(0,0,0,0)';
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.5;
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+function drawStar(x, y, r, fill) {
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const a = -Math.PI / 2 + i * Math.PI / 5;
+    const rad = i % 2 === 0 ? r : r * 0.46;
+    const px = x + Math.cos(a) * rad;
+    const py = y + Math.sin(a) * rad;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
+}
+
+function drawBackground() {
+  const g = ctx.createLinearGradient(0, 0, 0, VH);
+  g.addColorStop(0, '#f2c56b');
+  g.addColorStop(0.18, '#e7a84a');
+  g.addColorStop(0.42, '#3e9a4e');
+  g.addColorStop(1, '#1d6b34');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, VW, VH);
+}
+function drawHud() {
+  ctx.fillStyle = 'rgba(28, 16, 8, 0.92)';
+  ctx.fillRect(0, 0, VW, 44);
+  ctx.fillStyle = '#e7c48a';
+  ctx.fillRect(0, 44, VW, 3);
+  const y = 6;
+  const h = 32;
+  let x = 10;
+  const maxX = 1172;
+  function pill(label, fill, stroke, color, minW) {
+    ctx.font = '800 12px ' + FONT;
+    const w = Math.max(minW || 0, Math.ceil(ctx.measureText(label).width) + 18);
+    if (x + w > maxX) return;
+    fillRound(x, y, w, h, 8, fill);
+    strokeRound(x, y, w, h, 8, stroke, 1.5);
+    textAt(label, x + w / 2, y + h / 2, 12, color, 'center', 800);
+    x += w + 6;
+  }
+  const mission = game.problem ? game.problem.mission : 'hcf';
+  pill(MODE_LABEL[game.mode], '#3a2412', '#e7c48a', '#fff6e4');
+  pill(GRADE[game.tier], '#5c3a1a', '#f0c14a', '#fff6e4');
+  const hot = game.stamp > 0;
+  pill(missionLabel(mission), mission === 'hcf' ? '#7a1e24' : '#1d3f86', hot ? '#fff6e4' : '#f0c14a', '#fff6e4');
+  if (game.mode === 'duel') {
+    for (let i = 0; i < game.playersN; i++) {
+      const r = ROSTER[i];
+      const p = game.p[i];
+      const label = r.id + '  ★ ' + p.stars;
+      ctx.font = '800 12px ' + FONT;
+      const w = Math.ceil(ctx.measureText(label).width) + 62;
+      if (x + w > maxX) break;
+      fillRound(x, y, w, h, 8, p.out ? '#3a3a3a' : '#2a1a0c');
+      strokeRound(x, y, w, h, 8, p.stun > 0 ? '#f0c14a' : r.color, 2);
+      textAt(label, x + 8, y + h / 2, 12, p.out ? '#b9b0a4' : '#fff6e4', 'left', 800);
+      for (let k = 0; k < 3; k++) drawHeart(x + w - 46 + k * 13, y + 12, k < p.lives, p.out ? '#88786c' : '#ff5a6a', 0.72);
+      if (p.stun > 0) textAt('STUN', x + w / 2, y + h / 2, 10, '#f0c14a', 'center', 800);
+      x += w + 6;
+    }
+  } else {
+    const scoreLabel = (game.mode === 'coop' ? 'TEAM ' : 'SCORE ') + fmtInt(game.score);
+    pill(scoreLabel, '#2a1a0c', '#f0c14a', '#fff6e4');
+    pill('RINGS ' + game.cleared + '/' + GOAL, '#2a1a0c', '#e7c48a', '#fff6e4');
+    const hw = 62;
+    if (x + hw < maxX) {
+      fillRound(x, y, hw, h, 8, '#2a1a0c');
+      strokeRound(x, y, hw, h, 8, '#ff8b98', 1.5);
+      for (let k = 0; k < 3; k++) drawHeart(x + 14 + k * 16, y + 12, k < game.hearts, '#ff5a6a', 0.85);
+      x += hw + 6;
+    }
+    if (game.tier === 'extreme') {
+      const m = nextMult(0);
+      pill('COMBO ×' + m, m > 1 ? '#8a5a08' : '#2a1a0c', '#f0c14a', '#fff6e4');
+    }
+    if (game.mode === 'coop') {
+      const r = ROSTER[activeIndex()];
+      pill(r.id + ' ' + r.badge + ' TURN', '#2a1a0c', r.color, '#fff6e4');
+    }
+  }
+  const clock = game.mode === 'duel' ? 'BONUS ' : 'CLOCK ';
+  const secs = Math.max(0, Math.ceil(game.timeLeft));
+  pill(clock + secs, secs <= 5 ? '#7a1e1c' : '#2a1a0c', '#f0c14a', '#fff6e4', 78);
+}
+function drawBelt(problem) {
+  const name = missionName(problem.mission);
+  const primes = problem.mission === 'hcf' ? problem.hcfPrimes : problem.allPrimes;
+  const y = BANNER_Y + 58;
+  ctx.font = '800 18px ' + FONT;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  let x = 22;
+  ctx.fillStyle = '#fff6e4';
+  ctx.fillText(name + '  =', x, y);
+  x += ctx.measureText(name + '  = ').width;
+  if (!primes.length) {
+    ctx.fillStyle = '#f0c14a';
+    ctx.fillText('1', x, y);
+    return;
+  }
+  primes.forEach(function (p, i) {
+    let label;
+    let col = '#fff6e4';
+    if (game.belt[p]) {
+      label = formatTerm(p, game.belt[p]);
+      col = '#b6f5c8';
+    } else if (game.phase === 'power' && p === game.activePrime) {
+      label = '[ ' + p + ' ? ]';
+      col = '#f0c14a';
+    } else {
+      label = '[ ? ]';
+      col = '#f0c14a';
+    }
+    if (i > 0) {
+      ctx.fillStyle = '#e7c48a';
+      ctx.fillText('  ×  ', x, y);
+      x += ctx.measureText('  ×  ').width;
+    }
+    ctx.fillStyle = col;
+    ctx.fillText(label, x, y);
+    x += ctx.measureText(label).width;
+  });
+}
+function drawBanner() {
+  const problem = game.problem;
+  fillRound(10, BANNER_Y, VW - 20, BANNER_H, 10, 'rgba(42, 24, 10, 0.9)');
+  strokeRound(10, BANNER_Y, VW - 20, BANNER_H, 10, '#c49255', 2);
+  const n = problem.maps.length;
+  const colW = (VW - 36) / n;
+  problem.maps.forEach(function (m, i) {
+    const pen = penGeom().pens[i];
+    const x = 18 + i * colW;
+    textAt(pen.letter, x + 8, BANNER_Y + 22, 14, pen.color, 'left', 800);
+    fitText(formatIndexProduct(m) + '  =  ' + fmtInt(problem.values[i]), x + 78, BANNER_Y + 22, colW - 92, 16, '#fff6e4', 'left', 800);
+  });
+  ctx.strokeStyle = 'rgba(231, 196, 138, 0.35)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(22, BANNER_Y + 40);
+  ctx.lineTo(VW - 22, BANNER_Y + 40);
+  ctx.stroke();
+  drawBelt(problem);
+}
+function drawTip() {
+  const bad = game.tipBad;
+  fillRound(10, TIP_Y, VW - 20, TIP_H, 10, bad ? '#7a1f1c' : '#fff6e4');
+  strokeRound(10, TIP_Y, VW - 20, TIP_H, 10, bad ? '#ffb4ae' : '#c49255', 2);
+  ctx.font = '700 15px ' + FONT;
+  const lines = wrapText(tipLine(), VW - 48, 2);
+  const color = bad ? '#fff6e4' : '#2a1a0c';
+  if (lines.length === 1) textAt(lines[0], VW / 2, TIP_Y + TIP_H / 2, 15, color, 'center', 700);
+  else {
+    textAt(lines[0], VW / 2, TIP_Y + 14, 14, color, 'center', 700);
+    textAt(lines[1], VW / 2, TIP_Y + 31, 14, color, 'center', 700);
+  }
+}
+function drawRing(ring, map, value) {
+  const x = ring.x;
+  const y = ring.y;
+  const r = ring.r;
+  ctx.beginPath();
+  ctx.arc(x, y, r - 30, 0, Math.PI * 2);
+  ctx.fillStyle = '#2f8f45';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(x, y, r - 3, 0, Math.PI * 2);
+  ctx.arc(x, y, r - 29, 0, Math.PI * 2, true);
+  ctx.fillStyle = '#efd092';
+  ctx.fill();
+  ctx.lineWidth = 7;
+  ctx.strokeStyle = '#6b3e1f';
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = '#a56b32';
+  ctx.beginPath();
+  ctx.arc(x, y, r - 31, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = ring.color;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(x, y, r - 8, 0, Math.PI * 2);
+  ctx.stroke();
+  for (let i = 0; i < 14; i++) {
+    const a = (i / 14) * Math.PI * 2;
+    ctx.fillStyle = '#4e2c14';
+    ctx.beginPath();
+    ctx.arc(x + Math.cos(a) * r, y + Math.sin(a) * r, 4.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  textAt(ring.letter, x, y - 8, r > 80 ? 28 : 22, '#fff6e4', 'center', 800);
+  fitText(fmtInt(value), x, y + 16, (r - 36) * 2, r > 80 ? 16 : 13, '#fff1c9', 'center', 800);
+}
+function drawRingPlaque(ring, value) {
+  ctx.beginPath();
+  ctx.arc(ring.x, ring.y, 32, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(16, 64, 30, 0.94)';
+  ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = ring.color;
+  ctx.stroke();
+  textAt(ring.letter, ring.x, ring.y - 7, 16, '#fff6e4', 'center', 800);
+  fitText(fmtInt(value), ring.x, ring.y + 11, 54, 12, '#fff1c9', 'center', 800);
+}
+function drawCorral(geom) {
+  const c = geom.corral;
+  ctx.beginPath();
+  ctx.arc(c.x, c.y, c.r, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(92, 58, 26, 0.55)';
+  ctx.fill();
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = '#f0c14a';
+  ctx.setLineDash([7, 5]);
+  ctx.lineDashOffset = -game.t * 28;
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.save();
+  ctx.translate(c.x, c.y);
+  ctx.rotate(game.t * (game.phase === 'power' ? 1.2 : 3.1));
+  ctx.strokeStyle = '#fff6e4';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, Math.max(12, c.r * 0.42), Math.max(8, c.r * 0.24), 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+  if (game.phase !== 'power') {
+    textAt('CORRAL', c.x, c.y + c.r + 14, 11, '#fff6e4', 'center', 800);
+  }
+}
+function drawRope(x0, y0, x1, y1, color) {
+  const mx = (x0 + x1) / 2 + Math.sin(game.t * 6) * 6;
+  const my = (y0 + y1) / 2 - 16;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  ctx.setLineDash([7, 6]);
+  ctx.lineDashOffset = -game.t * 46;
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.quadraticCurveTo(mx, my, x1, y1);
+  ctx.stroke();
+  ctx.setLineDash([]);
+}
+function drawRopes(geom) {
+  const c = geom.corral;
+  if (game.phase === 'power' && game.activePrime) {
+    game.riders.forEach(function (r) {
+      if (r.prime === game.activePrime) drawRope(c.x, c.y, r.x, r.y, '#f0c14a');
+    });
+  }
+  if (game.snap && game.snap.t > 0 && game.snap.prime) {
+    const k = game.snap.t / 0.55;
+    game.riders.forEach(function (r) {
+      if (r.prime !== game.snap.prime) return;
+      const x1 = c.x + (r.x - c.x) * k;
+      const y1 = c.y + (r.y - c.y) * k;
+      drawRope(c.x, c.y, x1, y1, '#ff6b6b');
+    });
+  }
+}
+function drawHorseBody(r) {
+  const heading = r.heading;
+  const look = lookOf(r.prime);
+  const gallop = r.done ? 0 : Math.sin(game.t * 14 + r.phase);
+  ctx.save();
+  ctx.translate(r.x, r.y);
+  ctx.rotate(heading);
+  ctx.globalAlpha = r.done ? 0.42 : 1;
+  ctx.fillStyle = 'rgba(40, 24, 8, 0.28)';
+  ctx.beginPath();
+  ctx.ellipse(0, 7, 16, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = look.dark;
+  const legs = [[-8, -5], [-8, 5], [6, -5], [6, 5]];
+  legs.forEach(function (leg, i) {
+    const swing = (i % 2 === 0 ? gallop : -gallop) * 4;
+    ctx.fillRect(leg[0] - 2 + swing, leg[1] - 2, 7, 4);
+  });
+  ctx.fillStyle = look.body;
+  ctx.beginPath();
+  ctx.ellipse(-1, 0, 15, 8, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#f3d2b0';
+  ctx.beginPath();
+  ctx.ellipse(13, 0, 6.5, 5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = look.dark;
+  ctx.beginPath();
+  ctx.arc(17, -1.5, 1.1, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = look.body;
+  ctx.fillRect(-4, -11, 3, 6);
+  ctx.fillRect(1, -11, 3, 6);
+  ctx.fillStyle = look.dark;
+  ctx.beginPath();
+  ctx.ellipse(-1, -1, 8, 8, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = look.flag;
+  ctx.beginPath();
+  ctx.ellipse(-1, -1, 4.2, 4.2, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = look.body;
+  ctx.beginPath();
+  ctx.ellipse(-16, 1, 5, 3, -0.4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  ctx.globalAlpha = 1;
+  if (r.frozen || game.hoverPrime === r.prime) {
+    ctx.strokeStyle = r.frozen ? '#fff6e4' : '#f0c14a';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(r.x, r.y, 20, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+}
+function measurePower(prime, exp, baseSize, expSize) {
+  ctx.font = '800 ' + baseSize + 'px ' + FONT;
+  const baseW = ctx.measureText(String(prime)).width;
+  let expW = 0;
+  if (exp > 1) {
+    ctx.font = '800 ' + expSize + 'px ' + FONT;
+    expW = ctx.measureText(String(exp)).width + 1;
+  }
+  return { baseW: baseW, expW: expW, w: baseW + expW };
+}
+function drawPower(x, y, prime, exp, color, baseSize, expSize) {
+  const m = measurePower(prime, exp, baseSize, expSize);
+  const left = x - m.w / 2;
+  const baseY = exp > 1 ? y + baseSize * 0.12 : y;
+  textAt(String(prime), left + m.baseW / 2, baseY, baseSize, color, 'center', 800);
+  if (exp > 1) {
+    textAt(String(exp), left + m.baseW + m.expW / 2, y - baseSize * 0.42, expSize, color, 'center', 800);
+  }
+  return m.w;
+}
+function drawHorseLabel(r) {
+  const heading = r.heading;
+  const look = lookOf(r.prime);
+  const pen = penGeom().pens[r.ring];
+  const inner = penInner(pen);
+  const hx = Math.cos(heading);
+  const hy = Math.sin(heading);
+  const baseSize = 28;
+  const expSize = 20;
+  ctx.font = '800 16px ' + FONT;
+  const letterW = ctx.measureText(pen.letter).width;
+  const powerW = measurePower(r.prime, r.exp, baseSize, expSize).w;
+  const tw = Math.ceil(letterW + powerW + 22);
+  const th = 40;
+  let lx = r.x - hx * 40;
+  let ly = r.y - hy * 34;
+  lx = Math.max(inner.left + tw / 2, Math.min(inner.right - tw / 2, lx));
+  ly = Math.max(inner.top + th / 2, Math.min(inner.bottom - th / 2, ly));
+  ctx.globalAlpha = r.done ? 0.45 : 1;
+  fillRound(lx - tw / 2, ly - th / 2, tw, th, 8, look.flag);
+  strokeRound(lx - tw / 2, ly - th / 2, tw, th, 8, pen.color, 2.5);
+  textAt(pen.letter, lx - tw / 2 + 8 + letterW / 2, ly + 2, 16, pen.color, 'center', 800);
+  drawPower(lx + letterW / 2 + 2, ly + 2, r.prime, r.exp, look.ink, baseSize, expSize);
+  ctx.globalAlpha = 1;
+}
+function familyTags(problem, prime) {
+  const letters = ['A', 'B', 'C'];
+  const tags = [];
+  problem.maps.forEach(function (m, i) {
+    if (m[prime] > 0) tags.push({ letter: letters[i], text: formatTerm(prime, m[prime]), exp: m[prime], prime: prime });
+  });
+  return tags;
+}
+function tagBoxes(geom, tags) {
+  const w = 92;
+  const h = 40;
+  const gap = 8;
+  const total = tags.length * w + Math.max(0, tags.length - 1) * gap;
+  const x0 = geom.corral.x - total / 2;
+  const y = geom.corral.y - h / 2;
+  return tags.map(function (t, i) {
+    return { letter: t.letter, text: t.text, exp: t.exp, prime: t.prime, x: x0 + i * (w + gap), y: y, w: w, h: h };
+  });
+}
+function drawTags(geom) {
+  if (game.phase !== 'power' || !game.activePrime || !game.problem) return [];
+  const boxes = tagBoxes(geom, familyTags(game.problem, game.activePrime));
+  const interactive = game.screen === 'play';
+  boxes.forEach(function (b) {
+    const look = lookOf(b.prime);
+    fillRound(b.x, b.y, b.w, b.h, 8, look.flag);
+    strokeRound(b.x, b.y, b.w, b.h, 8, look.body, 2);
+    textAt(b.letter, b.x + 14, b.y + b.h / 2, 12, look.ink, 'center', 800);
+    textAt(b.text, b.x + b.w / 2 + 8, b.y + b.h / 2, 16, look.ink, 'center', 800);
+    if (interactive) hit('tagexp-' + b.exp, b.x, b.y, b.w, b.h);
+  });
+  return boxes;
+}
+function cursorMarks() {
+  const marks = [];
+  if (!game.riders || !game.riders.length) return marks;
+  if (game.mode === 'duel') {
+    for (let i = 0; i < game.playersN; i++) {
+      if (game.p[i].out) continue;
+      marks.push({ pi: i, index: game.cursor[i] % game.riders.length });
+    }
+  } else {
+    const pi = game.mode === 'coop' ? activeIndex() : 0;
+    marks.push({ pi: pi, index: game.cursor[pi] % game.riders.length });
+  }
+  return marks;
+}
+function drawPen(pen, map, value) {
+  fillRound(pen.x, pen.y, pen.w, pen.h, 16, '#e7c48a');
+  strokeRound(pen.x, pen.y, pen.w, pen.h, 16, '#6b3e1f', 6);
+  strokeRound(pen.x + 8, pen.y + 8, pen.w - 16, pen.h - 16, 12, pen.color, 3);
+  fillRound(pen.x + 14, pen.y + 12, pen.w - 28, 36, 8, 'rgba(42, 24, 10, 0.9)');
+  textAt(pen.letter, pen.x + 32, pen.y + 30, 18, pen.color, 'center', 800);
+  fitText(formatIndexProduct(map) + '  =  ' + fmtInt(value), pen.x + 52, pen.y + 30, pen.w - 78, 16, '#fff6e4', 'left', 800);
+}
+function drawArena() {
+  const problem = game.problem;
+  const pens = penGeom().pens;
+  ctx.save();
+  if (game.shake > 0) {
+    const s = game.shake * 8;
+    ctx.translate((Math.random() - 0.5) * s, (Math.random() - 0.5) * s);
+  }
+  problem.maps.forEach(function (m, i) {
+    drawPen(pens[i], m, problem.values[i]);
+  });
+  pens.forEach(function (pen, i) {
+    ctx.save();
+    roundRect(pen.x + 10, pen.y + 52, pen.w - 20, pen.h - 64, 12);
+    ctx.clip();
+    const mine = game.riders.filter(function (r) { return r.ring === i; });
+    game.dust.forEach(function (d) {
+      if (d.x < pen.x || d.x > pen.x + pen.w || d.y < pen.y || d.y > pen.y + pen.h) return;
+      const k = 1 - d.age / d.life;
+      ctx.globalAlpha = Math.max(0, k) * 0.4;
+      ctx.fillStyle = '#f4e2bc';
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, 2 + (1 - k) * 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    });
+    mine.forEach(drawHorseBody);
+    mine.forEach(drawHorseLabel);
+    ctx.restore();
+  });
+  const marks = cursorMarks();
+  marks.forEach(function (mark) {
+    const r = game.riders[mark.index];
+    if (!r) return;
+    ctx.strokeStyle = ROSTER[mark.pi].color;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(r.x, r.y, 24 + mark.pi * 4, 0, Math.PI * 2);
+    ctx.stroke();
+  });
+  game.fx.forEach(function (p) {
+    const k = 1 - p.age / p.life;
+    ctx.globalAlpha = Math.max(0, k);
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 2.4 + k * 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  });
+  game.floats.forEach(function (f) {
+    const k = 1 - f.age / f.life;
+    ctx.globalAlpha = Math.max(0, k);
+    textAt(f.str, f.x, f.y, 20, f.color, 'center', 800);
+    ctx.globalAlpha = 1;
+  });
+  ctx.restore();
+}
+function drawLegend(box, index) {
+  if (game.mode === 'solo' || game.playersN === 1) {
+    textAt(ROSTER[0].face[index], box.x + box.w / 2, box.y + box.h - 24, 20, '#3a2412', 'center', 800);
+    return;
+  }
+  const n = game.playersN;
+  for (let i = 0; i < n; i++) {
+    const r = ROSTER[i];
+    const dim = game.mode === 'coop' && i !== activeIndex();
+    ctx.globalAlpha = dim ? 0.35 : 1;
+    const gx = box.x + (box.w / (n + 1)) * (i + 1);
+    textAt(r.id, gx, box.y + box.h - 36, 9, r.color, 'center', 800);
+    textAt(r.face[index], gx, box.y + box.h - 18, 16, r.color, 'center', 800);
+    ctx.globalAlpha = 1;
+  }
+}
+function drawPadLegend() {
+  const y = CARD_Y + CARD_H - 22;
+  textAt('P1  1←  2 tap  3→  4 tap', 24, y, 13, ROSTER[0].color, 'left', 800);
+  textAt('P2  Q←  W tap  E→  R tap', 430, y, 13, ROSTER[1].color, 'left', 800);
+  textAt('P3  U←  I tap  O→  P tap', 820, y, 13, ROSTER[2].color, 'left', 800);
+  textAt('Click a factor', VW - 24, y, 13, '#fff6e4', 'right', 700);
+}
+function drawFactorButton(rider, index, box) {
+  const pen = penGeom().pens[rider.ring];
+  const look = lookOf(rider.prime);
+  const hover = game.pointer.inside && pointIn(game.pointer.x, game.pointer.y, box);
+  ctx.save();
+  ctx.globalAlpha = rider.done ? 0.4 : 1;
+  const g = ctx.createLinearGradient(box.x, box.y, box.x, box.y + box.h);
+  g.addColorStop(0, hover ? '#f3d7a4' : '#e7c48a');
+  g.addColorStop(1, '#8d5a2b');
+  fillRound(box.x, box.y, box.w, box.h, 12, g);
+  strokeRound(box.x, box.y, box.w, box.h, 12, pen.color, 3);
+  cursorMarks().forEach(function (mark) {
+    if (mark.index !== index) return;
+    strokeRound(box.x + 3, box.y + 3, box.w - 6, box.h - 6, 10, ROSTER[mark.pi].color, 4);
+  });
+  textAt(pen.letter, box.x + box.w / 2, box.y + 26, 16, pen.color, 'center', 800);
+  drawPower(box.x + box.w / 2, box.y + box.h / 2 + 10, rider.prime, rider.exp, look.ink, 40, 26);
+  ctx.restore();
+  if (game.screen === 'play' && game.phase !== 'celebrate') hit('factor-' + index, box.x, box.y, box.w, box.h);
+}
+function drawCards() {
+  if (game.phase === 'celebrate' && game.reveal) {
+    fillRound(16, CARD_Y, VW - 32, CARD_H, 16, '#5c3a1a');
+    strokeRound(16, CARD_Y, VW - 32, CARD_H, 16, '#f0c14a', 3);
+    textAt('CORRAL LOCKED', VW / 2, CARD_Y + 36, 14, '#f0c14a', 'center', 800);
+    fitText(game.reveal.eq, VW / 2, CARD_Y + 78, VW - 80, 32, '#fff6e4', 'center', 800);
+    fitText(game.reveal.rule, VW / 2, CARD_Y + 118, VW - 90, 16, '#ffe08a', 'center', 700);
+    ctx.font = '700 14px ' + FONT;
+    const lines = wrapText(game.reveal.detail, VW - 90, 2);
+    textAt(lines[0] || '', VW / 2, CARD_Y + 150, 14, '#fff6e4', 'center', 700);
+    if (lines[1]) textAt(lines[1], VW / 2, CARD_Y + 170, 14, '#fff6e4', 'center', 700);
+    return;
+  }
+  const empty = game.problem && game.problem.mission === 'hcf' && game.problem.hcfPrimes.length === 0;
+  if (empty) {
+    const x = 390;
+    const w = 500;
+    const y = CARD_Y + 18;
+    const h = CARD_H - 64;
+    const hover = game.pointer.inside && pointIn(game.pointer.x, game.pointer.y, { x: x, y: y, w: w, h: h });
+    fillRound(x, y, w, h, 14, hover ? '#ffe08a' : '#f0c14a');
+    strokeRound(x, y, w, h, 14, '#fff6e4', 3);
+    textAt('HCF = 1', x + w / 2, y + h / 2 - 8, 36, '#2a1a0c', 'center', 800);
+    textAt('No prime is in both pens', x + w / 2, y + h / 2 + 28, 14, '#5c3a1a', 'center', 700);
+    if (game.screen === 'play') hit('empty', x, y, w, h);
+    drawPadLegend();
+    return;
+  }
+  const pens = penGeom().pens;
+  const gap = 8;
+  pens.forEach(function (pen, ri) {
+    const items = [];
+    game.riders.forEach(function (r, i) {
+      if (r.ring === ri) items.push({ rider: r, index: i });
+    });
+    if (!items.length) return;
+    const inner = pen.w - 8;
+    const bw = Math.floor((inner - gap * (items.length - 1)) / items.length);
+    items.forEach(function (item, k) {
+      drawFactorButton(item.rider, item.index, {
+        x: pen.x + k * (bw + gap),
+        y: CARD_Y + 8,
+        w: bw,
+        h: CARD_H - 46
+      });
+    });
+  });
+  drawPadLegend();
+}
+function drawPlay() {
+  drawBackground();
+  if (!game.problem) return;
+  drawHud();
+  drawBanner();
+  drawTip();
+  drawArena();
+  drawCards();
+}
+function chip(x, y, w, h, label, sub, on, id, accent) {
+  if (on) {
+    const g = ctx.createLinearGradient(x, y, x, y + h);
+    g.addColorStop(0, '#ffe08a');
+    g.addColorStop(1, '#e0a020');
+    fillRound(x, y, w, h, 12, g);
+    strokeRound(x, y, w, h, 12, '#fff6e4', 3);
+    textAt(label, x + w / 2, y + (sub ? 20 : h / 2), 15, '#2a1a0c', 'center', 800);
+    if (sub) textAt(sub, x + w / 2, y + 38, 11, '#3a2412', 'center', 700);
+  } else {
+    fillRound(x, y, w, h, 12, 'rgba(42, 24, 10, 0.84)');
+    strokeRound(x, y, w, h, 12, accent || '#a56b32', 1.5);
+    textAt(label, x + w / 2, y + (sub ? 20 : h / 2), 15, '#fff6e4', 'center', 800);
+    if (sub) textAt(sub, x + w / 2, y + 38, 11, '#ffe08a', 'center', 700);
+  }
+  hit(id, x, y, w, h);
+}
+function chipRow(y, items, h) {
+  const gap = 12;
+  const total = items.reduce(function (s, it) { return s + it.w; }, 0) + gap * (items.length - 1);
+  let x = (VW - total) / 2;
+  items.forEach(function (it) {
+    chip(x, y, it.w, h, it.label, it.sub, it.on, it.id, it.accent);
+    x += it.w + gap;
+  });
+}
+function drawTitle() {
+  drawBackground();
+  ctx.save();
+  ctx.globalAlpha = 0.28;
+  ctx.strokeStyle = '#6b3e1f';
+  ctx.lineWidth = 8;
+  ctx.beginPath();
+  ctx.arc(150, 78, 34, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(1130, 78, 34, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+  textAt('SINGAPORE SECONDARY 1  ·  PRIME FACTORISATION', VW / 2, 28, 13, '#3a2412', 'center', 800);
+  ctx.font = '800 54px ' + FONT;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineWidth = 7;
+  ctx.strokeStyle = '#3a2412';
+  ctx.strokeText('PRIME RODEO', VW / 2, 72);
+  ctx.fillStyle = '#fff6e4';
+  ctx.fillText('PRIME RODEO', VW / 2, 72);
+  textAt('Factor-Ring Lasso', VW / 2, 112, 22, '#5c3a1a', 'center', 800);
+  textAt('HCF keeps the lowest shared power.  LCM keeps the highest power of every prime.', VW / 2, 140, 14, '#2a1a0c', 'center', 700);
+
+  textAt('WRANGLERS', VW / 2, 164, 11, '#3a2412', 'center', 800);
+  chipRow(176, [
+    { id: 'p1', w: 180, label: '1 PLAYER', sub: 'Solo saddle', on: game.playersN === 1 },
+    { id: 'p2', w: 180, label: '2 PLAYERS', sub: 'P1 + P2', on: game.playersN === 2 },
+    { id: 'p3', w: 180, label: '3 PLAYERS', sub: 'Full posse', on: game.playersN === 3 }
+  ], 52);
+
+  textAt('MISSION', VW / 2, 246, 11, '#3a2412', 'center', 800);
+  chipRow(258, [
+    { id: 'hcf', w: 250, label: 'HCF ONLY', sub: FOCUS_META.hcf.blurb, on: game.focus === 'hcf', accent: '#d7263d' },
+    { id: 'lcm', w: 280, label: 'LCM ONLY', sub: FOCUS_META.lcm.blurb, on: game.focus === 'lcm', accent: '#2f6fed' },
+    { id: 'mixed', w: 280, label: 'HCF & LCM MIXED', sub: FOCUS_META.mixed.blurb, on: game.focus === 'mixed', accent: '#f0c14a' }
+  ], 52);
+
+  textAt('SECONDARY 1', VW / 2, 328, 11, '#3a2412', 'center', 800);
+  chipRow(340, [
+    { id: 'easy', w: 250, label: TIER_META.easy.name, sub: TIER_META.easy.blurb, on: game.tier === 'easy' },
+    { id: 'medium', w: 300, label: TIER_META.medium.name, sub: TIER_META.medium.blurb, on: game.tier === 'medium' },
+    { id: 'hard', w: 270, label: TIER_META.hard.name, sub: TIER_META.hard.blurb, on: game.tier === 'hard' },
+    { id: 'extreme', w: 260, label: TIER_META.extreme.name, sub: TIER_META.extreme.blurb, on: game.tier === 'extreme' }
+  ], 52);
+
+  textAt('MODE', VW / 2, 410, 11, '#3a2412', 'center', 800);
+  chipRow(422, [
+    { id: 'solo', w: 280, label: 'SOLO RODEO', sub: MODE_META.solo.blurb, on: game.mode === 'solo' },
+    { id: 'coop', w: 340, label: 'TEAM CO-OP POSSE', sub: MODE_META.coop.blurb, on: game.mode === 'coop' },
+    { id: 'duel', w: 300, label: 'LASSO DUEL', sub: MODE_META.duel.blurb, on: game.mode === 'duel' }
+  ], 52);
+
+  chip((VW - 280) / 2, 492, 280, 52, 'RIDE OUT', 'Enter  ·  Gamepad A', true, 'start', '#f0c14a');
+
+  fillRound(48, 558, VW - 96, 148, 14, 'rgba(42, 24, 10, 0.88)');
+  strokeRound(48, 558, VW - 96, 148, 14, '#e7c48a', 2);
+  const best = game.best[game.mode] && game.best[game.mode][game.tier] ? fmtInt(game.best[game.mode][game.tier]) : '—';
+  textAt('HOW THE LASSO WORKS', 70, 578, 12, '#f0c14a', 'left', 800);
+  textAt('Best ' + MODE_LABEL[game.mode] + ' ' + GRADE[game.tier] + ': ' + best, VW - 70, 578, 12, '#ffe08a', 'right', 700);
+  const lines = [
+    'Each number has its own rectangle. Its factors run inside that rectangle. Tap the factor you need. There is no second step.',
+    'HCF: tap the lowest power of each prime in both pens. LCM: tap the highest power of every prime, even if it is in only one pen.',
+    'Duel: all three wranglers race on the same pens. The player who taps the last required factor wins the star.',
+    'Move with 1 / 3, Q / E, or U / O. Tap with 2 / 4, W / R, or I / P. Arrows move P1. Space taps. A miss stuns 1.5s.',
+    'Co-op is one team score and shared hearts. M mutes. Esc pauses.'
+  ];
+  lines.forEach(function (line, i) {
+    textAt(line, VW / 2, 602 + i * 18, 13, '#fff6e4', 'center', 700);
+  });
+}
+function drawPause() {
+  ctx.fillStyle = 'rgba(16, 10, 6, 0.55)';
+  ctx.fillRect(0, 48, VW, VH - 48);
+  fillRound(340, 220, 600, 280, 16, '#5c3a1a');
+  strokeRound(340, 220, 600, 280, 16, '#f0c14a', 3);
+  textAt('HOLD YOUR HORSES', VW / 2, 268, 28, '#fff6e4', 'center', 800);
+  const rule = game.problem && game.problem.mission === 'lcm'
+    ? 'LCM uses the highest power of every prime from any ring.'
+    : 'HCF uses the lowest power of each prime in every ring.';
+  fitText(rule, VW / 2, 318, 540, 16, '#ffe08a', 'center', 700);
+  chip(470, 360, 160, 48, 'RESUME', '', true, 'resume');
+  chip(650, 360, 160, 48, 'TITLE', '', false, 'title');
+}
+function drawOver() {
+  ctx.fillStyle = 'rgba(16, 10, 6, 0.62)';
+  ctx.fillRect(0, 48, VW, VH - 48);
+  fillRound(300, 150, 680, 420, 18, '#5c3a1a');
+  strokeRound(300, 150, 680, 420, 18, '#f0c14a', 3);
+  let title = 'RODEO OVER';
+  let sub = '';
+  if (game.reason === 'champion') title = 'RODEO CHAMPION';
+  else if (game.reason === 'hearts') title = 'THROWN FROM THE SADDLE';
+  else if (game.reason === 'stars' || game.reason === 'knockout') {
+    const r = ROSTER[game.winner] || ROSTER[0];
+    title = r.name.toUpperCase() + ' TAKES THE RIBBON';
+  } else if (game.reason === 'draw') title = 'DUST-SETTLED DRAW';
+  textAt(title, VW / 2, 200, 28, '#fff6e4', 'center', 800);
+  if (game.mode === 'duel') {
+    for (let i = 0; i < game.playersN; i++) {
+      const r = ROSTER[i];
+      const p = game.p[i];
+      const y = 260 + i * 42;
+      textAt(r.id + ' ' + r.name, 420, y, 18, r.color, 'left', 800);
+      textAt('★ ' + p.stars + '    lives ' + p.lives + '    ' + fmtInt(p.score), 860, y, 16, '#fff6e4', 'right', 700);
+    }
+  } else {
+    sub = (game.mode === 'coop' ? 'Team score ' : 'Score ') + fmtInt(game.score) + '    ·    Corrals ' + game.cleared + '/' + GOAL;
+    textAt(sub, VW / 2, 260, 20, '#ffe08a', 'center', 800);
+    if (game.newBest) textAt('New best for this saddle.', VW / 2, 296, 16, '#f0c14a', 'center', 800);
+    if (game.reason === 'hearts' && game.tip) {
+      ctx.font = '700 14px ' + FONT;
+      const lines = wrapText(game.tip, 600, 2);
+      textAt(lines[0] || '', VW / 2, 330, 14, '#fff6e4', 'center', 700);
+      if (lines[1]) textAt(lines[1], VW / 2, 350, 14, '#fff6e4', 'center', 700);
+    }
+  }
+  if (game.reveal && game.reason !== 'hearts') {
+    fitText(game.reveal.eq, VW / 2, 360, 620, 18, '#fff6e4', 'center', 800);
+  }
+  chip(430, 470, 180, 50, 'RIDE AGAIN', '', true, 'again');
+  chip(670, 470, 180, 50, 'TITLE', '', false, 'title');
+}
+function drawMute() {
+  const x = 1190;
+  const y = 7;
+  const w = 78;
+  const h = 30;
+  fillRound(x, y, w, h, 8, game.muted ? '#7a1e1c' : '#2a1a0c');
+  strokeRound(x, y, w, h, 8, '#f0c14a', 1.5);
+  textAt(game.muted ? 'MUTED' : 'SOUND', x + w / 2, y + h / 2, 12, '#fff6e4', 'center', 800);
+  hit('mute', x, y, w, h);
+}
+function refreshHover() {
+  game.hoverPrime = 0;
+  if (!game.pointer.inside || game.screen !== 'play' || !game.riders) return;
+  const rider = riderAt(game.pointer.x, game.pointer.y);
+  if (rider) game.hoverPrime = rider.prime;
+  for (let i = 0; i < game.cards.length; i++) {
+    const card = game.cards[i];
+    if (card && card.prime && pointIn(game.pointer.x, game.pointer.y, cardBox(i))) game.hoverPrime = card.prime;
+  }
+}
+function riderAt(x, y) {
+  let best = null;
+  let bestD = 36;
+  for (let i = 0; i < game.riders.length; i++) {
+    const r = game.riders[i];
+    const dx = r.x - x;
+    const dy = r.y - y;
+    const d = Math.sqrt(dx * dx + dy * dy);
+    if (d < bestD) {
+      bestD = d;
+      best = r;
+    }
+  }
+  return best;
+}
+
+function draw() {
+  game.ui = [];
+  game.wantPointer = false;
+  ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
+  ctx.fillStyle = '#143222';
+  ctx.fillRect(0, 0, canvas.width / view.dpr, canvas.height / view.dpr);
+  ctx.translate(view.ox, view.oy);
+  ctx.scale(view.scale, view.scale);
+  refreshHover();
+  if (game.screen === 'title') drawTitle();
+  else {
+    drawPlay();
+    if (game.screen === 'pause') drawPause();
+    if (game.screen === 'over') drawOver();
+  }
+  drawMute();
+  const id = uiAt(game.pointer.x, game.pointer.y);
+  if (id || game.hoverPrime) game.wantPointer = true;
+  canvas.style.cursor = game.wantPointer ? 'pointer' : 'default';
+}
+
+function updateRiders(dt) {
+  if (!game.riders || !game.problem) return;
+  game.riders.forEach(function (r) {
+    if (r.done) return;
+    r.turnIn -= dt;
+    if (r.turnIn <= 0) {
+      const spin = (Math.random() < 0.5 ? -1 : 1) * (0.7 + Math.random() * 1.7);
+      r.heading += spin;
+      r.turnIn = 0.4 + Math.random() * 1.25;
+    }
+    r.heading += Math.sin(game.t * 1.6 + r.phase) * 0.45 * dt;
+    r.x += Math.cos(r.heading) * r.speed * dt;
+    r.y += Math.sin(r.heading) * r.speed * dt;
+    r.dustT -= dt;
+    if (r.dustT <= 0) {
+      r.dustT = 0.11;
+      game.dust.push({
+        x: r.x - Math.cos(r.heading) * 14,
+        y: r.y - Math.sin(r.heading) * 14,
+        age: 0,
+        life: 0.42
+      });
+      if (game.dust.length > 96) game.dust.shift();
+    }
+  });
+  separateRoam();
+  game.riders.forEach(function (r) {
+    if (!r.done) bounceRider(r);
+  });
+}
+function updateFx(dt) {
+  game.dust.forEach(function (d) { d.age += dt; });
+  game.dust = game.dust.filter(function (d) { return d.age < d.life; });
+  game.fx.forEach(function (p) {
+    p.age += dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vy += 40 * dt;
+  });
+  game.fx = game.fx.filter(function (p) { return p.age < p.life; });
+  game.floats.forEach(function (f) {
+    f.age += dt;
+    f.y -= 28 * dt;
+  });
+  game.floats = game.floats.filter(function (f) { return f.age < f.life; });
+  if (game.shake > 0) game.shake = Math.max(0, game.shake - dt);
+  if (game.snap && game.snap.t > 0) {
+    game.snap.t -= dt;
+    if (game.snap.t <= 0) game.snap = null;
+  }
+  if (game.stamp > 0) game.stamp = Math.max(0, game.stamp - dt);
+}
+function updateClock(dt) {
+  if (game.phase === 'celebrate') return;
+  if (game.tipHold > 0) {
+    game.tipHold -= dt;
+    return;
+  }
+  if (game.timeLeft > 0) {
+    game.timeLeft -= dt;
+    if (game.timeLeft <= 0) {
+      game.timeLeft = 0;
+      if (game.mode !== 'duel') {
+        punish(activeIndex(), "Time's up! The rodeo clock ran out. Same lasso — compare the powers again.", game.activePrime || 0, false);
+      }
+    }
+  }
+}
+function update(dt) {
+  game.t += dt;
+  pumpMusic();
+  pollPads();
+  updateFx(dt);
+  if (game.screen === 'pause' || game.screen === 'title' || game.screen === 'over') return;
+  if (game.phase === 'celebrate') {
+    updateRiders(dt);
+    game.celebrate -= dt;
+    if (game.celebrate <= 0) {
+      if (game.pendingEnd) {
+        const why = game.pendingEnd;
+        game.pendingEnd = '';
+        endMatch(why);
+      } else beginRound();
+    }
+    return;
+  }
+  for (let i = 0; i < game.playersN; i++) {
+    if (game.p[i].stun > 0) game.p[i].stun = Math.max(0, game.p[i].stun - dt);
+  }
+  updateClock(dt);
+  if (game.screen !== 'play') return;
+  updateRiders(dt);
+}
+function nudge(pi, dir) {
+  if (game.screen !== 'play' || !canAnswer(pi)) return;
+  const n = game.riders.length;
+  if (!n) return;
+  game.cursor[pi] = (game.cursor[pi] + dir + n) % n;
+  playTick();
+}
+function pollPads() {
+  const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+  for (let i = 0; i < 3; i++) {
+    const pad = pads && pads[i];
+    const prev = game.padPrev[i];
+    if (!pad) {
+      prev.l = false;
+      prev.r = false;
+      prev.a = false;
+      continue;
+    }
+    const leftBtn = !!(pad.buttons[14] && pad.buttons[14].pressed);
+    const rightBtn = !!(pad.buttons[15] && pad.buttons[15].pressed);
+    const a = !!(pad.buttons[0] && pad.buttons[0].pressed);
+    const ax = pad.axes && pad.axes.length ? pad.axes[0] : 0;
+    if (leftBtn && !prev.l) nudge(i, -1);
+    if (rightBtn && !prev.r) nudge(i, 1);
+    if (ax < -0.55 && game.stickArm[i]) {
+      nudge(i, -1);
+      game.stickArm[i] = false;
+    } else if (ax > 0.55 && game.stickArm[i]) {
+      nudge(i, 1);
+      game.stickArm[i] = false;
+    }
+    if (Math.abs(ax) < 0.28) game.stickArm[i] = true;
+    if (a && !prev.a) {
+      if (game.screen === 'title' || game.screen === 'over') startMatch();
+      else if (game.screen === 'pause') game.screen = 'play';
+      else tapCursor(i);
+    }
+    prev.l = leftBtn;
+    prev.r = rightBtn;
+    prev.a = a;
+  }
+}
+function onKey(e) {
+  unlockAudio();
+  const raw = e.key;
+  if (raw === 'm' || raw === 'M') {
+    toggleMute();
+    e.preventDefault();
+    return;
+  }
+  if (e.repeat) return;
+  if (raw === 'Escape') {
+    if (game.screen === 'play') game.screen = 'pause';
+    else if (game.screen === 'pause') game.screen = 'play';
+    else if (game.screen === 'over') goTitle();
+    e.preventDefault();
+    return;
+  }
+  if (game.screen === 'title') {
+    if (raw === '1') setPlayers(1);
+    else if (raw === '2') setPlayers(2);
+    else if (raw === '3') setPlayers(3);
+    else if (raw === 'Enter') startMatch();
+    return;
+  }
+  if (game.screen === 'pause') {
+    if (raw === 'Enter' || raw === ' ') game.screen = 'play';
+    e.preventDefault();
+    return;
+  }
+  if (game.screen === 'over') {
+    if (raw === 'Enter') startMatch();
+    return;
+  }
+  if (game.screen !== 'play') return;
+  if (raw === 'ArrowLeft' || raw === 'ArrowRight') {
+    nudge(0, raw === 'ArrowLeft' ? -1 : 1);
+    e.preventDefault();
+    return;
+  }
+  if (raw === ' ' || raw === 'Enter') {
+    tapCursor(game.mode === 'duel' ? 0 : activeIndex());
+    e.preventDefault();
+    return;
+  }
+  const hitKey = KEYMAP[String(raw).toLowerCase()];
+  if (hitKey) {
+    e.preventDefault();
+    if (hitKey.ci === 0) nudge(hitKey.pi, -1);
+    else if (hitKey.ci === 2) nudge(hitKey.pi, 1);
+    else tapCursor(hitKey.pi);
+  }
+}
+function onTitle(id) {
+  playTick();
+  if (id === 'p1') setPlayers(1);
+  else if (id === 'p2') setPlayers(2);
+  else if (id === 'p3') setPlayers(3);
+  else if (id === 'hcf' || id === 'lcm' || id === 'mixed') game.focus = id;
+  else if (id === 'easy' || id === 'medium' || id === 'hard' || id === 'extreme') game.tier = id;
+  else if (id === 'solo' || id === 'coop' || id === 'duel') setMode(id);
+  else if (id === 'start') startMatch();
+}
+function setPlayers(n) {
+  game.playersN = n;
+  if (n === 1) game.mode = 'solo';
+  else if (game.mode === 'solo') game.mode = 'coop';
+}
+function setMode(mode) {
+  if (mode === 'solo') {
+    game.playersN = 1;
+    game.mode = 'solo';
+    return;
+  }
+  if (game.playersN < 2) game.playersN = 2;
+  game.mode = mode;
+}
+function pointerDown(e) {
+  const now = performance.now();
+  if (now - lastPointerAt < 160) return;
+  lastPointerAt = now;
+  unlockAudio();
+  const p = toWorld(e.clientX, e.clientY);
+  game.pointer.x = p.x;
+  game.pointer.y = p.y;
+  game.pointer.inside = true;
+  const id = uiAt(p.x, p.y);
+  if (id === 'mute') {
+    toggleMute();
+    return;
+  }
+  if (game.screen === 'title') {
+    if (id) onTitle(id);
+    return;
+  }
+  if (game.screen === 'pause') {
+    if (id === 'resume') game.screen = 'play';
+    if (id === 'title') goTitle();
+    if (id) playTick();
+    return;
+  }
+  if (game.screen === 'over') {
+    if (id === 'again') startMatch();
+    if (id === 'title') goTitle();
+    if (id) playTick();
+    return;
+  }
+  if (game.screen !== 'play' || game.phase === 'celebrate') return;
+  const pi = game.mode === 'duel' ? 0 : activeIndex();
+  if (id === 'empty') {
+    answerOne(pi);
+    return;
+  }
+  if (id && id.indexOf('factor-') === 0) {
+    const rider = game.riders[Number(id.slice(7))];
+    if (rider) clickRider(pi, rider);
+    return;
+  }
+  const rider = riderAt(p.x, p.y);
+  if (rider) clickRider(pi, rider);
+}
+
+function cardsOk(cards, exactOne) {
+  if (!cards || cards.length !== 4) return false;
+  const labels = {};
+  let correct = 0;
+  for (let i = 0; i < cards.length; i++) {
+    if (!cards[i].label || labels[cards[i].label]) return false;
+    labels[cards[i].label] = true;
+    if (cards[i].correct) correct += 1;
+    else if (!cards[i].tip || cards[i].tip.length < 8) return false;
+  }
+  if (exactOne) return correct === 1;
+  return correct >= 1;
+}
+function runAudit() {
+  const fails = [];
+  function check(cond, name, extra) {
+    if (!cond && fails.length < 24) fails.push(name + (extra ? ' | ' + extra : ''));
+  }
+  const book = [{ 2: 3, 3: 2, 5: 1 }, { 2: 2, 3: 3, 7: 1 }];
+  check(valueOf(book[0]) === 360 && valueOf(book[1]) === 756, 'textbook values', valueOf(book[0]) + ',' + valueOf(book[1]));
+  const hcfBook = describe(book, 'hcf');
+  const lcmBook = describe(book, 'lcm');
+  check(valueOf(hcfBook.hcf) === 36 && formatIndexProduct(hcfBook.hcf) === '2² × 3²', 'textbook hcf', formatIndexProduct(hcfBook.hcf) + '=' + valueOf(hcfBook.hcf));
+  check(valueOf(lcmBook.lcm) === 7560 && formatIndexProduct(lcmBook.lcm) === '2³ × 3³ × 5 × 7', 'textbook lcm', formatIndexProduct(lcmBook.lcm) + '=' + valueOf(lcmBook.lcm));
+  check(correctExp(hcfBook, 2) === 2 && correctExp(hcfBook, 3) === 2, 'hcf exps');
+  check(correctExp(lcmBook, 2) === 3 && correctExp(lcmBook, 3) === 3 && correctExp(lcmBook, 5) === 1 && correctExp(lcmBook, 7) === 1, 'lcm exps');
+  const highTap = termVerdict(hcfBook, {}, 2, 3);
+  check(highTap.ok === false && highTap.tip.indexOf('SMALLER') >= 0 && highTap.tip.indexOf('cannot divide') >= 0, 'hcf high trap');
+  check(termVerdict(hcfBook, {}, 2, 2).ok === true && termVerdict(hcfBook, {}, 3, 2).ok === true, 'hcf taps');
+  check(termVerdict(hcfBook, { 2: 2 }, 2, 2).soft === true, 'hcf already');
+  const lowTap = termVerdict(lcmBook, {}, 3, 2);
+  check(lowTap.ok === false && lowTap.tip.indexOf('LARGER') >= 0, 'lcm low trap');
+  check(termVerdict(lcmBook, {}, 3, 3).ok === true && termVerdict(lcmBook, {}, 5, 1).ok === true && termVerdict(lcmBook, {}, 7, 1).ok === true, 'lcm taps');
+  const miss = termVerdict(hcfBook, {}, 5, 1);
+  check(miss.ok === false && miss.tip.indexOf('EVERY ring') >= 0, 'hcf miss 5');
+  const coprime = describe([{ 2: 3, 5: 1 }, { 3: 2, 7: 1 }], 'hcf');
+  check(valueOf(coprime.hcf) === 1 && formatIndexProduct(coprime.hcf) === '1', 'coprime hcf');
+  check(termVerdict(coprime, {}, 2, 3).ok === false && termVerdict(coprime, {}, 2, 3).tip.indexOf('EVERY ring') >= 0, 'coprime trap');
+
+  ['easy', 'medium', 'hard', 'extreme'].forEach(function (tier) {
+    check(tierOk(tier, FALLBACK[tier]) && acceptable(FALLBACK[tier]), tier + ' fallback');
+  });
+
+  const tiers = ['easy', 'medium', 'hard', 'extreme'];
+  tiers.forEach(function (tier) {
+    const hist = [];
+    const sigs = [];
+    let sawHcf = 0;
+    let sawLcm = 0;
+    let hcf1 = 0;
+    let hcfN = 0;
+    let rings2 = 0;
+    let rings3 = 0;
+    for (let i = 0; i < 16; i++) {
+      const problem = generate(tier, hist, 'mixed', i);
+      sigs.push(problem.sig);
+      check(hist.indexOf(problem.sig) === -1, tier + ' norepeat', problem.sig);
+      hist.push(problem.sig);
+      if (hist.length > HISTORY_MAX) hist.shift();
+      check(tierOk(tier, problem.maps) && acceptable(problem.maps), tier + ' shape', problem.sig);
+      const bruteH = problem.values.reduce(function (g, v) { return gcd(g, v); });
+      const bruteL = problem.values.reduce(function (g, v) { return bruteLcm(g, v); });
+      check(valueOf(problem.hcf) === bruteH, tier + ' hcf math', problem.sig + ' ' + valueOf(problem.hcf) + ' vs ' + bruteH);
+      check(valueOf(problem.lcm) === bruteL, tier + ' lcm math', problem.sig + ' ' + valueOf(problem.lcm) + ' vs ' + bruteL);
+      if (problem.mission === 'hcf') sawHcf += 1;
+      else sawLcm += 1;
+      if (valueOf(problem.hcf) === 1) hcf1 += 1;
+      else hcfN += 1;
+      if (problem.maps.length === 2) rings2 += 1;
+      else rings3 += 1;
+      const needed = neededPrimes(problem, {});
+      needed.forEach(function (p) {
+        const want = correctExp(problem, p);
+        check(termVerdict(problem, {}, p, want).ok === true, tier + ' tap ok', problem.sig + ' ' + p);
+        problem.maps.forEach(function (m) {
+          if (m[p] && m[p] !== want) {
+            const bad = termVerdict(problem, {}, p, m[p]);
+            check(bad.ok === false && bad.tip && bad.tip.length > 8, tier + ' tap trap', problem.sig + ' ' + p);
+          }
+        });
+      });
+      if (problem.mission === 'hcf') {
+        allPrimesList(problem.maps).forEach(function (p) {
+          if (problem.hcfPrimes.indexOf(p) !== -1) return;
+          const only = problem.maps.filter(function (m) { return m[p]; })[0];
+          check(termVerdict(problem, {}, p, only[p]).ok === false, tier + ' hcf skip', problem.sig + ' ' + p);
+        });
+      }
+    }
+    check(hist.length === HISTORY_MAX, tier + ' history len', String(hist.length));
+    check(new Set(hist).size === hist.length, tier + ' unique hist');
+    check(sawHcf > 0 && sawLcm > 0, tier + ' missions', sawHcf + '/' + sawLcm);
+    if (tier === 'easy' || tier === 'medium' || tier === 'hard' || tier === 'extreme') {
+      check(rings2 === 16 && rings3 === 0, tier + ' two pens', rings2 + '/' + rings3);
+    }
+    if (tier === 'extreme') check(hcf1 > 0 && hcfN > 0, 'extreme coprime mix', hcf1 + '/' + hcfN);
+  });
+
+  const snap = { mode: game.mode, playersN: game.playersN, step: game.step };
+  game.mode = 'coop';
+  game.playersN = 3;
+  game.step = 0;
+  check(activeIndex() === 0, 'coop 0');
+  game.step = 1;
+  check(activeIndex() === 1, 'coop 1');
+  game.step = 2;
+  check(activeIndex() === 2, 'coop 2');
+  game.playersN = 2;
+  game.step = 3;
+  check(activeIndex() === 1, 'coop 2p');
+  game.mode = 'duel';
+  game.playersN = 3;
+  game.p[1].stun = 0;
+  game.p[1].lives = 3;
+  game.p[1].out = false;
+  game.screen = 'play';
+  game.phase = 'lasso';
+  check(canAnswer(0) && canAnswer(1) && canAnswer(2), 'duel all live');
+  game.p[1].stun = 1;
+  check(!canAnswer(1) && canAnswer(0), 'duel stun');
+  game.p[1].stun = 0;
+  game.mode = 'coop';
+  game.playersN = 3;
+  game.step = 1;
+  check(canAnswer(1) && !canAnswer(0), 'coop only active');
+  game.mode = snap.mode;
+  game.playersN = snap.playersN;
+  game.step = snap.step;
+  game.screen = 'title';
+  game.phase = 'lasso';
+  return fails.length ? fails.join('\n') : 'AUDIT OK';
+}
+
+let lastFrame = 0;
+function frame(now) {
+  if (!lastFrame) lastFrame = now;
+  const dt = Math.min(0.033, (now - lastFrame) / 1000);
+  lastFrame = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+function boot() {
+  canvas = document.getElementById('game');
+  ctx = canvas.getContext('2d');
+  const data = loadData();
+  game.best = data.best;
+  game.muted = data.muted;
+  resize();
+  window.addEventListener('resize', resize);
+  window.addEventListener('keydown', onKey);
+  canvas.addEventListener('mousedown', function (e) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    pointerDown(e);
+  });
+  canvas.addEventListener('mousemove', function (e) {
+    const p = toWorld(e.clientX, e.clientY);
+    game.pointer.x = p.x;
+    game.pointer.y = p.y;
+    game.pointer.inside = true;
+  });
+  canvas.addEventListener('mouseleave', function () { game.pointer.inside = false; });
+  canvas.addEventListener('touchstart', function (e) {
+    e.preventDefault();
+    const t = e.changedTouches[0];
+    pointerDown(t);
+  }, { passive: false });
+  canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  const audit = runAudit();
+  const auditEl = document.getElementById('audit');
+  if (auditEl) auditEl.textContent = audit;
+  if (audit !== 'AUDIT OK' && typeof console !== 'undefined') console.warn(audit);
+  canvas.focus();
+  requestAnimationFrame(frame);
+}
+
+if (typeof document !== 'undefined') boot();
+</script>
+</body>
+</html>
