@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<meta name="grade" content="P4-P6">
+<meta name="grade" content="P4-S2">
 <title>Mecha-Morph Arena: Transformer Core Clash</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
@@ -21,7 +21,7 @@
 </style>
 </head>
 <body>
-<canvas id="gameCanvas" tabindex="0" role="application" aria-label="Mecha-Morph Arena: Transformer Core Clash. Convert decimals, fractions, percentages, and ratios. Player 1 uses the mouse, keys 1 to 4, arrows and space, or gamepad A. Player 2 uses Q W E R or the second gamepad. Player 3 uses U I O P or the third gamepad."></canvas>
+<canvas id="gameCanvas" tabindex="0" role="application" aria-label="Mecha-Morph Arena: Transformer Core Clash. Convert decimals, fractions, percentages, and ratios. Secondary grades convert recurring decimals to fractions. Player 1 uses the mouse, keys 1 to 4, arrows and space, or gamepad A. Player 2 uses Q W E R or the second gamepad. Player 3 uses U I O P or the third gamepad."></canvas>
 <div id="live" class="sr" aria-live="polite"></div>
 <noscript><p>Mecha-Morph Arena needs JavaScript turned on.</p></noscript>
 <script>
@@ -31,9 +31,9 @@
   const VW = 1280;
   const VH = 720;
   const FONT = '"Trebuchet MS", "Segoe UI", system-ui, sans-serif';
-  const TIERS = ['EASY', 'MEDIUM', 'HARD', 'EXTREME'];
+  const TIERS = ['EASY', 'MEDIUM', 'HARD', 'EXTREME', 'SEC1', 'SEC2'];
   const MODES = ['SOLO', 'COOP', 'DUEL'];
-  const TIME_MAX = { EASY: 26, MEDIUM: 22, HARD: 18, EXTREME: 12 };
+  const TIME_MAX = { EASY: 26, MEDIUM: 22, HARD: 18, EXTREME: 12, SEC1: 26, SEC2: 22 };
   const SHIELDS_MAX = 5;
   const DUEL_LIVES = 3;
   const DUEL_STARS = 5;
@@ -55,6 +55,14 @@
     EXTREME: {
       name: 'EXTREME', grade: 'EXTREME', role: 'Omega Transformer', tint: '#ff4fd8',
       blurb: 'Chain two live modules in one morph. A brisk timer feeds the 2× and 3× combo cannon.'
+    },
+    SEC1: {
+      name: 'RECUR', grade: 'SEC 1', role: 'Recurring Ace', tint: '#d38bff',
+      blurb: 'Secondary 1. Dots mark digits that repeat forever. One dotted digit sits over 9, and two sit over 99. Lock that fraction, then cancel. 0.3 recurring is 3/9, which is 1/3.'
+    },
+    SEC2: {
+      name: 'MIXED', grade: 'SEC 2', role: 'Vector Ace', tint: '#f0abfc',
+      blurb: 'Secondary 2. A digit with no dot does not repeat. Subtract it, then follow the 9s with a 0. 0.16 with 6 recurring is 15/90, which is 1/6. Values above 1 finish as mixed numbers.'
     }
   };
   const MODE_META = {
@@ -102,6 +110,24 @@
   const padMem = [0, 1, 2].map(() => ({ a: false, left: false, right: false }));
   let padPrimed = false;
   const pointer = { x: -2000, y: -2000, down: false };
+  const stick = { x: 0, y: 0 };
+  const hunt = {
+    active: false,
+    intro: 0,
+    age: 0,
+    mx: 340,
+    my: 580,
+    ma: -Math.PI / 2,
+    dx: 960,
+    dy: 200,
+    da: Math.PI,
+    cool: 0,
+    aimed: false,
+    thrust: 0,
+    pressX: 0,
+    pressY: 0,
+    bolts: []
+  };
 
   let canvas = null;
   let ctx = null;
@@ -160,7 +186,12 @@
     tipT: 0,
     winner: -1,
     record: false,
-    duelStarsToWin: DUEL_STARS
+    duelStarsToWin: DUEL_STARS,
+    gearBridge: false,
+    gearStrike: false,
+    striker: 0,
+    fireRatio: 1,
+    fired: false
   };
 
   const fx = {
@@ -172,7 +203,10 @@
     lunge: 0,
     shake: 0,
     charge: 0,
-    recoil: 0
+    recoil: 0,
+    boom: 0,
+    muzzle2X: 0,
+    muzzle2Y: 0
   };
 
   const sound = {
@@ -293,6 +327,9 @@
   function frac(n, d) { return { kind: 'frac', n: n, d: d }; }
   function mixed(w, n, d) { return { kind: 'mixed', w: w, n: n, d: d }; }
   function dec(text) { return { kind: 'dec', text: String(text) }; }
+  function recur(whole, head, rep) {
+    return { kind: 'recur', whole: String(whole), head: String(head || ''), rep: String(rep) };
+  }
   function pct(text) { return { kind: 'pct', text: String(text).indexOf('%') >= 0 ? String(text) : String(text) + '%' }; }
   function ratio(a, b) { return { kind: 'ratio', a: a, b: b }; }
   function textVal(text, sub) { return { kind: 'text', text: text, sub: sub || '' }; }
@@ -301,6 +338,7 @@
     if (v.kind === 'frac') return 'f:' + v.n + '/' + v.d;
     if (v.kind === 'mixed') return 'm:' + v.w + ' ' + v.n + '/' + v.d;
     if (v.kind === 'dec') return 'd:' + v.text;
+    if (v.kind === 'recur') return 'u:' + v.whole + '.' + v.head + '(' + v.rep + ')';
     if (v.kind === 'pct') return 'p:' + v.text;
     if (v.kind === 'ratio') return 'r:' + v.a + ':' + v.b;
     if (v.kind === 'text') return 't:' + v.text;
@@ -310,6 +348,7 @@
     if (!v) return '';
     if (v.kind === 'frac') return v.n + '/' + v.d;
     if (v.kind === 'mixed') return v.w + ' ' + v.n + '/' + v.d;
+    if (v.kind === 'recur') return recurSpeech(v);
     if (v.kind === 'ratio') return v.a + ' : ' + v.b;
     return v.text || '';
   }
@@ -1177,6 +1216,297 @@
     });
   }
 
+  function isSecondary(tier) {
+    return tier === 'SEC1' || tier === 'SEC2';
+  }
+  function recurSpeech(v) {
+    const shown = v.whole + '.' + v.head + v.rep;
+    if (!v.head) return shown + ' recurring';
+    return shown + ' with ' + v.rep + ' recurring';
+  }
+  function recurString(v) {
+    return v.whole + '.' + v.head + v.rep;
+  }
+  function padDigits(n, len) {
+    let s = String(n);
+    while (s.length < len) s = '0' + s;
+    return s;
+  }
+  function primitiveBlock(rep) {
+    const n = rep.length;
+    for (let p = 1; p <= n / 2; p++) {
+      if (n % p !== 0) continue;
+      if (rep.slice(0, p).repeat(n / p) === rep) return false;
+    }
+    return true;
+  }
+  function considerPure(rep, whole) {
+    if (!rep || /^0+$/.test(rep) || /^9+$/.test(rep)) return null;
+    const den = Math.pow(10, rep.length) - 1;
+    const num = parseInt(whole + rep, 10) - parseInt(whole, 10);
+    if (!(num > 0)) return null;
+    return { whole: String(whole), head: '', rep: String(rep), bridgeN: num, bridgeD: den };
+  }
+  function considerMixed(head, rep, whole) {
+    if (!head || !rep || /^0+$/.test(rep) || /^9+$/.test(rep)) return null;
+    if (head.endsWith(rep)) return null;
+    if (head.length % rep.length === 0 && head === rep.repeat(head.length / rep.length)) return null;
+    const den = (Math.pow(10, rep.length) - 1) * Math.pow(10, head.length);
+    const num = parseInt(whole + head + rep, 10) - parseInt(whole + head, 10);
+    if (!(num > 0)) return null;
+    return { whole: String(whole), head: String(head), rep: String(rep), bridgeN: num, bridgeD: den };
+  }
+  function acceptRecur(spec, maxDen) {
+    if (!spec || !primitiveBlock(spec.rep)) return null;
+    if (spec.bridgeN > 4000 || spec.bridgeD > 4000) return null;
+    const simple = simplify(spec.bridgeN, spec.bridgeD);
+    if (simple.n <= 0 || simple.d <= 1) return null;
+    if (maxDen && simple.d > maxDen) return null;
+    const finalV = toStudentFrac(simple.n, simple.d);
+    if (!finalV || finalV.kind === 'dec') return null;
+    if (valueKey(frac(spec.bridgeN, spec.bridgeD)) === valueKey(finalV)) return null;
+    return {
+      whole: spec.whole,
+      head: spec.head,
+      rep: spec.rep,
+      bridgeN: spec.bridgeN,
+      bridgeD: spec.bridgeD,
+      simple: simple,
+      finalV: finalV
+    };
+  }
+
+  let recurCache = null;
+  function recurPools() {
+    if (recurCache) return recurCache;
+    const sec1 = [];
+    const sec2mixed = [];
+    const sec2above = [];
+    const sec2long = [];
+    function add(list, spec, maxDen) {
+      const item = acceptRecur(spec, maxDen);
+      if (!item) return;
+      const key = item.whole + '.' + item.head + '(' + item.rep + ')';
+      for (let i = 0; i < list.length; i++) {
+        const other = list[i];
+        if (other.whole + '.' + other.head + '(' + other.rep + ')' === key) return;
+      }
+      list.push(item);
+    }
+    for (let d = 1; d <= 8; d++) add(sec1, considerPure(String(d), '0'), 99);
+    for (let n = 1; n <= 98; n++) add(sec1, considerPure(padDigits(n, 2), '0'), 99);
+    for (let h = 0; h <= 9; h++) {
+      for (let r = 1; r <= 8; r++) add(sec2mixed, considerMixed(String(h), String(r), '0'), 60);
+    }
+    for (let h = 0; h <= 99; h++) {
+      for (let r = 1; r <= 8; r++) add(sec2mixed, considerMixed(padDigits(h, 2), String(r), '0'), 60);
+    }
+    for (let h = 0; h <= 9; h++) {
+      for (let n = 1; n <= 98; n++) add(sec2mixed, considerMixed(String(h), padDigits(n, 2), '0'), 60);
+    }
+    for (let w = 1; w <= 3; w++) {
+      for (let d = 1; d <= 8; d++) add(sec2above, considerPure(String(d), String(w)), 60);
+      for (let n = 1; n <= 98; n++) add(sec2above, considerPure(padDigits(n, 2), String(w)), 60);
+      for (let h = 0; h <= 9; h++) {
+        for (let r = 1; r <= 8; r++) add(sec2above, considerMixed(String(h), String(r), String(w)), 60);
+      }
+    }
+    for (let n = 1; n <= 998; n++) add(sec2long, considerPure(padDigits(n, 3), '0'), 400);
+    recurCache = { sec1: sec1, sec2mixed: sec2mixed, sec2above: sec2above, sec2long: sec2long };
+    return recurCache;
+  }
+  function pickRecurItem(tier) {
+    const pools = recurPools();
+    if (tier === 'SEC1') return choice(pools.sec1);
+    const roll = Math.random();
+    if (roll < 0.56 && pools.sec2mixed.length) return choice(pools.sec2mixed);
+    if (roll < 0.84 && pools.sec2above.length) return choice(pools.sec2above);
+    if (pools.sec2long.length) return choice(pools.sec2long);
+    return choice(pools.sec2mixed.concat(pools.sec2above));
+  }
+  function pushRecurCard(list, n, d, tip, trap) {
+    if (!(n > 0) || !(d > 0)) return;
+    n = Math.round(n);
+    d = Math.round(d);
+    if (n <= 0 || d <= 0 || n > 5000 || d > 5000) return;
+    list.push({ value: frac(n, d), tip: tip, trap: trap });
+  }
+  function studentOf(n, d) {
+    if (!(n > 0) || !(d > 0)) return null;
+    const v = toStudentFrac(n, d);
+    if (!v || v.kind === 'dec') return null;
+    return v;
+  }
+  function wrongNineDen(item) {
+    if (item.head) return 0;
+    if (item.rep.length === 1) return 99;
+    if (item.rep.length === 2) return 9;
+    return 99;
+  }
+  function pureMisread(item) {
+    if (!item.head) return null;
+    const digits = item.head + item.rep;
+    const den = Math.pow(10, digits.length) - 1;
+    if (item.whole === '0') return { n: parseInt(digits, 10), d: den };
+    return { n: parseInt(item.whole + digits, 10) - parseInt(item.whole, 10), d: den };
+  }
+  function forgotSubtract(item) {
+    if (!item.head) return null;
+    const n = item.whole === '0'
+      ? parseInt(item.head + item.rep, 10)
+      : parseInt(item.whole + item.head + item.rep, 10);
+    return { n: n, d: item.bridgeD };
+  }
+  function ignoredWhole(item) {
+    if (item.whole === '0') return null;
+    if (!item.head) return { n: parseInt(item.rep, 10), d: Math.pow(10, item.rep.length) - 1 };
+    const num = parseInt(item.head + item.rep, 10) - parseInt(item.head, 10);
+    const den = (Math.pow(10, item.rep.length) - 1) * Math.pow(10, item.head.length);
+    return { n: num, d: den };
+  }
+  function mixedMisread(item) {
+    if (item.head || item.rep.length < 2) return null;
+    const quiet = item.rep.slice(0, -1);
+    const last = item.rep.charAt(item.rep.length - 1);
+    if (last === '0' || last === '9') return null;
+    const num = parseInt(item.whole + item.rep, 10) - parseInt(item.whole + quiet, 10);
+    const den = 9 * Math.pow(10, quiet.length);
+    if (!(num > 0)) return null;
+    return { n: num, d: den };
+  }
+  function terminatingRead(item) {
+    const fracLen = item.head.length + item.rep.length;
+    return {
+      n: parseInt(item.whole + item.head + item.rep, 10),
+      d: Math.pow(10, fracLen)
+    };
+  }
+  function tipNineCount(repLen) {
+    if (repLen === 1) return 'One dotted digit sits over a single 9, not over 99.';
+    if (repLen === 2) return 'Two dotted digits sit over 99, not over a single 9.';
+    return 'Three dotted digits sit over 999, one 9 for each repeating digit.';
+  }
+  function recurBridgeTraps(item) {
+    const traps = [];
+    const jumpTip = 'Lock the 9s fraction first. Cancel by the highest common factor on the next strike.';
+    if (!item.head) {
+      pushRecurCard(traps, item.bridgeN, wrongNineDen(item), tipNineCount(item.rep.length), 'place');
+      const ignored = ignoredWhole(item);
+      if (ignored) pushRecurCard(traps, ignored.n, ignored.d, 'The whole number joins the subtraction. Do not convert only the digits after the decimal.', 'mixed');
+      else {
+        const term = terminatingRead(item);
+        pushRecurCard(traps, term.n, term.d, 'A dot means the digit repeats forever, so it is not a tenth or a hundredth.', 'place');
+      }
+      traps.push({ value: item.finalV, tip: jumpTip, trap: 'scale' });
+      const mixedRead = mixedMisread(item);
+      if (mixedRead) pushRecurCard(traps, mixedRead.n, mixedRead.d, 'Both digits have dots, so both recur. A 0 after the 9 would mean one of them did not.', 'recur');
+      const term = terminatingRead(item);
+      pushRecurCard(traps, term.n, term.d, 'A dot means the digit repeats forever, so it is not a tenth or a hundredth.', 'place');
+    } else {
+      const asPure = pureMisread(item);
+      if (asPure) pushRecurCard(traps, asPure.n, asPure.d, 'A digit with no dot does not recur. Subtract it, and put a 0 after the 9s.', 'recur');
+      const forgot = forgotSubtract(item);
+      if (forgot) pushRecurCard(traps, forgot.n, forgot.d, 'Subtract the digits that have no dot. They do not stay in the numerator.', 'recur');
+      const ignored = ignoredWhole(item);
+      if (ignored) pushRecurCard(traps, ignored.n, ignored.d, 'The whole number joins the subtraction. Do not convert only the digits after the decimal.', 'mixed');
+      else traps.push({ value: item.finalV, tip: jumpTip, trap: 'scale' });
+      traps.push({ value: item.finalV, tip: jumpTip, trap: 'scale' });
+      pushRecurCard(traps, parseInt(item.rep, 10), Math.pow(10, item.rep.length) - 1, 'Do not use the repeating digit on its own. The digits in front of the dots still count.', 'recur');
+      const term = terminatingRead(item);
+      pushRecurCard(traps, term.n, term.d, 'A dot means the digit repeats forever, so it is not a tenth or a hundredth.', 'place');
+    }
+    pushRecurCard(traps, item.bridgeD, item.bridgeN, 'The recurring block builds the numerator. The 9s, and any 0s, build the denominator.', 'place');
+    return traps;
+  }
+  function recurSimpleTraps(item) {
+    const traps = [];
+    traps.push({ value: frac(item.bridgeN, item.bridgeD), tip: 'Divide the numerator and the denominator by their highest common factor.', trap: 'unsimplified', caption: 'not simplified' });
+    if (item.finalV.kind === 'mixed') {
+      const improper = frac(item.simple.n, item.simple.d);
+      if (valueKey(improper) !== valueKey(frac(item.bridgeN, item.bridgeD))) {
+        traps.push({ value: improper, tip: tipMixed(item.finalV), trap: 'mixed', caption: 'improper' });
+      }
+      traps.push({ value: frac(item.finalV.n, item.finalV.d), tip: 'Keep the whole number. ' + plain(item.finalV) + ' is more than one whole.', trap: 'mixed' });
+    }
+    const g = gcd(item.bridgeN, item.bridgeD);
+    if (g > 3) {
+      let k = 2;
+      while (k < g && g % k !== 0) k += 1;
+      if (k < g) traps.push({ value: frac(item.bridgeN / k, item.bridgeD / k), tip: 'Keep cancelling. Both numbers still share a common factor.', trap: 'unsimplified' });
+    }
+    const asPure = pureMisread(item);
+    const mixedRead = mixedMisread(item);
+    const other = asPure || mixedRead;
+    if (other) {
+      const student = studentOf(other.n, other.d);
+      if (student) traps.push({ value: student, tip: item.head ? 'That fraction treats every decimal digit as recurring.' : 'That reading puts a dot on only the last digit.', trap: 'recur' });
+    }
+    const term = terminatingRead(item);
+    const termStudent = studentOf(term.n, term.d);
+    if (termStudent) traps.push({ value: termStudent, tip: 'A dot means the digit repeats forever, so it is not a tenth or a hundredth.', trap: 'place' });
+    if (item.finalV.kind === 'frac') {
+      traps.push({ value: frac(item.finalV.n, item.finalV.d * 2), tip: 'Doubling the denominator builds a different fraction.', trap: 'scale' });
+      if (item.finalV.n > 1) traps.push({ value: frac(item.finalV.n - 1, item.finalV.d), tip: 'Cancel both numbers by the same highest common factor.', trap: 'scale' });
+      if (item.finalV.n !== item.finalV.d) traps.push({ value: frac(item.finalV.d, item.finalV.n), tip: 'The recurring block builds the numerator, not the denominator.', trap: 'place' });
+    } else if (item.finalV.n + 1 < item.finalV.d) {
+      traps.push({ value: mixed(item.finalV.w, item.finalV.n + 1, item.finalV.d), tip: tipMixed(item.finalV), trap: 'scale' });
+    }
+    return traps;
+  }
+  function recurHint1(item) {
+    if (!item.head) {
+      const over = item.rep.length === 1 ? '9' : (item.rep.length === 2 ? '99' : '999');
+      if (item.whole === '0') return 'Every digit after the decimal recurs. The block sits over ' + over + '.';
+      return 'Every digit after the decimal recurs. Include the whole number, over ' + over + '.';
+    }
+    const nine = item.rep.length === 1 ? 'one 9' : (item.rep.length === 2 ? 'two 9s' : 'three 9s');
+    const zero = item.head.length === 1 ? 'one 0' : (item.head.length === 2 ? 'two 0s' : item.head.length + ' 0s');
+    return 'Digits with no dot do not recur. Subtract them. Denominator: ' + nine + ', then ' + zero + '.';
+  }
+  function problemFromRecur(item) {
+    if (!item) return null;
+    const source = recur(item.whole, item.head, item.rep);
+    const speech = recurSpeech(source);
+    const bridge = frac(item.bridgeN, item.bridgeD);
+    return finishProblem({
+      key: 'recur|' + item.whole + '.' + item.head + '(' + item.rep + ')',
+      module: 'recur-frac',
+      directive: 'MORPH RECURRING DECIMAL → FRACTION',
+      stem: speech + ', in simplest form',
+      source: source,
+      forms: ['dec', 'frac'],
+      speak: 'Convert ' + speech + ' to a fraction.',
+      step1: {
+        instruction: item.head ? 'CHARGE THE NINES-AND-ZEROS BRIDGE' : 'CHARGE THE NINES BRIDGE',
+        cards: packCards({ value: bridge, caption: item.head ? '9s then 0s' : 'over the 9s' }, recurBridgeTraps(item))
+      },
+      step2: {
+        instruction: item.finalV.kind === 'mixed' ? 'FIRE THE SIMPLEST MIXED NUMBER' : 'FIRE THE SIMPLEST FORM',
+        cards: packCards({ value: item.finalV, caption: item.finalV.kind === 'mixed' ? 'mixed number' : 'simplest form' }, recurSimpleTraps(item))
+      },
+      hint1: recurHint1(item),
+      hint2: item.finalV.kind === 'mixed'
+        ? 'Cancel, then write a mixed number when the value is more than one whole.'
+        : 'Divide the numerator and the denominator by their highest common factor.'
+    });
+  }
+  function generateRecurProblem(tier) {
+    const pools = recurPools();
+    const bag = tier === 'SEC1'
+      ? pools.sec1
+      : pools.sec2mixed.concat(pools.sec2above, pools.sec2long);
+    for (let attempt = 0; attempt < 48; attempt++) {
+      const draft = problemFromRecur(pickRecurItem(tier));
+      if (!draft || history.indexOf(draft.key) !== -1) continue;
+      return draft;
+    }
+    for (let i = 0; i < bag.length; i++) {
+      const draft = problemFromRecur(bag[i]);
+      if (draft && history.indexOf(draft.key) === -1) return draft;
+    }
+    return problemFromRecur(bag[0]);
+  }
+
   function activeIds() {
     return MODULES.filter(m => mods[m.id]).map(m => m.id);
   }
@@ -1258,6 +1588,12 @@
   }
   function generateProblem() {
     const tier = game.tier;
+    if (isSecondary(tier)) {
+      const built = generateRecurProblem(tier);
+      history.push(built.key);
+      while (history.length > HISTORY_MAX) history.shift();
+      return built;
+    }
     const ids = activeIds();
     if (!ids.length) return problemDecToFrac(1, 2);
     let built = null;
@@ -1380,13 +1716,25 @@
     game.nextAction = '';
     game.timeMax = TIME_MAX[game.tier];
     game.clock = game.timeMax;
+    game.tip = '';
+    game.tipT = 0;
     game.modsQueued = false;
+    game.gearBridge = false;
+    game.gearStrike = false;
+    game.striker = 0;
+    game.fireRatio = 1;
+    game.fired = false;
+    hunt.active = false;
+    hunt.intro = 0;
+    hunt.bolts = [];
+    hunt.thrust = 0;
     fx.morph = 0;
     fx.beam = 0;
     fx.misfire = 0;
     fx.hit = 0;
     fx.lunge = 0;
     fx.charge = 0;
+    fx.boom = 0;
     game.pilots.forEach(p => { p.focus = 0; p.stun = 0; });
     if (game.problem) announce('Wave ' + game.wave + '. ' + game.problem.speak);
   }
@@ -1419,6 +1767,8 @@
       sound.morph();
       sound.charge();
       burst(360, 300, '#ffb020', 16, 120);
+      game.gearBridge = true;
+      spawnFloater('BLADE ARMED', 214, 164, '#ffb020');
       if (game.mode !== 'DUEL') {
         game.score += 100;
         spawnFloater('+100 BRIDGE', 214, 196, '#ffb020');
@@ -1428,35 +1778,196 @@
       queue('step2', 0.55);
       return;
     }
-    const speedRatio = game.clock / game.timeMax;
+    game.gearStrike = true;
+    game.striker = pi;
+    game.fireRatio = game.timeMax ? game.clock / game.timeMax : 0;
+    game.phase = 'fire';
+    game.fired = false;
+    fx.charge = 1;
+    sound.charge();
+    const both = game.gearBridge && game.gearStrike;
+    startHunt();
+    spawnFloater('PODS ARMED', hunt.mx, hunt.my - 52, '#7af6ff');
+    announce((both ? 'Full power. ' : 'Weapons armed. ') + 'Bird\'s eye. Chase the dreadnought and fire.');
+  }
+  function wrapAngle(d) {
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    return d;
+  }
+  function steer(from, to, max) {
+    return from + clamp(wrapAngle(to - from), -max, max);
+  }
+  function huntClamp(x, y, pad) {
+    return {
+      x: clamp(x, 64 + pad, VW - 64 - pad),
+      y: clamp(y, 96 + pad, VH - 48 - pad)
+    };
+  }
+  function startHunt() {
+    hunt.active = true;
+    hunt.intro = 0.9;
+    hunt.age = 0;
+    hunt.mx = 340;
+    hunt.my = 590;
+    hunt.ma = -Math.PI / 2;
+    hunt.dx = 820 + Math.random() * 280;
+    hunt.dy = 150 + Math.random() * 80;
+    hunt.da = Math.PI * 0.85;
+    hunt.cool = 0;
+    hunt.aimed = false;
+    hunt.thrust = 0;
+    hunt.bolts = [];
+  }
+  function huntLocked() {
+    const aim = Math.atan2(hunt.dy - hunt.my, hunt.dx - hunt.mx);
+    return Math.abs(wrapAngle(aim - hunt.ma)) < 0.36;
+  }
+  function fireHunt() {
+    if (game.screen !== 'play' || game.phase !== 'fire' || game.fired || game.lockout > 0) return;
+    if (!hunt.active || hunt.intro > 0 || hunt.cool > 0) return;
+    const locked = huntLocked();
+    const spread = game.gearBridge ? 0.1 : 0;
+    launchBolt(hunt.ma - spread, locked, game.gearBridge);
+    if (game.gearBridge) launchBolt(hunt.ma + spread, locked, true);
+    hunt.cool = game.gearBridge ? 0.22 : 0.34;
+    const nose = 30;
+    burst(hunt.mx + Math.cos(hunt.ma) * nose, hunt.my + Math.sin(hunt.ma) * nose, game.gearBridge ? '#ffb020' : '#7af6ff', 8, 90);
+    tone(920, 'square', 0.05, 0.035, 0, 360);
+  }
+  function launchBolt(angle, locked, gold) {
+    const nose = 30;
+    const speed = game.gearBridge ? 860 : 740;
+    hunt.bolts.push({
+      x: hunt.mx + Math.cos(angle) * nose,
+      y: hunt.my + Math.sin(angle) * nose,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      life: 1.15,
+      gold: !!gold,
+      guide: locked ? 4.2 : 1.1
+    });
+  }
+  function huntStrike() {
+    const nose = 26;
+    fx.muzzleX = hunt.mx + Math.cos(hunt.ma) * nose;
+    fx.muzzleY = hunt.my + Math.sin(hunt.ma) * nose;
+    fx.muzzle2X = hunt.mx + Math.cos(hunt.ma + 1.4) * 20;
+    fx.muzzle2Y = hunt.my + Math.sin(hunt.ma + 1.4) * 20;
+    fx.targetX = hunt.dx;
+    fx.targetY = hunt.dy;
+    unleash();
+  }
+  function updateHunt(dt) {
+    if (hunt.intro > 0) {
+      hunt.intro -= dt;
+      return;
+    }
+    hunt.age += dt;
+    if (hunt.cool > 0) hunt.cool = Math.max(0, hunt.cool - dt);
+    let ix = stick.x;
+    let iy = stick.y;
+    if (held.ArrowLeft || held.KeyA) ix -= 1;
+    if (held.ArrowRight || held.KeyD) ix += 1;
+    if (held.ArrowUp || held.KeyW) iy -= 1;
+    if (held.ArrowDown || held.KeyS) iy += 1;
+    if (pointer.down && hunt.aimed) {
+      ix += pointer.x - hunt.mx;
+      iy += pointer.y - hunt.my;
+    }
+    const moving = Math.hypot(ix, iy) > 0.2;
+    const speed = game.gearBridge ? 320 : 250;
+    if (moving) {
+      const len = Math.hypot(ix, iy);
+      hunt.mx += (ix / len) * speed * dt;
+      hunt.my += (iy / len) * speed * dt;
+      hunt.ma = steer(hunt.ma, Math.atan2(iy, ix), dt * 9);
+      hunt.thrust = Math.min(1, hunt.thrust + dt * 4);
+    } else {
+      hunt.thrust = Math.max(0, hunt.thrust - dt * 3);
+      const face = hunt.aimed
+        ? Math.atan2(pointer.y - hunt.my, pointer.x - hunt.mx)
+        : Math.atan2(hunt.dy - hunt.my, hunt.dx - hunt.mx);
+      hunt.ma = steer(hunt.ma, face, dt * (hunt.aimed ? 8 : 3.2));
+    }
+    let spot = huntClamp(hunt.mx, hunt.my, 8);
+    hunt.mx = spot.x;
+    hunt.my = spot.y;
+    const dist = Math.hypot(hunt.dx - hunt.mx, hunt.dy - hunt.my);
+    const away = Math.atan2(hunt.dy - hunt.my, hunt.dx - hunt.mx);
+    const flee = hunt.age > 0.85 && dist < 340;
+    hunt.da = steer(hunt.da, flee ? away : hunt.da + Math.sin(animT * 0.8) * 0.7, dt * (flee ? 3.1 : 1.2));
+    const dreadSpeed = (flee ? 155 : 88) * (hunt.age < 0.7 ? 0.35 : 1);
+    hunt.dx += Math.cos(hunt.da) * dreadSpeed * dt;
+    hunt.dy += Math.sin(hunt.da) * dreadSpeed * dt;
+    spot = huntClamp(hunt.dx, hunt.dy, 16);
+    if (spot.x !== hunt.dx) hunt.da = Math.PI - hunt.da;
+    if (spot.y !== hunt.dy) hunt.da = -hunt.da;
+    hunt.dx = spot.x;
+    hunt.dy = spot.y;
+    if (game.gearBridge && dist < 62) {
+      huntStrike();
+      return;
+    }
+    for (let i = hunt.bolts.length - 1; i >= 0; i--) {
+      const b = hunt.bolts[i];
+      const to = Math.atan2(hunt.dy - b.y, hunt.dx - b.x);
+      const ang = steer(Math.atan2(b.vy, b.vx), to, dt * b.guide);
+      const sp = Math.hypot(b.vx, b.vy);
+      b.vx = Math.cos(ang) * sp;
+      b.vy = Math.sin(ang) * sp;
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      b.life -= dt;
+      if (Math.hypot(b.x - hunt.dx, b.y - hunt.dy) < 48) {
+        huntStrike();
+        return;
+      }
+      if (b.life <= 0 || b.x < 20 || b.y < 20 || b.x > VW - 20 || b.y > VH - 20) hunt.bolts.splice(i, 1);
+    }
+  }
+  function unleash() {
+    if (game.screen !== 'play' || game.phase !== 'fire' || game.fired || game.lockout > 0) return;
+    const pi = game.striker || 0;
+    const speedRatio = game.fireRatio;
+    game.fired = true;
     fx.beam = 0.01;
-    fx.beamColor = game.mode === 'DUEL' ? PILOTS[pi].color : '#7af6ff';
-    fx.hit = 0.01;
+    fx.beamColor = game.mode === 'DUEL' ? PILOTS[pi].color : (game.gearBridge ? '#ffb020' : '#7af6ff');
+    fx.hit = 1;
     fx.recoil = 1;
+    fx.boom = 1;
+    fx.shake = game.gearBridge ? 1 : 0.45;
     sound.blast();
-    burst(1040, 300, fx.beamColor, 22, 160);
+    burst(fx.targetX || 1040, fx.targetY || 300, '#ffe7a8', game.gearBridge ? 36 : 22, 180);
+    if (game.gearBridge) burst(fx.muzzle2X || 120, fx.muzzle2Y || 250, '#ffb020', 12, 120);
+    if (game.gearStrike) burst(fx.muzzleX || 330, fx.muzzleY || 320, '#7af6ff', 12, 140);
+    const popX = hunt.active ? hunt.mx : 214;
+    const popY = hunt.active ? hunt.my - 48 : 196;
     if (game.mode === 'DUEL') {
       const p = game.pilots[pi];
-      p.stars += 1;
-      let bonus = false;
-      if (speedRatio >= 0.45) {
+      if (p) {
         p.stars += 1;
-        bonus = true;
+        let bonus = false;
+        if (speedRatio >= 0.45) {
+          p.stars += 1;
+          bonus = true;
+        }
+        spawnFloater(PILOTS[pi].short + ' STRIKE' + (bonus ? ' +SPEED' : ''), popX, popY, PILOTS[pi].color);
+        sound.fanfare();
+        game.winner = pi;
+        if (p.stars >= DUEL_STARS) queue('over', 1.25);
+        else queue('next', 1.25);
       }
-      spawnFloater(PILOTS[pi].short + ' STRIKE' + (bonus ? ' +SPEED' : ''), 214, 196, PILOTS[pi].color);
-      sound.fanfare();
-      game.winner = pi;
-      if (p.stars >= DUEL_STARS) queue('over', 1.15);
-      else queue('next', 1.15);
       return;
     }
     game.combo += 1;
     if (game.combo > game.maxCombo) game.maxCombo = game.combo;
     const scored = scoreStrike(speedRatio);
-    spawnFloater('+' + scored.points + (scored.mult > 1 ? '  ' + scored.mult + '×' : ''), 214, 186, '#d8ffe7');
-    if (scored.mult > 1) spawnFloater(scored.mult + '× COMBO', 214, 214, '#ffb020');
+    spawnFloater('+' + scored.points + (scored.mult > 1 ? '  ' + scored.mult + '×' : ''), popX, popY, '#d8ffe7');
+    if (scored.mult > 1) spawnFloater(scored.mult + '× COMBO', popX, popY + 28, '#ffb020');
+    spawnFloater(game.gearBridge ? 'FULL POWER' : 'DIRECT HIT', popX, popY - 28, '#ffe7a8');
     sound.fanfare();
-    queue('next', 1.05);
+    queue('next', 1.2);
   }
   function onWrong(card, pi) {
     game.misses += 1;
@@ -1573,6 +2084,7 @@
     announce(game.mode === 'DUEL' ? 'Duel complete.' : 'Arena complete. Score ' + game.score + '.');
   }
   function pickCard(index, pi) {
+    if (game.phase === 'fire') return;
     if (game.screen !== 'play' || game.paused || game.drawer || game.lockout > 0) return;
     const cards = currentCards();
     if (index < 0 || index >= cards.length) return;
@@ -1591,6 +2103,11 @@
   }
 
   function toggleModule(id) {
+    if (isSecondary(game.tier) && game.screen === 'play') {
+      toast('This grade morphs recurring decimals only.');
+      sound.spark();
+      return;
+    }
     if (!mods[id]) {
       mods[id] = true;
     } else {
@@ -1606,6 +2123,11 @@
     if (game.screen === 'play') game.modsDirty = true;
   }
   function applyPreset(id) {
+    if (isSecondary(game.tier) && game.screen === 'play') {
+      toast('This grade morphs recurring decimals only.');
+      sound.spark();
+      return;
+    }
     MODULES.forEach(m => { mods[m.id] = false; });
     if (id === 'all') MODULES.forEach(m => { mods[m.id] = true; });
     if (id === 'dec') { mods['dec-frac'] = true; mods['frac-dec'] = true; }
@@ -1698,6 +2220,7 @@
     if (v.kind === 'mixed') {
       return measureTextWidth(String(v.w), size * 1.08) + size * 0.22 + measureFrac(v.n, v.d, size * 0.78);
     }
+    if (v.kind === 'recur') return measureTextWidth(recurString(v), size);
     if (v.kind === 'ratio') return measureTextWidth(v.a + '  :  ' + v.b, size);
     if (v.kind === 'text') {
       const lines = wrapLines(v.text, 250, size * 0.72, 800);
@@ -1720,12 +2243,40 @@
     ctx.fillText(String(d), cx, cy + gap);
     return w;
   }
+  function drawRecur(cx, cy, v, size, color) {
+    const s = recurString(v);
+    const align = ctx.textAlign;
+    const baseline = ctx.textBaseline;
+    ctx.font = '700 ' + size + 'px ' + FONT;
+    ctx.fillStyle = color;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    const w = ctx.measureText(s).width;
+    const x = cx - w / 2;
+    ctx.fillText(s, x, cy);
+    const start = v.whole.length + 1 + v.head.length;
+    const end = start + v.rep.length - 1;
+    const dots = start === end ? [start] : [start, end];
+    const r = Math.max(2.2, size * 0.07);
+    const dotY = cy - size * 0.56;
+    dots.forEach(i => {
+      const pre = ctx.measureText(s.slice(0, i)).width;
+      const ch = ctx.measureText(s.charAt(i)).width;
+      ctx.beginPath();
+      ctx.arc(x + pre + ch / 2, dotY, r, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    ctx.textAlign = align;
+    ctx.textBaseline = baseline;
+    return w;
+  }
   function drawValue(cx, cy, v, size, color) {
     if (!v) return 0;
     ctx.fillStyle = color;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     if (v.kind === 'frac') return drawFrac(cx, cy, v.n, v.d, size, color);
+    if (v.kind === 'recur') return drawRecur(cx, cy + size * 0.08, v, size, color);
     if (v.kind === 'mixed') {
       const fSize = size * 0.78;
       const ww = measureTextWidth(String(v.w), size * 1.08);
@@ -1957,6 +2508,12 @@
     }
     fx.muzzleX = ox + muzzle;
     fx.muzzleY = oy - 132;
+    if (game.gearBridge) {
+      drawShoulderBlade();
+      fx.muzzle2X = ox - 118;
+      fx.muzzle2Y = oy - 230;
+    }
+    if (game.gearStrike) drawMissilePods();
     PODS.forEach((pod, i) => {
       const hot = !!(game.problem && game.problem.forms.indexOf(pod.id) >= 0);
       const charging = hot && game.phase === 'step2' && game.problem.forms[game.problem.forms.length - 1] === pod.id;
@@ -1969,6 +2526,49 @@
       ctx.stroke();
       drawPod(-122, py, pod, hot, charging ? morph * 2 : 0);
     });
+    ctx.restore();
+  }
+  function drawShoulderBlade() {
+    ctx.save();
+    ctx.translate(-78, -148);
+    ctx.rotate(-0.45);
+    ctx.fillStyle = '#1a2744';
+    ctx.strokeStyle = '#ffb020';
+    ctx.lineWidth = 2;
+    roundRect(-16, -4, 32, 26, 4);
+    ctx.fill();
+    ctx.stroke();
+    ctx.shadowColor = '#ffb020';
+    ctx.shadowBlur = 16;
+    ctx.fillStyle = '#ffb020';
+    ctx.beginPath();
+    ctx.moveTo(-6, -4);
+    ctx.lineTo(6, -4);
+    ctx.lineTo(3, -78);
+    ctx.lineTo(-3, -78);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#fff6d0';
+    ctx.fillRect(-2, -92, 4, 18);
+    ctx.restore();
+  }
+  function drawMissilePods() {
+    ctx.save();
+    ctx.translate(28, -214);
+    ctx.fillStyle = '#102033';
+    ctx.strokeStyle = '#7af6ff';
+    ctx.lineWidth = 2;
+    roundRect(0, -18, 58, 16, 4);
+    ctx.fill();
+    ctx.stroke();
+    roundRect(0, 4, 58, 16, 4);
+    ctx.fill();
+    ctx.stroke();
+    ctx.shadowColor = '#7af6ff';
+    ctx.shadowBlur = 14;
+    ctx.fillStyle = '#d8fbff';
+    ctx.fillRect(50, -14, 18, 8);
+    ctx.fillRect(50, 8, 18, 8);
     ctx.restore();
   }
   function drawDrone(cx, cy) {
@@ -2023,13 +2623,24 @@
     ctx.fillStyle = guard > 0.4 ? '#3ee0ff' : '#ff5a6a';
     ctx.fillRect(-36, -78, 96 * clamp(guard, 0, 1), 8);
     text('DREADNOUGHT', 8, -92, 11, '#d7c4ea', 'center', 800);
+    if (game.phase === 'fire' && !game.fired) {
+      const pulse = 22 + Math.sin(animT * 6) * 6;
+      ctx.strokeStyle = '#ffb020';
+      ctx.globalAlpha = 0.85;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(-64, 0, pulse, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      hit(ox - 150, oy - 80, 230, 150, { act: 'fire' });
+    }
     fx.targetX = ox - 64;
     fx.targetY = oy;
     ctx.restore();
   }
-  function traceBeam(t) {
-    const x1 = fx.muzzleX || 330;
-    const y1 = fx.muzzleY || 320;
+  function traceBeam(t, x1, y1) {
+    x1 = x1 || fx.muzzleX || 330;
+    y1 = y1 || fx.muzzleY || 320;
     const x2 = fx.targetX || 1020;
     const y2 = fx.targetY || 310;
     const rail = 482;
@@ -2046,28 +2657,51 @@
     }
     return path;
   }
-  function drawBeam() {
-    if (fx.beam <= 0) return;
-    const path = traceBeam(fx.beam);
+  function strokeBeam(path, glow, core) {
     if (path.length < 2) return;
-    ctx.save();
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'round';
-    ctx.strokeStyle = fx.beamColor;
-    ctx.globalAlpha = 0.28;
-    ctx.lineWidth = 16;
     ctx.beginPath();
     ctx.moveTo(path[0][0], path[0][1]);
     for (let i = 1; i < path.length; i++) ctx.lineTo(path[i][0], path[i][1]);
+    ctx.strokeStyle = glow;
+    ctx.globalAlpha = 0.28;
+    ctx.lineWidth = game.gearBridge && game.gearStrike ? 26 : 16;
     ctx.stroke();
     ctx.globalAlpha = 0.95;
-    ctx.strokeStyle = '#f4fbff';
+    ctx.strokeStyle = core;
     ctx.lineWidth = 3;
     ctx.stroke();
     const tip = path[path.length - 1];
     ctx.fillStyle = '#fff';
     ctx.beginPath();
     ctx.arc(tip[0], tip[1], 6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  function drawBeam() {
+    if (fx.beam <= 0) return;
+    ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    strokeBeam(traceBeam(fx.beam), fx.beamColor, '#f4fbff');
+    if (game.gearBridge && game.gearStrike) {
+      strokeBeam(traceBeam(fx.beam, fx.muzzle2X, fx.muzzle2Y), '#ffb020', '#ffe7a8');
+    }
+    ctx.restore();
+  }
+  function drawBoom() {
+    if (fx.boom <= 0) return;
+    const x = fx.targetX || 1040;
+    const y = fx.targetY || 292;
+    const r = 18 + (1 - fx.boom) * (game.gearBridge ? 86 : 54);
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, fx.boom);
+    ctx.strokeStyle = '#ffe7a8';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = game.gearBridge ? 'rgba(255,176,32,0.35)' : 'rgba(122,246,255,0.3)';
+    ctx.beginPath();
+    ctx.arc(x, y, r * 0.55, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
@@ -2098,7 +2732,7 @@
     text('CORE TRANSFORMATION WORKBENCH', x + w / 2, y + 18, 12, '#93a4c4', 'center', 800);
     if (!game.problem) return;
     const p = game.problem;
-    const stepLabel = game.phase === 'step2' ? p.step2.instruction : p.step1.instruction;
+    const stepLabel = game.phase === 'fire' ? 'STRIKE THE DREADNOUGHT' : game.phase === 'step2' ? p.step2.instruction : p.step1.instruction;
     drawFittedText(stepLabel, x + w / 2, y + 40, w - 28, 13, '#ffb020');
     const sourceSize = fitSize(p.source, w - 48, 34);
     drawValue(x + w / 2, y + 92, p.source, sourceSize, '#f4fbff');
@@ -2110,7 +2744,10 @@
       const hintLines = wrapLines(p.hint1, w - 36, 13, 600);
       hintLines.slice(0, 2).forEach((line, i) => text(line, x + w / 2, y + 164 + i * 16, 13, '#c5d4ea', 'center', 600));
     }
-    if (game.tip && game.tipT > 0) {
+    if (game.phase === 'fire') {
+      text(game.gearBridge ? 'FULL POWER' : 'WEAPONS LIVE', x + w / 2, y + 236, 13, '#ffb020', 'center', 800);
+      text('You take the shot. Strike the dreadnought.', x + w / 2, y + 256, 13, '#d7e7ff', 'center', 600);
+    } else if (game.tip && game.tipT > 0) {
       roundRect(x + 12, y + 214, w - 24, 74, 8);
       ctx.fillStyle = 'rgba(64,16,28,0.95)';
       ctx.fill();
@@ -2123,7 +2760,10 @@
       const lines = wrapLines(p.hint2, w - 36, 13, 600);
       lines.slice(0, 2).forEach((line, i) => text(line, x + w / 2, y + 236 + i * 16, 13, '#9eb4d4', 'center', 600));
     } else {
-      text('Lock the scaling bridge, then fire the converted core.', x + w / 2, y + 248, 13, '#7f93b3', 'center', 600);
+      const idle = isSecondary(game.tier)
+        ? 'Lock the 9s bridge, then cancel to simplest form.'
+        : 'Lock the scaling bridge, then fire the converted core.';
+      text(idle, x + w / 2, y + 248, 13, '#7f93b3', 'center', 600);
     }
   }
   function drawHearts(x, y, count, max, color) {
@@ -2196,8 +2836,10 @@
     panel(12, 60, 1256, 100, 'rgba(8,16,34,0.9)', 'rgba(255,176,32,0.25)');
     if (!game.problem) return;
     let x = 24;
-    activeIds().forEach(id => {
-      const mod = MODULES.filter(m => m.id === id)[0];
+    const chips = isSecondary(game.tier)
+      ? [{ short: 'REC → FRAC' }]
+      : activeIds().map(id => MODULES.filter(m => m.id === id)[0]);
+    chips.forEach(mod => {
       const w = measureTextWidth(mod.short, 11, 800) + 16;
       roundRect(x, 70, w, 22, 8);
       ctx.fillStyle = 'rgba(62,224,255,0.12)';
@@ -2205,7 +2847,7 @@
       text(mod.short, x + w / 2, 81, 11, '#b7f3ff', 'center', 800);
       x += w + 6;
     });
-    const stepName = game.phase === 'step2' ? 'STEP 2  STRIKE' : 'STEP 1  BRIDGE';
+    const stepName = game.phase === 'fire' ? 'YOUR SHOT' : game.phase === 'step2' ? 'STEP 2  STRIKE' : 'STEP 1  BRIDGE';
     text(stepName, 1110, 81, 12, '#ffb020', 'center', 800);
     const ratio = game.timeMax ? clamp(game.clock / game.timeMax, 0, 1) : 0;
     roundRect(1000, 96, 220, 8, 4);
@@ -2234,7 +2876,37 @@
     const pi = game.mode === 'COOP' ? activePilot() : 0;
     return [{ label: PILOTS[pi].keys[index], color: PILOTS[pi].color }];
   }
+  function drawFirePrompt() {
+    panel(24, 494, 1232, 200, 'rgba(8,14,30,0.96)', '#ffb020');
+    const armed = [];
+    if (game.gearBridge) armed.push('SHOULDER BLADE');
+    if (game.gearStrike) armed.push('MISSILE PODS');
+    text(armed.join('  +  '), 640, 522, 14, '#ffd79a', 'center', 800);
+    text(game.gearBridge ? 'BOTH WEAPONS LOCKED' : 'ONE WEAPON LOCKED', 640, 546, 12, '#3ee0ff', 'center', 800);
+    const x = 390;
+    const y = 568;
+    const w = 500;
+    const h = 70;
+    const hot = pointer.x >= x && pointer.x <= x + w && pointer.y >= y && pointer.y <= y + h;
+    const pulse = 0.55 + 0.45 * Math.sin(animT * 5);
+    roundRect(x, y, w, h, 12);
+    ctx.fillStyle = hot ? '#ffc24d' : '#ffb020';
+    ctx.fill();
+    ctx.save();
+    ctx.globalAlpha = pulse;
+    ctx.strokeStyle = '#fff6d8';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.restore();
+    text(game.fired ? 'FIRING' : 'FIRE', x + w / 2, y + h / 2, 28, '#1a1204', 'center', 800);
+    if (!game.fired) hit(x, y, w, h, { act: 'fire' });
+    text('Click the dreadnought, or press Space', 640, 666, 13, '#9eb4d4', 'center', 600);
+  }
   function drawCards() {
+    if (game.phase === 'fire') {
+      drawFirePrompt();
+      return;
+    }
     const cards = currentCards();
     const y = 494;
     const w = 296;
@@ -2282,11 +2954,264 @@
       hit(x, y, w, h, { act: 'card', i: i });
     }
   }
+  function drawTopMech(x, y, a) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(1.6, 1.6);
+    ctx.rotate(a);
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.beginPath();
+    ctx.ellipse(2, 8, 20, 9, 0, 0, Math.PI * 2);
+    ctx.fill();
+    if (hunt.thrust > 0.05) {
+      ctx.globalAlpha = 0.35 + hunt.thrust * 0.65;
+      ctx.fillStyle = '#ffb020';
+      ctx.beginPath();
+      ctx.moveTo(-14, -5);
+      ctx.lineTo(-30 - hunt.thrust * 16, 0);
+      ctx.lineTo(-14, 5);
+      ctx.fill();
+      ctx.fillStyle = '#fff1c4';
+      ctx.beginPath();
+      ctx.moveTo(-14, -2);
+      ctx.lineTo(-22 - hunt.thrust * 8, 0);
+      ctx.lineTo(-14, 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+    ctx.fillStyle = '#15233f';
+    ctx.strokeStyle = '#9ae7ff';
+    ctx.lineWidth = 2;
+    roundRect(-16, -13, 28, 26, 6);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#10192e';
+    ctx.strokeStyle = game.gearBridge ? '#ffb020' : '#7af6ff';
+    roundRect(8, -4, 20, 8, 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.shadowColor = game.gearBridge ? '#ffb020' : '#7af6ff';
+    ctx.shadowBlur = 12;
+    ctx.fillStyle = '#fff6d0';
+    ctx.beginPath();
+    ctx.arc(28, 0, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#ff3355';
+    ctx.fillRect(2, -5, 8, 4);
+    if (game.gearStrike) {
+      ctx.fillStyle = '#102033';
+      ctx.strokeStyle = '#7af6ff';
+      ctx.lineWidth = 1.5;
+      roundRect(-4, -20, 18, 6, 2);
+      ctx.fill();
+      ctx.stroke();
+      roundRect(-4, 14, 18, 6, 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#d8fbff';
+      ctx.fillRect(10, -19, 6, 4);
+      ctx.fillRect(10, 15, 6, 4);
+    }
+    if (game.gearBridge) {
+      ctx.shadowColor = '#ffb020';
+      ctx.shadowBlur = 10;
+      ctx.fillStyle = '#ffb020';
+      ctx.beginPath();
+      ctx.moveTo(-2, -13);
+      ctx.lineTo(-6, -34);
+      ctx.lineTo(2, -30);
+      ctx.lineTo(4, -13);
+      ctx.closePath();
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+    ctx.restore();
+  }
+  function drawTopDread(x, y, a, locked) {
+    ctx.save();
+    ctx.translate(x, y);
+    if (!game.fired) {
+      const pulse = 46 + Math.sin(animT * 6) * 6;
+      ctx.strokeStyle = locked ? '#ffb020' : 'rgba(255,176,32,0.4)';
+      ctx.lineWidth = locked ? 2.5 : 1.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, pulse, 0, Math.PI * 2);
+      ctx.stroke();
+      if (locked) text('LOCK', 0, -64, 13, '#ffb020', 'center', 800);
+    }
+    ctx.scale(1.6, 1.6);
+    ctx.rotate(a);
+    const flame = 12 + Math.sin(animT * 16) * 5;
+    ctx.fillStyle = 'rgba(255,140,40,0.9)';
+    ctx.beginPath();
+    ctx.moveTo(-18, -5);
+    ctx.lineTo(-18 - flame, 0);
+    ctx.lineTo(-18, 5);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,220,140,0.85)';
+    ctx.beginPath();
+    ctx.moveTo(-16, -2);
+    ctx.lineTo(-16 - flame * 0.55, 0);
+    ctx.lineTo(-16, 2);
+    ctx.fill();
+    plate([[-16, -8], [14, -18], [30, 0], [14, 18], [-16, 8]], '#2a1248', '#ff4fd8');
+    plate([[-8, -6], [10, -6], [10, 6], [-8, 6]], '#4a2068', '#ff9adf');
+    ctx.fillStyle = fx.hit > 0.2 ? '#fff' : '#7af6ff';
+    ctx.shadowColor = '#3ee0ff';
+    ctx.shadowBlur = 10;
+    ctx.beginPath();
+    ctx.arc(12, 0, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+  function drawHuntField() {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(62,224,255,0.11)';
+    ctx.lineWidth = 1;
+    for (let x = 64; x < VW; x += 64) {
+      ctx.beginPath();
+      ctx.moveTo(x, 84);
+      ctx.lineTo(x, VH - 36);
+      ctx.stroke();
+    }
+    for (let y = 100; y < VH - 20; y += 64) {
+      ctx.beginPath();
+      ctx.moveTo(48, y);
+      ctx.lineTo(VW - 48, y);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(255,176,32,0.4)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(48, 80, VW - 96, VH - 116);
+    ctx.restore();
+    const locked = !game.fired && huntLocked();
+    if (!game.fired) {
+      ctx.save();
+      ctx.setLineDash([7, 9]);
+      ctx.strokeStyle = locked ? 'rgba(255,176,32,0.85)' : 'rgba(122,246,255,0.4)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(hunt.mx, hunt.my);
+      const reach = locked ? Math.max(48, Math.hypot(hunt.dx - hunt.mx, hunt.dy - hunt.my) - 52) : 150;
+      ctx.lineTo(hunt.mx + Math.cos(hunt.ma) * reach, hunt.my + Math.sin(hunt.ma) * reach);
+      ctx.stroke();
+      ctx.restore();
+    }
+    hunt.bolts.forEach(b => {
+      ctx.save();
+      ctx.strokeStyle = b.gold ? '#ffb020' : '#7af6ff';
+      ctx.shadowColor = ctx.strokeStyle;
+      ctx.shadowBlur = 12;
+      ctx.lineWidth = b.gold ? 4 : 3;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(b.x, b.y);
+      ctx.lineTo(b.x - b.vx * 0.025, b.y - b.vy * 0.025);
+      ctx.stroke();
+      ctx.restore();
+    });
+    if (fx.beam > 0) {
+      const fade = clamp(1.15 - fx.beam, 0, 1);
+      ctx.save();
+      ctx.globalAlpha = fade;
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = fx.beamColor;
+      ctx.shadowColor = fx.beamColor;
+      ctx.shadowBlur = 16;
+      ctx.lineWidth = game.gearBridge ? 8 : 4;
+      ctx.beginPath();
+      ctx.moveTo(fx.muzzleX, fx.muzzleY);
+      ctx.lineTo(fx.targetX, fx.targetY);
+      ctx.stroke();
+      if (game.gearBridge) {
+        ctx.strokeStyle = '#ffe7a8';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(fx.muzzle2X, fx.muzzle2Y);
+        ctx.lineTo(fx.targetX, fx.targetY);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    const recoil = fx.recoil * 10;
+    drawTopMech(hunt.mx - Math.cos(hunt.ma) * recoil, hunt.my - Math.sin(hunt.ma) * recoil, hunt.ma);
+    const knock = fx.hit * 16;
+    drawTopDread(hunt.dx + Math.cos(hunt.da) * knock, hunt.dy + Math.sin(hunt.da) * knock, hunt.da, locked);
+    text('YOU', hunt.mx, hunt.my + 48, 11, '#d7e7ff', 'center', 800);
+    text('DREADNOUGHT', hunt.dx, hunt.dy + 64, 11, '#d7c4ea', 'center', 800);
+    if (fx.boom > 0) {
+      const r = 16 + (1 - fx.boom) * (game.gearBridge ? 78 : 48);
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, fx.boom);
+      ctx.strokeStyle = '#ffe7a8';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(fx.targetX, fx.targetY, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = game.gearBridge ? 'rgba(255,176,32,0.35)' : 'rgba(122,246,255,0.3)';
+      ctx.beginPath();
+      ctx.arc(fx.targetX, fx.targetY, r * 0.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    particles.forEach(p => {
+      ctx.globalAlpha = Math.max(0, p.life / p.max);
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    });
+    floaters.forEach(f => {
+      ctx.globalAlpha = Math.max(0, f.life);
+      text(f.text, f.x, f.y, 20, f.color, 'center', 800);
+      ctx.globalAlpha = 1;
+    });
+  }
+  function drawHuntScene() {
+    drawBackground();
+    ctx.save();
+    const z = 1 + Math.max(0, hunt.intro) * 0.14;
+    ctx.translate(640, 390);
+    ctx.scale(z, z);
+    ctx.translate(-640, -390);
+    drawHuntField();
+    ctx.restore();
+    text("BIRD'S EYE", 78, 100, 13, '#ffb020', 'left', 800);
+    const armed = game.gearBridge ? 'BLADE + PODS' : 'MISSILE PODS';
+    text(armed, 1202, 100, 13, '#7af6ff', 'right', 800);
+    if (hunt.intro > 0) {
+      ctx.fillStyle = 'rgba(4, 8, 18, ' + (0.2 + hunt.intro * 0.4) + ')';
+      ctx.fillRect(0, 64, VW, VH - 64);
+      text("BIRD'S EYE", 640, 292, 46, '#f4fbff', 'center', 800);
+      text(game.gearBridge ? 'FULL POWER  ·  CHASE, AIM, OR RAM' : 'CHASE IT DOWN, THEN FIRE', 640, 346, 16, '#ffb020', 'center', 800);
+    } else if (!game.fired) {
+      text(game.gearBridge ? 'BLADE RAMS AT CLOSE RANGE' : 'LINE UP THE LOCK, THEN FIRE', 640, 668, 12, '#ffb020', 'center', 800);
+    }
+    text('ARROWS OR WASD TO CHASE      SPACE, ENTER, OR TAP TO FIRE', 640, 694, 13, '#9eb4d4', 'center', 700);
+  }
   function drawPlay() {
     ctx.save();
     if (fx.shake > 0 && !reduceMotion) {
       const s = fx.shake * 5;
       ctx.translate(Math.sin(animT * 40) * s, Math.cos(animT * 36) * s);
+    }
+    if (game.phase === 'fire' && hunt.active) {
+      drawHuntScene();
+      ctx.restore();
+      drawHUD();
+      if (game.toastT > 0 && game.toast) text(game.toast, 640, 482, 14, '#ffe08a', 'center', 800);
+      if (game.paused) {
+        ctx.fillStyle = 'rgba(4,8,16,0.55)';
+        ctx.fillRect(0, 0, VW, VH);
+        panel(390, 250, 500, 180, 'rgba(8,16,32,0.96)', '#3ee0ff');
+        text('SYSTEMS PAUSED', 640, 310, 28, '#f4fbff', 'center', 800);
+        text('Esc resumes the chase.', 640, 350, 16, '#9eb4d4', 'center', 700);
+        drawButton('resume', 490, 378, 300, 36, 'RESUME', true);
+      }
+      if (game.drawer) drawDrawer();
+      return;
     }
     drawBackground();
     drawFloor();
@@ -2295,6 +3220,7 @@
     drawWorkbench();
     drawDrone(1104, 292);
     drawBeam();
+    drawBoom();
     particles.forEach(p => {
       ctx.globalAlpha = Math.max(0, p.life / p.max);
       ctx.fillStyle = p.color;
@@ -2341,6 +3267,13 @@
     ctx.fillRect(0, 0, VW, VH);
     hit(0, 0, VW, VH, { act: 'noop' });
     panel(250, 90, 780, 540, 'rgba(8,14,30,0.98)', '#3ee0ff');
+    if (isSecondary(game.tier)) {
+      text('RECURRING DECIMALS', 640, 140, 24, '#f4fbff', 'center', 800);
+      text('This grade morphs a recurring decimal into a fraction.', 640, 176, 14, '#c5d4ea', 'center', 600);
+      drawRecurBrief(280, 220, 720);
+      drawButton('close-drawer', 490, 540, 300, 46, 'RETURN TO ARENA', true);
+      return;
+    }
     text('WEAPON MODULES', 640, 124, 24, '#f4fbff', 'center', 800);
     text('At least one pathway stays armed. A fresh wave uses the new set.', 640, 154, 13, '#9eb4d4', 'center', 600);
     PRESETS.forEach((preset, i) => {
@@ -2363,90 +3296,118 @@
     });
     drawButton('close-drawer', 490, 560, 300, 46, 'RETURN TO ARENA', true);
   }
+  function drawTierButton(id, x, y, w, h) {
+    const meta = TIER_META[id];
+    const on = game.tier === id;
+    roundRect(x, y, w, h, 10);
+    ctx.fillStyle = on ? '#16324f' : '#10192c';
+    ctx.fill();
+    ctx.strokeStyle = on ? meta.tint : '#31445f';
+    ctx.stroke();
+    text(meta.name, x + w / 2, y + h / 2 - 8, 13, on ? meta.tint : '#d7e7ff', 'center', 800);
+    text(meta.grade, x + w / 2, y + h / 2 + 10, 11, '#9eb4d4', 'center', 700);
+    hit(x, y, w, h, { act: 'tier', id: id });
+  }
+  function drawRecurBrief(x, y, w) {
+    text('RECURRING DECIMAL  →  FRACTION', x + w / 2, y, 13, '#d38bff', 'center', 800);
+    text('A dot sits above each end of the block that repeats forever.', x + w / 2, y + 22, 13, '#c5d4ea', 'center', 600);
+    const rows = [
+      { v: recur('0', '', '3'), note: 'one dotted digit sits over 9' },
+      { v: recur('0', '', '12'), note: 'two dotted digits sit over 99' },
+      { v: recur('0', '1', '6'), note: 'no dot on 1, so subtract, then a 9 and a 0' }
+    ];
+    rows.forEach((row, i) => {
+      const ry = y + 64 + i * 46;
+      drawRecur(x + 78, ry, row.v, 26, '#f4fbff');
+      text(row.note, x + 168, ry, 15, '#d7e7ff', 'left', 700);
+    });
+    text('Step 1 locks that fraction. Step 2 cancels to simplest form.', x + w / 2, y + 206, 13, '#ffd79a', 'center', 600);
+    text('Values above 1 finish as mixed numbers. Primary modules return on a P4–P6 grade.', x + w / 2, y + 228, 12, '#8ea0bb', 'center', 600);
+  }
   function drawTitle() {
     drawBackground();
-    text('MECHA-MORPH ARENA', 640, 42, 40, '#f4fbff', 'center', 800);
-    text('TRANSFORMER CORE CLASH', 640, 78, 16, '#ffb020', 'center', 800);
-    text('Fractions  ·  Decimals  ·  Percentages  ·  Ratios', 640, 102, 13, '#9eb4d4', 'center', 700);
-    panel(32, 124, 760, 500, '#0c1428', 'rgba(62,224,255,0.35)');
-    panel(808, 124, 440, 500, '#0c1428', 'rgba(255,176,32,0.4)');
-    text('PILOTS', 52, 148, 12, '#9eb4d4', 'left', 800);
+    text('MECHA-MORPH ARENA', 640, 34, 36, '#f4fbff', 'center', 800);
+    text('TRANSFORMER CORE CLASH', 640, 64, 15, '#ffb020', 'center', 800);
+    text('Fractions  ·  Decimals  ·  Percentages  ·  Ratios  ·  Recurring decimals', 640, 84, 13, '#9eb4d4', 'center', 700);
+    panel(32, 100, 760, 556, '#0c1428', 'rgba(62,224,255,0.35)');
+    panel(808, 100, 440, 556, '#0c1428', 'rgba(255,176,32,0.4)');
+    text('PILOTS', 52, 118, 12, '#9eb4d4', 'left', 800);
     for (let n = 1; n <= 3; n++) {
       const x = 52 + (n - 1) * 150;
       const on = game.players === n;
-      roundRect(x, 162, 136, 40, 10);
+      roundRect(x, 130, 136, 34, 10);
       ctx.fillStyle = on ? '#16324f' : '#10192c';
       ctx.fill();
       ctx.strokeStyle = on ? PILOTS[n - 1].color : '#31445f';
       ctx.stroke();
-      text(n + 'P', x + 68, 182, 16, on ? PILOTS[n - 1].color : '#d7e7ff', 'center', 800);
-      hit(x, 162, 136, 40, { act: 'players', n: n });
+      text(n + 'P', x + 68, 147, 15, on ? PILOTS[n - 1].color : '#d7e7ff', 'center', 800);
+      hit(x, 130, 136, 34, { act: 'players', n: n });
     }
-    text('MODE', 52, 224, 12, '#9eb4d4', 'left', 800);
+    text('MODE', 52, 178, 12, '#9eb4d4', 'left', 800);
     MODES.forEach((id, i) => {
       const x = 52 + i * 240;
       const on = game.mode === id;
-      roundRect(x, 238, 228, 40, 10);
+      roundRect(x, 190, 228, 34, 10);
       ctx.fillStyle = on ? '#16324f' : '#10192c';
       ctx.fill();
       ctx.strokeStyle = on ? '#ffb020' : '#31445f';
       ctx.stroke();
-      text(MODE_META[id].name, x + 114, 258, 14, on ? '#ffb020' : '#d7e7ff', 'center', 800);
-      hit(x, 238, 228, 40, { act: 'mode', id: id });
+      text(MODE_META[id].name, x + 114, 207, 14, on ? '#ffb020' : '#d7e7ff', 'center', 800);
+      hit(x, 190, 228, 34, { act: 'mode', id: id });
     });
-    text('GRADE', 52, 300, 12, '#9eb4d4', 'left', 800);
-    TIERS.forEach((id, i) => {
-      const x = 52 + (i % 4) * 180;
-      const on = game.tier === id;
-      roundRect(x, 314, 170, 48, 10);
-      ctx.fillStyle = on ? '#16324f' : '#10192c';
-      ctx.fill();
-      ctx.strokeStyle = on ? TIER_META[id].tint : '#31445f';
-      ctx.stroke();
-      text(TIER_META[id].name, x + 85, 330, 13, on ? TIER_META[id].tint : '#d7e7ff', 'center', 800);
-      text(TIER_META[id].grade, x + 85, 348, 11, '#9eb4d4', 'center', 700);
-      hit(x, 314, 170, 48, { act: 'tier', id: id });
+    text('PRIMARY', 52, 238, 12, '#9eb4d4', 'left', 800);
+    ['EASY', 'MEDIUM', 'HARD', 'EXTREME'].forEach((id, i) => {
+      drawTierButton(id, 52 + i * 180, 250, 170, 44);
     });
-    text('PRESETS', 52, 382, 12, '#9eb4d4', 'left', 800);
-    PRESETS.forEach((preset, i) => {
-      const x = 52 + i * 180;
-      roundRect(x, 396, 170, 32, 8);
-      ctx.fillStyle = '#10192c';
-      ctx.fill();
-      ctx.strokeStyle = '#3ee0ff';
-      ctx.stroke();
-      text(preset.label, x + 85, 412, 11, '#d7fbff', 'center', 800);
-      hit(x, 396, 170, 32, { act: 'preset', id: preset.id });
-    });
-    text('CONVERSION MODULES', 52, 448, 12, '#9eb4d4', 'left', 800);
-    MODULES.forEach((mod, i) => {
-      const col = i % 2;
-      const row = Math.floor(i / 2);
-      const x = 52 + col * 364;
-      const y = 464 + row * 48;
-      const on = !!mods[mod.id];
-      roundRect(x, y, 348, 40, 10);
-      ctx.fillStyle = on ? 'rgba(62,224,255,0.12)' : '#10192c';
-      ctx.fill();
-      ctx.strokeStyle = on ? '#3ee0ff' : '#31445f';
-      ctx.stroke();
-      text(on ? '[✓]  ' + mod.label : '[  ]  ' + mod.label, x + 174, y + 20, 14, on ? '#f4fbff' : '#8ea0bb', 'center', 800);
-      hit(x, y, 348, 40, { act: 'module', id: mod.id });
-    });
+    text('SECONDARY', 52, 308, 12, '#d38bff', 'left', 800);
+    drawTierButton('SEC1', 52, 320, 348, 44);
+    drawTierButton('SEC2', 414, 320, 348, 44);
+    if (isSecondary(game.tier)) {
+      drawRecurBrief(52, 382, 710);
+    } else {
+      text('PRESETS', 52, 380, 12, '#9eb4d4', 'left', 800);
+      PRESETS.forEach((preset, i) => {
+        const x = 52 + i * 180;
+        roundRect(x, 392, 170, 30, 8);
+        ctx.fillStyle = '#10192c';
+        ctx.fill();
+        ctx.strokeStyle = '#3ee0ff';
+        ctx.stroke();
+        text(preset.label, x + 85, 407, 11, '#d7fbff', 'center', 800);
+        hit(x, 392, 170, 30, { act: 'preset', id: preset.id });
+      });
+      text('CONVERSION MODULES', 52, 438, 12, '#9eb4d4', 'left', 800);
+      MODULES.forEach((mod, i) => {
+        const col = i % 2;
+        const row = Math.floor(i / 2);
+        const x = 52 + col * 364;
+        const y = 452 + row * 46;
+        const on = !!mods[mod.id];
+        roundRect(x, y, 348, 40, 10);
+        ctx.fillStyle = on ? 'rgba(62,224,255,0.12)' : '#10192c';
+        ctx.fill();
+        ctx.strokeStyle = on ? '#3ee0ff' : '#31445f';
+        ctx.stroke();
+        text(on ? '[✓]  ' + mod.label : '[  ]  ' + mod.label, x + 174, y + 20, 14, on ? '#f4fbff' : '#8ea0bb', 'center', 800);
+        hit(x, y, 348, 40, { act: 'module', id: mod.id });
+      });
+    }
     const tier = TIER_META[game.tier];
-    text(tier.role.toUpperCase(), 1028, 160, 18, tier.tint, 'center', 800);
-    text(tier.grade + '  ·  ' + tier.name, 1028, 186, 13, '#d7e7ff', 'center', 700);
+    text(tier.role.toUpperCase(), 1028, 132, 18, tier.tint, 'center', 800);
+    text(tier.grade + '  ·  ' + tier.name, 1028, 156, 13, '#d7e7ff', 'center', 700);
     const blurb = wrapLines(tier.blurb, 380, 14, 600);
-    blurb.forEach((line, i) => text(line, 1028, 220 + i * 20, 14, '#c5d4ea', 'center', 600));
+    blurb.forEach((line, i) => text(line, 1028, 186 + i * 18, 14, '#c5d4ea', 'center', 600));
+    let infoY = 186 + blurb.length * 18 + 14;
     const modeLines = wrapLines(MODE_META[game.mode].blurb, 380, 14, 600);
-    modeLines.forEach((line, i) => text(line, 1028, 300 + i * 18, 14, '#ffd79a', 'center', 600));
+    modeLines.forEach((line, i) => text(line, 1028, infoY + i * 18, 14, '#ffd79a', 'center', 600));
+    infoY += modeLines.length * 18 + 16;
     const controls = game.players === 1
       ? ['P1  mouse,  1 2 3 4,  arrows + space', 'Gamepad 0: D-pad and A']
       : ['P1 crimson: mouse / 1 2 3 4 / pad 0', 'P2 azure: Q W E R / pad 1', 'P3 emerald: U I O P / pad 2'];
-    controls.forEach((line, i) => text(line, 1028, 380 + i * 22, 13, '#d7e7ff', 'center', 700));
-    text(game.mode === 'COOP' ? 'BEST TEAM  ' + teamBest : 'BEST SCORE  ' + soloBest, 1028, 470, 13, '#9eb4d4', 'center', 700);
-    drawButton('launch', 848, 520, 360, 64, 'LAUNCH ARENA', true);
-    text('1 2 3 pilots   ·   arrows cycle grade and mode   ·   Enter launches   ·   M mutes', 640, 668, 13, '#8ea0bb', 'center', 600);
+    controls.forEach((line, i) => text(line, 1028, infoY + i * 18, 13, '#d7e7ff', 'center', 700));
+    text(game.mode === 'COOP' ? 'BEST TEAM  ' + teamBest : 'BEST SCORE  ' + soloBest, 1028, 568, 13, '#9eb4d4', 'center', 700);
+    drawButton('launch', 848, 588, 360, 52, 'LAUNCH ARENA', true);
+    text('1 2 3 pilots   ·   arrows cycle grade and mode   ·   Enter launches   ·   M mutes', 640, 692, 13, '#8ea0bb', 'center', 600);
     drawMute(1172, 16);
   }
   function drawResult() {
@@ -2508,7 +3469,7 @@
       cycleTier(dir);
       return;
     }
-    if (game.screen !== 'play' || game.paused || game.drawer || game.lockout > 0) return;
+    if (game.screen !== 'play' || game.paused || game.drawer || game.lockout > 0 || game.phase === 'fire') return;
     if (!allowed(pi)) {
       if (game.mode !== 'DUEL') toast(PILOTS[activePilot()].name + ' has the controls for this step.');
       return;
@@ -2518,6 +3479,7 @@
     sound.click();
   }
   function confirmFocus(pi) {
+    if (game.phase === 'fire') { fireHunt(); return; }
     if (game.screen === 'title' && pi === 0) { startGame(); return; }
     if (game.screen === 'result' && pi === 0) { startGame(); return; }
     if (game.screen !== 'play' || game.paused || game.drawer) return;
@@ -2539,6 +3501,7 @@
     }
     if (game.screen === 'title') return;
     if (game.screen !== 'play' || game.paused) return;
+    if (game.phase === 'fire') return;
     pickCard(slot, game.mode === 'DUEL' ? pi : (allowed(pi) ? pi : pi));
   }
 
@@ -2572,6 +3535,7 @@
     }
     if (spot.act === 'resume') { game.paused = false; return; }
     if (game.paused) return;
+    if (spot.act === 'fire') { fireHunt(); return; }
     if (spot.act === 'card') {
       if (game.mode === 'DUEL') pickCard(spot.i, 0);
       else pickCard(spot.i, activePilot());
@@ -2617,6 +3581,10 @@
       return;
     }
     if (game.paused) return;
+    if (game.phase === 'fire') {
+      if (e.code === 'Enter' || e.code === 'Space') fireHunt();
+      return;
+    }
     if (e.code === 'ArrowLeft') { nudge(0, -1); return; }
     if (e.code === 'ArrowRight') { nudge(0, 1); return; }
     if (e.code === 'Enter' || e.code === 'Space') { confirmFocus(0); return; }
@@ -2629,13 +3597,27 @@
     const p = screenToVirtual(e.clientX, e.clientY);
     pointer.x = p.x;
     pointer.y = p.y;
+    pointer.down = true;
+    hunt.pressX = p.x;
+    hunt.pressY = p.y;
     if (canvas) canvas.focus();
     activate(hitSpot(p.x, p.y));
+  }
+  function onPointerUp(e) {
+    const p = screenToVirtual(e.clientX, e.clientY);
+    pointer.x = p.x;
+    pointer.y = p.y;
+    const moved = Math.hypot(p.x - hunt.pressX, p.y - hunt.pressY);
+    pointer.down = false;
+    if (game.screen === 'play' && game.phase === 'fire' && !game.paused && !game.drawer && moved < 22) fireHunt();
   }
   function onMove(e) {
     const p = screenToVirtual(e.clientX, e.clientY);
     pointer.x = p.x;
     pointer.y = p.y;
+    if (game.phase === 'fire' && hunt.active && hunt.intro <= 0) {
+      if (Math.hypot(p.x - hunt.pressX, p.y - hunt.pressY) > 28) hunt.aimed = true;
+    }
   }
   function onPad(i, kind) {
     sound.unlock();
@@ -2644,6 +3626,8 @@
     else if (kind === 'a') confirmFocus(i);
   }
   function pollPads() {
+    stick.x = 0;
+    stick.y = 0;
     if (!navigator.getGamepads) return;
     let pads;
     try { pads = navigator.getGamepads(); } catch (err) { return; }
@@ -2653,12 +3637,21 @@
       if (!gp || i >= Math.max(game.players, 1) && game.screen !== 'title') continue;
       const mem = padMem[i];
       const ax = gp.axes && gp.axes.length ? gp.axes[0] : 0;
+      const ay = gp.axes && gp.axes.length > 1 ? gp.axes[1] : 0;
       const left = ax < -0.55 || !!(gp.buttons[14] && gp.buttons[14].pressed);
       const right = ax > 0.55 || !!(gp.buttons[15] && gp.buttons[15].pressed);
+      const up = !!(gp.buttons[12] && gp.buttons[12].pressed);
+      const down = !!(gp.buttons[13] && gp.buttons[13].pressed);
+      if (i === 0 && game.phase === 'fire') {
+        stick.x = Math.abs(ax) > 0.28 ? ax : (left ? -1 : right ? 1 : 0);
+        stick.y = Math.abs(ay) > 0.28 ? ay : (up ? -1 : down ? 1 : 0);
+      }
       const a = !!(gp.buttons[0] && gp.buttons[0].pressed);
       if (padPrimed) {
-        if (left && !mem.left) onPad(i, 'left');
-        if (right && !mem.right) onPad(i, 'right');
+        if (game.phase !== 'fire') {
+          if (left && !mem.left) onPad(i, 'left');
+          if (right && !mem.right) onPad(i, 'right');
+        }
         if (a && !mem.a) onPad(i, 'a');
       }
       mem.left = left;
@@ -2679,6 +3672,7 @@
     if (fx.recoil > 0) fx.recoil = Math.max(0, fx.recoil - dt * 2);
     if (fx.charge > 0) fx.charge = Math.max(0, fx.charge - dt);
     if (fx.beam > 0) fx.beam = Math.min(1.2, fx.beam + dt * 1.8);
+    if (fx.boom > 0) fx.boom = Math.max(0, fx.boom - dt * 0.7);
     if (fx.morph > 0 && fx.morph < 1) fx.morph = Math.min(1, fx.morph + dt * 2.2);
     for (let i = particles.length - 1; i >= 0; i--) {
       const p = particles[i];
@@ -2701,6 +3695,10 @@
     if (game.lockout > 0) {
       game.lockout -= dt;
       if (game.lockout <= 0) finishLockout();
+      return;
+    }
+    if (game.phase === 'fire') {
+      if (hunt.active && !game.fired) updateHunt(dt);
       return;
     }
     if (game.clock > 0) {
@@ -2865,7 +3863,9 @@
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', () => { Object.keys(held).forEach(k => { held[k] = false; }); });
     canvas.addEventListener('pointerdown', onPointer);
+    canvas.addEventListener('pointerup', onPointerUp);
     canvas.addEventListener('pointermove', onMove);
+    canvas.addEventListener('pointerleave', () => { pointer.down = false; });
     canvas.addEventListener('contextmenu', e => e.preventDefault());
     requestAnimationFrame(frame);
     canvas.focus();
@@ -2889,6 +3889,9 @@
     problemRatioToFrac: problemRatioToFrac,
     buildChain: buildChain,
     generateProblem: generateProblem,
+    problemFromRecur: problemFromRecur,
+    recurPools: recurPools,
+    isSecondary: isSecondary,
     valueKey: valueKey,
     plain: plain,
     mods: mods,
