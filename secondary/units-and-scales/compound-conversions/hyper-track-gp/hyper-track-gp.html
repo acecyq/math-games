@@ -1,0 +1,3277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="grade" content="S1-S4">
+<title>Hyper-Track GP: Telemetry Pit-Wall Duel</title>
+<style>
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #070910;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: "Segoe UI", "Avenir Next", system-ui, sans-serif;
+  }
+  canvas {
+    display: block;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    outline: none;
+    box-shadow: 0 0 0 1px rgba(80, 220, 255, 0.08);
+  }
+  #live {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas" tabindex="0" aria-label="Hyper-Track GP telemetry pit-wall duel. Step 1 locks the conversion factor. Step 2 transmits the converted telemetry."></canvas>
+<div id="live" aria-live="polite"></div>
+<noscript><p>Hyper-Track GP needs JavaScript to open the pit wall.</p></noscript>
+<script>
+(() => {
+  "use strict";
+
+  const W = 1280;
+  const H = 720;
+  const FONT = '"Segoe UI", "Avenir Next", system-ui, sans-serif';
+  const MATH = 'Georgia, "Iowan Old Style", "Palatino Linotype", Palatino, serif';
+  const RACE_LEN = 8;
+  const EXTREME_SECONDS = 30;
+
+  const COL = {
+    bg: "#070910",
+    ink: "#f4fbff",
+    dim: "#93b0c8",
+    faint: "#6d8498",
+    cyan: "#3ef0ff",
+    magenta: "#ff4fd8",
+    emerald: "#3dffb0",
+    gold: "#ffd56a",
+    crimson: "#ff3b5c",
+    azure: "#3aa0ff",
+    card: "#101826",
+    line: "#24344a",
+    asphalt: "#141922",
+    white: "#f7fbff"
+  };
+
+  const POD = [
+    { tag: "P1 RED", name: "Crimson", color: "#ff3b5c", keys: ["1", "2", "3", "4"] },
+    { tag: "P2 BLUE", name: "Azure", color: "#3aa0ff", keys: ["Q", "W", "E", "R"] },
+    { tag: "P3 GREEN", name: "Emerald", color: "#2ee6a6", keys: ["U", "I", "O", "P"] }
+  ];
+  const CODES = [
+    ["Digit1", "Digit2", "Digit3", "Digit4", "Numpad1", "Numpad2", "Numpad3", "Numpad4"],
+    ["KeyQ", "KeyW", "KeyE", "KeyR"],
+    ["KeyU", "KeyI", "KeyO", "KeyP"]
+  ];
+
+  const TIERS = [
+    { name: "SEC 1", role: "Karting Rookie", blurb: "km/h ↔ m/s, and cm², cm³, m³, ℓ with the power written out." },
+    { name: "SEC 2", role: "Formula-3 Engineer", blurb: "Map scales 1 : n, area scales 1 : n², and compound flow rates." },
+    { name: "SEC 3-4", role: "Hyper-GP Strategist", blurb: "Density, MJ ↔ kWh, and prefixes in decimal and standard form." },
+    { name: "EXTREME", role: "Grand Prix World Champion", blurb: "Two-step chains on a sector clock. Streaks pay ×2, then ×3." }
+  ];
+
+  const MODULES = [
+    { id: "speed", name: "Speed & Flow Rates", detail: "km/h ↔ m/s, ml/s ↔ ℓ/h", short: "SPEED" },
+    { id: "map", name: "Map Scale & Circuit Area", detail: "1 : n, cm² ↔ km² ↔ m²", short: "MAP" },
+    { id: "dens", name: "Density & Energy", detail: "g/cm³ ↔ kg/m³, MJ ↔ kWh", short: "ENERGY" },
+    { id: "prefix", name: "Prefixes & Standard Form", detail: "n, μ, m, k, M, G", short: "PREFIX" }
+  ];
+
+  const PRESETS = [
+    { id: "all", name: "ALL 4 TELEMETRY", set: { speed: true, map: true, dens: true, prefix: true } },
+    { id: "s12", name: "SEC 1-2 SPEED & SCALE", set: { speed: true, map: true, dens: false, prefix: false } },
+    { id: "s34", name: "SEC 3-4 ENERGY & PREFIXES", set: { speed: false, map: false, dens: true, prefix: true } },
+    { id: "rates", name: "RATES ONLY", set: { speed: true, map: false, dens: false, prefix: false } }
+  ];
+
+  const MODES = [
+    { id: "solo", name: "SOLO TIME-TRIAL", hint: "1 driver · lap record · 3 shields" },
+    { id: "coop", name: "TEAM CO-OP PIT-CREW", hint: "2–3 engineers · one team score" },
+    { id: "duel", name: "HYPER-TRACK DUEL", hint: "2–3 lanes · separate sectors" }
+  ];
+
+  const PREF = [
+    { id: "n", sym: "n", name: "nano", exp: -9 },
+    { id: "u", sym: "μ", name: "micro", exp: -6 },
+    { id: "m", sym: "m", name: "milli", exp: -3 },
+    { id: "base", sym: "", name: "base", exp: 0 },
+    { id: "k", sym: "k", name: "kilo", exp: 3 },
+    { id: "M", sym: "M", name: "mega", exp: 6 },
+    { id: "G", sym: "G", name: "giga", exp: 9 }
+  ];
+
+  const FAM = {
+    length: { sym: "m", noun: "length", scenes: [["LiDAR PULSE", "LiDAR laser pulse"], ["TREAD WEAR", "Tire tread wear"], ["RIDE HEIGHT", "Ride-height laser"], ["SPARK GAP", "Plug spark gap"], ["BRAKE SENSOR", "Brake-disc sensor"]] },
+    power: { sym: "W", noun: "power", scenes: [["MOTOR OUTPUT", "Motor output"], ["ERS DEPLOY", "ERS deploy spike"], ["INVERTER", "Inverter rail"], ["FAN DRIVE", "Cooling-fan drive"]] },
+    mass: { sym: "g", noun: "mass", scenes: [["BALLAST CHIP", "Ballast chip"], ["FUEL SAMPLE", "Fuel sample"], ["SENSOR MASS", "Wheel-speed sensor"]] }
+  };
+
+  const SPEED_PAIRS = [
+    [18, 5], [36, 10], [54, 15], [72, 20], [90, 25], [108, 30], [126, 35], [144, 40], [162, 45], [180, 50]
+  ];
+  const SPEED_SCENES = [["SPEED TRAP", "Straightaway speed trap"], ["CORNER EXIT", "Corner-exit radar"], ["DRS DETECT", "DRS detection zone"], ["KINK ENTRY", "Kink-entry beam"], ["BRIDGE STRAIGHT", "Bridge-straight trap"], ["TUNNEL MOUTH", "Tunnel-mouth sensor"]];
+  const FLOW_ML = [50, 75, 100, 125, 150, 200, 250, 300, 400, 500];
+  const FLOW_SCENES = [["FUEL INJECTION", "Fuel injection"], ["COOLANT FLOW", "Coolant flow"], ["OIL SCAVENGE", "Oil scavenge pump"], ["WASHER JET", "Washer-jet flow"], ["INTERCOOLER", "Intercooler pump"]];
+  const M3H_TENTHS = [36, 72, 108, 144, 180, 216, 360, 540, 720];
+  const LMIN = [25, 50, 75, 100, 150, 200, 250, 300, 400, 500];
+  const NICE = [
+    [25, -2], [5, -1], [75, -2], [8, -1], [12, -1], [15, -1], [25, -1], [35, -1], [45, -1],
+    [5, 0], [75, -1], [8, 0], [12, 0], [15, 0], [18, 0], [24, 0], [25, 0], [36, 0], [45, 0],
+    [72, 0], [75, 0], [125, 0], [250, 0], [360, 0], [450, 0], [720, 0], [75, 1], [125, 1], [25, 1], [36, 1]
+  ];
+  const KWH = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15];
+  const KJ = [250, 360, 450, 500, 720, 750, 900, 1200, 1250, 1800, 2500, 3600, 4500, 7200];
+  const DENS = [
+    { name: "Chassis carbon-alloy", c: 18, e: -1 },
+    { name: "Aluminium wishbone", c: 27, e: -1 },
+    { name: "Steel driveshaft", c: 78, e: -1 },
+    { name: "Titanium fastener", c: 45, e: -1 },
+    { name: "Copper busbar", c: 89, e: -1 },
+    { name: "Concrete ballast", c: 24, e: -1 },
+    { name: "Fuel blend", c: 8, e: -1 },
+    { name: "Coolant mix", c: 12, e: -1 },
+    { name: "Brake ceramic", c: 36, e: -1 },
+    { name: "Lead ballast", c: 113, e: -1 },
+    { name: "Glass-fibre panel", c: 16, e: -1 },
+    { name: "Magnesium casing", c: 174, e: -2 }
+  ];
+  const MAPS = [
+    { n: 10000, num: 1, den: 10 },
+    { n: 20000, num: 1, den: 5 },
+    { n: 25000, num: 1, den: 4 },
+    { n: 40000, num: 2, den: 5 },
+    { n: 50000, num: 1, den: 2 },
+    { n: 100000, num: 1, den: 1 },
+    { n: 125000, num: 5, den: 4 },
+    { n: 200000, num: 2, den: 1 },
+    { n: 250000, num: 5, den: 2 },
+    { n: 500000, num: 5, den: 1 }
+  ];
+  const MAP_CM = [2, 3, 4, 5, 6, 8, 10, 12, 15, 16, 20];
+  const MAP_CM2 = [2, 3, 4, 5, 6, 8, 10, 12, 16];
+  const MANT_I = [12, 18, 24, 25, 36, 45, 48, 64, 65, 72, 75, 96, 120, 150, 180, 240, 250, 320, 360, 450, 480, 640, 650, 720, 750, 840, 960];
+  const MANT_D = [[12, -1], [15, -1], [18, -1], [24, -1], [25, -1], [32, -1], [36, -1], [45, -1], [48, -1], [54, -1], [64, -1], [65, -1], [72, -1], [84, -1], [96, -1]];
+  const CHAIN_METRES = [2, 4, 5, 8, 10, 20, 25, 40, 50];
+
+  const G = {
+    screen: "title",
+    players: 1,
+    mode: "solo",
+    tier: 0,
+    modules: { speed: true, map: true, dens: true, prefix: true },
+    lanes: [],
+    drawer: false,
+    clock: 0,
+    toast: "",
+    toastUntil: 0,
+    pointer: { x: -1, y: -1 },
+    padPrev: [{ l: false, r: false, a: false }, { l: false, r: false, a: false }, { l: false, r: false, a: false }]
+  };
+
+  let canvas = null;
+  let ctx = null;
+  let hits = [];
+  let bootError = "";
+  let liveEl = null;
+  let announced = "";
+
+  const stars = [];
+  for (let i = 0; i < 48; i++) stars.push({ x: Math.random() * W, y: Math.random() * 360, r: Math.random() * 1.4 + 0.3, p: Math.random() * 6 });
+  const skyline = [];
+  for (let x = 0; x < W; x += 46) skyline.push({ x: x, w: 28 + Math.random() * 30, h: 18 + Math.random() * 46, hue: Math.random() });
+
+  function randInt(a, b) { return a + Math.floor(Math.random() * (b - a + 1)); }
+  function pick(arr) { return arr[randInt(0, arr.length - 1)]; }
+  function shuffle(list) {
+    const a = list.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const t = a[i];
+      a[i] = a[j];
+      a[j] = t;
+    }
+    return a;
+  }
+  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+  function gcd(a, b) {
+    a = Math.abs(Math.round(a));
+    b = Math.abs(Math.round(b));
+    while (b) { const t = a % b; a = b; b = t; }
+    return a || 1;
+  }
+
+  function normCE(c, e) {
+    c = Math.round(c);
+    if (!isFinite(c) || !isFinite(e)) return null;
+    if (c === 0) return { c: 0, e: 0 };
+    while (c % 10 === 0) { c /= 10; e += 1; }
+    return { c: c, e: e };
+  }
+  function divToCE(numer, denom) {
+    if (!isFinite(numer) || !isFinite(denom) || denom === 0) return null;
+    numer = Math.round(numer);
+    denom = Math.round(denom);
+    if (Math.abs(numer) > 9e14) return null;
+    if (denom < 0) { numer = -numer; denom = -denom; }
+    const g = gcd(numer, denom);
+    numer /= g;
+    denom /= g;
+    let e = 0;
+    let guard = 0;
+    while (denom % 2 === 0) {
+      denom /= 2;
+      numer *= 5;
+      e -= 1;
+      if (++guard > 24 || Math.abs(numer) > 9e14) return null;
+    }
+    while (denom % 5 === 0) {
+      denom /= 5;
+      numer *= 2;
+      e -= 1;
+      if (++guard > 40 || Math.abs(numer) > 9e14) return null;
+    }
+    if (denom !== 1) return null;
+    return { c: numer, e: e };
+  }
+  function scaleCE(c, e, num, den) {
+    const r = divToCE(c * num, den);
+    if (!r) return null;
+    return normCE(r.c, r.e + e);
+  }
+  function applyAlt(c, e, alt) {
+    if (typeof alt.delta === "number") return normCE(c, e + alt.delta);
+    return scaleCE(c, e, alt.num, alt.den);
+  }
+  function canon(v) { return v ? v.c + "e" + v.e : ""; }
+
+  function groupDigits(s) {
+    let neg = false;
+    if (s[0] === "−" || s[0] === "-") { neg = true; s = s.slice(1); }
+    const bits = s.split(".");
+    const g = bits[0].replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+    return (neg ? "−" : "") + g + (bits[1] ? "." + bits[1] : "");
+  }
+  function formatCE(c, e) {
+    const n = normCE(c, e);
+    if (!n) return "?";
+    if (n.c === 0) return "0";
+    const neg = n.c < 0;
+    const s = String(Math.abs(n.c));
+    let out;
+    if (n.e >= 0) out = s + "0".repeat(n.e);
+    else {
+      const d = -n.e;
+      if (s.length <= d) out = "0." + "0".repeat(d - s.length) + s;
+      else {
+        const ip = s.slice(0, s.length - d);
+        const fp = s.slice(s.length - d).replace(/0+$/, "");
+        out = ip + (fp ? "." + fp : "");
+      }
+    }
+    return groupDigits((neg ? "−" : "") + out);
+  }
+  function sfOf(c, e) {
+    const n = normCE(c, e);
+    let neg = n.c < 0;
+    let s = String(Math.abs(n.c));
+    let exp = n.e;
+    const pow = exp + s.length - 1;
+    let mant = s[0];
+    const frac = s.slice(1);
+    if (frac) mant += "." + frac;
+    return { mant: (neg ? "−" : "") + mant, exp: pow };
+  }
+  function plainUgly(c, e) {
+    const plain = formatCE(c, e);
+    const dec = (plain.split(".")[1] || "").length;
+    const ints = plain.split(".")[0].replace(/[^0-9]/g, "").length;
+    return dec > 3 || ints > 6;
+  }
+
+  function uniExp(e) {
+    const map = { "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴", "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹", "-": "⁻" };
+    const s = String(e);
+    let out = "";
+    for (let i = 0; i < s.length; i++) out += map[s[i]] || s[i];
+    return out;
+  }
+
+  function selfCheck() {
+    function expect(cond, msg) { if (!cond) throw new Error(msg); }
+    expect(formatCE(scaleCE(108, 0, 10, 36).c, scaleCE(108, 0, 10, 36).e) === "30", "108 km/h");
+    expect(formatCE(scaleCE(25, 0, 36, 10).c, scaleCE(25, 0, 36, 10).e) === "90", "25 m/s");
+    expect(formatCE(scaleCE(250, 0, 36, 10).c, scaleCE(250, 0, 36, 10).e) === "900", "250 ml/s");
+    expect(formatCE(scaleCE(36, -1, 10, 36).c, scaleCE(36, -1, 10, 36).e) === "1", "3.6 m3/h");
+    expect(formatCE(scaleCE(4, 0, 1, 4).c, scaleCE(4, 0, 1, 4).e) === "1", "4 cm2 * 0.25");
+    expect(formatCE(scaleCE(8, 0, 1, 4).c, scaleCE(8, 0, 1, 4).e) === "2", "8 cm");
+    expect(formatCE(scaleCE(4, 0, 1, 16).c, scaleCE(4, 0, 1, 16).e) === "0.25", "4 cm2 scale");
+    expect(formatCE(scaleCE(35000, 0, 1, 10000).c, scaleCE(35000, 0, 1, 10000).e) === "3.5", "35000 cm2");
+    expect(formatCE(scaleCE(35000, 0, 1, 100).c, scaleCE(35000, 0, 1, 100).e) === "350", "div 100 trap");
+    expect(formatCE(scaleCE(18, -1, 1000, 1).c, scaleCE(18, -1, 1000, 1).e) === "1 800", "density");
+    expect(formatCE(scaleCE(72, -1, 10, 36).c, scaleCE(72, -1, 10, 36).e) === "2", "7.2 MJ");
+    expect(formatCE(scaleCE(72, -1, 36, 10).c, scaleCE(72, -1, 36, 10).e) === "25.92", "7.2 x 3.6");
+    expect(formatCE(scaleCE(450, 0, 1, 1000).c, scaleCE(450, 0, 1, 1000).e) === "0.45", "450 kJ");
+    const lidar = sfOf(650, -9);
+    expect(lidar.mant === "6.5" && lidar.exp === -7, "lidar " + lidar.mant + " " + lidar.exp);
+    const tread = sfOf(450, -6);
+    expect(tread.mant === "4.5" && tread.exp === -4, "tread");
+    const mw = sfOf(scaleCE(12, -1, 1000000, 1).c, scaleCE(12, -1, 1000000, 1).e);
+    expect(mw.mant === "1.2" && mw.exp === 6, "MW " + mw.mant + "e" + mw.exp);
+    expect(formatCE(scaleCE(36, 0, 1000, 36).c, scaleCE(36, 0, 1000, 36).e) === "1 000", "cm/s");
+    expect(formatCE(scaleCE(36, -1, 10, 36).c, scaleCE(36, -1, 10, 36).e) === "1", "g/s");
+    const alloy = sfOf(scaleCE(18, -1, 1000000, 1).c, scaleCE(18, -1, 1000000, 1).e);
+    expect(alloy.mant === "1.8" && alloy.exp === 6, "g/mm3");
+    const sf1800 = sfOf(18, 2);
+    expect(sf1800.mant === "1.8" && sf1800.exp === 3, "1800 sf");
+    expect(formatCE(1, -4) === "0.0001", "plain tiny");
+    expect(formatCE(625, -4) === "0.0625", "0625");
+  }
+
+  function u(text) { return [{ k: "u", v: text }]; }
+  function uPow(text, pow) {
+    const t = [{ k: "u", v: text }];
+    if (pow && pow !== 1) t.push({ k: "sup", v: String(pow) });
+    return t;
+  }
+  function uTail(head, pow, tail) {
+    return uPow(head, pow).concat([{ k: "u", v: tail }]);
+  }
+  const UNIT = {
+    kmh: () => u("km/h"),
+    ms: () => u("m/s"),
+    cms: () => u("cm/s"),
+    mls: () => u("ml/s"),
+    mlmin: () => u("ml/min"),
+    lh: () => u("ℓ/h"),
+    lmin: () => u("ℓ/min"),
+    ls: () => u("ℓ/s"),
+    m3h: () => uTail("m", "3", "/h"),
+    kgh: () => u("kg/h"),
+    gs: () => u("g/s"),
+    cm: () => u("cm"),
+    cm2: () => uPow("cm", "2"),
+    m2: () => uPow("m", "2"),
+    km2: () => uPow("km", "2"),
+    cm3: () => uPow("cm", "3"),
+    m3: () => uPow("m", "3"),
+    L: () => u("ℓ"),
+    gcm3: () => uTail("g/cm", "3", ""),
+    kgm3: () => uTail("kg/m", "3", ""),
+    gmm3: () => uTail("g/mm", "3", ""),
+    MJ: () => u("MJ"),
+    kWh: () => u("kWh"),
+    kJ: () => u("kJ"),
+    J: () => u("J")
+  };
+
+  function numUnit(label, unit) { return [{ k: "n", v: label }, { k: "sp" }].concat(unit); }
+  function sfTokens(mant, exp, unit) {
+    return [{ k: "n", v: mant }, { k: "sp" }, { k: "n", v: "×" }, { k: "sp" }, { k: "ten", e: exp }, { k: "sp" }].concat(unit);
+  }
+  function labelTok(label) { return [{ k: "n", v: label }]; }
+  function powTok(sign, exp) { return [{ k: "n", v: sign }, { k: "sp" }, { k: "ten", e: exp }]; }
+  function chainTok(a, b) {
+    return [{ k: "n", v: a }, { k: "sp" }, { k: "u", v: "then" }, { k: "sp" }, { k: "n", v: b }];
+  }
+  function chainPow(a, sign, exp) {
+    return [{ k: "n", v: a }, { k: "sp" }, { k: "u", v: "then" }, { k: "sp" }, { k: "n", v: sign }, { k: "sp" }, { k: "ten", e: exp }];
+  }
+  function tokensToText(tokens) {
+    let s = "";
+    for (let i = 0; i < tokens.length; i++) {
+      const t = tokens[i];
+      if (t.k === "sp") s += " ";
+      else if (t.k === "sup") s += toSup(t.v);
+      else if (t.k === "ten") s += "10" + uniExp(t.e);
+      else s += t.v;
+    }
+    return s.replace(/\s+/g, " ").trim();
+  }
+  function toSup(v) {
+    const map = { "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴", "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹", "-": "⁻", "−": "⁻" };
+    let out = "";
+    const s = String(v);
+    for (let i = 0; i < s.length; i++) out += map[s[i]] || s[i];
+    return out;
+  }
+  function valueTokens(c, e, unit, style) {
+    const n = normCE(c, e);
+    const sf = sfOf(n.c, n.e);
+    const plain = formatCE(n.c, n.e);
+    const useSF = style === "sf" || (style !== "plain" && plainUgly(n.c, n.e));
+    if (useSF) return sfTokens(sf.mant, sf.exp, unit);
+    return numUnit(plain, unit);
+  }
+  function shown(c, e, unit, style) { return tokensToText(valueTokens(c, e, unit, style)); }
+
+  function ratioOp(label, num, den, tip) {
+    return { key: "r:" + label, num: num, den: den, tokens: labelTok(label), tip: tip, correct: false };
+  }
+  function expOp(sign, exp, tip) {
+    const delta = sign === "÷" ? -exp : exp;
+    return { key: "p:" + sign + exp, delta: delta, tokens: powTok(sign, exp), tip: tip, correct: false };
+  }
+  function deltaOp(delta, tip) {
+    return { key: "d:" + delta, delta: delta, tokens: powTok("×", delta), tip: tip, correct: false };
+  }
+  function wordOp(label, num, den, tip, tokens) {
+    return { key: "w:" + label, num: num, den: den, tokens: tokens || labelTok(label), tip: tip, correct: false };
+  }
+
+  function assemble(o) {
+    const alts = [];
+    const seen = new Set();
+    const seenLab = new Set();
+    const seenVal = new Set();
+    for (let i = 0; i < o.alts.length; i++) {
+      const a = o.alts[i];
+      const v = applyAlt(o.fromC, o.fromE, a);
+      if (!v) continue;
+      const key = canon(v);
+      const lab = tokensToText(a.tokens);
+      const valText = tokensToText(valueTokens(v.c, v.e, o.toUnit, o.style || "plain"));
+      if (seen.has(key) || seenLab.has(lab) || seenVal.has(valText)) continue;
+      seen.add(key);
+      seenLab.add(lab);
+      seenVal.add(valText);
+      alts.push({ alt: a, v: v });
+      if (alts.length === 4) break;
+    }
+    if (alts.length < 4) return null;
+    if (!alts.some((x) => x.alt.correct)) return null;
+    const factorCards = [];
+    const valueCards = [];
+    for (let i = 0; i < alts.length; i++) {
+      const a = alts[i].alt;
+      const v = alts[i].v;
+      factorCards.push({
+        key: "f:" + a.key,
+        tokens: a.tokens,
+        sub: o.arrow,
+        correct: !!a.correct,
+        tip: a.tip || "",
+        text: tokensToText(a.tokens)
+      });
+      const tokens = valueTokens(v.c, v.e, o.toUnit, o.style || "plain");
+      valueCards.push({
+        key: "v:" + canon(v),
+        tokens: tokens,
+        sub: "",
+        correct: !!a.correct,
+        tip: a.tip || "",
+        text: tokensToText(tokens)
+      });
+    }
+    const fromTokens = valueTokens(o.fromC, o.fromE, o.fromUnit, o.fromStyle || "plain");
+    const correctF = factorCards.find((c) => c.correct);
+    const correctV = valueCards.find((c) => c.correct);
+    return {
+      sig: o.sig,
+      module: o.module,
+      banner: o.banner,
+      scene: o.scene,
+      fromTokens: fromTokens,
+      toUnit: o.toUnit,
+      factorTokens: correctF.tokens,
+      worked: tokensToText(fromTokens) + "   " + correctF.text + "   =   " + correctV.text,
+      steps: [shuffle(factorCards), shuffle(valueCards)]
+    };
+  }
+
+  function activeModules() {
+    return MODULES.filter((m) => G.modules[m.id]).map((m) => m.id);
+  }
+
+  function generatorsFor() {
+    const tier = G.tier;
+    const mods = activeModules();
+    let gens = [];
+    mods.forEach((id) => {
+      if (tier === 3) {
+        if (id === "speed") gens.push(genChainCms, genChainMass, genChainMlMin);
+        else if (id === "map") gens.push(genChainMap);
+        else if (id === "dens") gens.push(genChainDensity, genChainJoule, genEnergy, genKiloEnergy);
+        else gens.push(genChainPrefix, genPrefix);
+      } else if (id === "speed") {
+        gens.push(genSpeed);
+        if (tier >= 1) gens.push(genFlowMl, genFlowCube, genFlowMin);
+      } else if (id === "map") {
+        gens.push(genArea, genVolume);
+        if (tier >= 1) gens.push(genMapLinear, genMapArea);
+      } else if (id === "dens") {
+        gens.push(genDensity, genEnergy, genKiloEnergy);
+      } else gens.push(genPrefix);
+    });
+    if (!gens.length) gens.push(genSpeed);
+    return gens;
+  }
+
+  function makeQuestion(lane) {
+    const gens = generatorsFor();
+    for (let i = 0; i < 28; i++) {
+      let q = null;
+      try { q = pick(gens)(); } catch (err) { q = null; }
+      if (!q) continue;
+      if (lane.history.indexOf(q.sig) >= 0) continue;
+      if (G.lanes.some((other) => other !== lane && other.q && other.q.sig === q.sig)) continue;
+      lane.history.push(q.sig);
+      while (lane.history.length > 8) lane.history.shift();
+      return q;
+    }
+    let q = null;
+    try { q = pick(gens)() || genSpeed(); } catch (err) { q = genSpeed(); }
+    if (!q) q = genSpeed();
+    lane.history.push(q.sig);
+    while (lane.history.length > 8) lane.history.shift();
+    return q;
+  }
+
+  function speedTip(toMs, fromText, goodText, wrongText, how) {
+    if (toMs) {
+      return "1 km/h = 1000 m / 3600 s = 1/3.6 m/s. km/h → m/s gives a SMALLER number — DIVIDE by 3.6 (" + fromText + " ÷ 3.6 = " + goodText + "). " + how + " gives " + wrongText + ".";
+    }
+    return "1 m/s = 3.6 km/h. m/s → km/h gives a LARGER number — MULTIPLY by 3.6 (" + fromText + " × 3.6 = " + goodText + "). " + how + " gives " + wrongText + ".";
+  }
+
+  function genSpeed() {
+    const pair = pick(SPEED_PAIRS);
+    const scene = pick(SPEED_SCENES);
+    const toMs = Math.random() < 0.62;
+    const fromC = toMs ? pair[0] : pair[1];
+    const fromE = 0;
+    const fromUnit = toMs ? UNIT.kmh() : UNIT.ms();
+    const toUnit = toMs ? UNIT.ms() : UNIT.kmh();
+    const good = toMs ? ratioOp("÷ 3.6", 10, 36, "") : ratioOp("× 3.6", 36, 10, "");
+    good.correct = true;
+    const wrongs = toMs
+      ? [ratioOp("× 3.6", 36, 10, ""), ratioOp("÷ 36", 1, 36, ""), ratioOp("÷ 0.36", 100, 36, ""), ratioOp("× 1.8", 18, 10, "")]
+      : [ratioOp("÷ 3.6", 10, 36, ""), ratioOp("× 36", 36, 1, ""), ratioOp("× 1.8", 18, 10, ""), ratioOp("× 0.36", 36, 100, "")];
+    const fromText = formatCE(fromC, fromE);
+    const goodText = formatCE(applyAlt(fromC, fromE, good).c, applyAlt(fromC, fromE, good).e);
+    const hows = toMs
+      ? ["Multiplying by 3.6 instead of dividing", "Dividing by 36 slips the decimal one place", "Dividing by 0.36 moves the decimal the wrong way", "Halving 3.6 is not the bridge"]
+      : ["Dividing by 3.6 runs the bridge backwards", "Multiplying by 36 slips the decimal", "1.8 is only half of 3.6", "0.36 is ten times too small"];
+    wrongs.forEach((w, i) => {
+      const wv = applyAlt(fromC, fromE, w);
+      const wrongText = wv ? formatCE(wv.c, wv.e) : "?";
+      w.tip = speedTip(toMs, fromText, goodText, wrongText, hows[i] || "That factor");
+    });
+    good.tip = "";
+    return assemble({
+      sig: "speed:" + (toMs ? "ms" : "kmh") + ":" + fromC,
+      module: "speed",
+      banner: scene[0],
+      scene: scene[1],
+      fromC: fromC, fromE: fromE,
+      fromUnit: fromUnit, toUnit: toUnit,
+      arrow: toMs ? "km/h → m/s" : "m/s → km/h",
+      style: "plain", fromStyle: "plain",
+      alts: [good].concat(wrongs)
+    });
+  }
+
+  function flowTip(forward, bridge, fromText, goodText, unitFrom, unitTo, wrongText, how) {
+    return "The bridge is " + bridge + " (" + fromText + " " + unitFrom + " → " + goodText + " " + unitTo + "). " + how + " gives " + wrongText + " " + unitTo + ".";
+  }
+
+  function genFlowMl() {
+    const ml = pick(FLOW_ML);
+    const scene = pick(FLOW_SCENES);
+    const toHour = Math.random() < 0.5;
+    const fromC = toHour ? ml : scaleCE(ml, 0, 36, 10).c;
+    const fromE = toHour ? 0 : scaleCE(ml, 0, 36, 10).e;
+    const fromUnit = toHour ? UNIT.mls() : UNIT.lh();
+    const toUnit = toHour ? UNIT.lh() : UNIT.mls();
+    const good = toHour ? ratioOp("× 3.6", 36, 10, "") : ratioOp("÷ 3.6", 10, 36, "");
+    good.correct = true;
+    const wrongs = toHour
+      ? [ratioOp("÷ 3.6", 10, 36, ""), ratioOp("× 36", 36, 1, ""), ratioOp("× 0.36", 36, 100, ""), ratioOp("× 1.8", 18, 10, "")]
+      : [ratioOp("× 3.6", 36, 10, ""), ratioOp("÷ 36", 1, 36, ""), ratioOp("÷ 0.36", 100, 36, ""), ratioOp("÷ 1.8", 10, 18, "")];
+    const hows = toHour
+      ? ["Dividing runs ml/s → ℓ/h backwards", "× 36 slips the decimal", "× 0.36 is ten times too small", "1.8 drops a factor of 2"]
+      : ["Multiplying runs ℓ/h → ml/s backwards", "÷ 36 slips the decimal", "÷ 0.36 moves the decimal the wrong way", "÷ 1.8 is only half the bridge"];
+    stampFlowTips(good, wrongs, hows, fromC, fromE, "ml/s ↔ ℓ/h uses × or ÷ 3.6, because × 3600 s/h and ÷ 1000 ml/ℓ.", toHour ? "ml/s" : "ℓ/h", toHour ? "ℓ/h" : "ml/s");
+    return assemble({
+      sig: "ml:" + (toHour ? "lh" : "mls") + ":" + ml,
+      module: "speed",
+      banner: scene[0],
+      scene: scene[1],
+      fromC: fromC, fromE: fromE, fromUnit: fromUnit, toUnit: toUnit,
+      arrow: toHour ? "ml/s → ℓ/h" : "ℓ/h → ml/s",
+      style: "plain", fromStyle: "plain",
+      alts: [good].concat(wrongs)
+    });
+  }
+
+  function stampFlowTips(good, wrongs, hows, fromC, fromE, rule, uf, ut) {
+    const fromText = formatCE(fromC, fromE);
+    const gv = applyAlt(fromC, fromE, good);
+    const goodText = formatCE(gv.c, gv.e);
+    wrongs.forEach((w, i) => {
+      const wv = applyAlt(fromC, fromE, w);
+      w.tip = rule + " " + flowTip(true, tokensToText(good.tokens), fromText, goodText, uf, ut, wv ? formatCE(wv.c, wv.e) : "?", hows[i] || "That factor");
+    });
+  }
+
+  function genFlowCube() {
+    const tenths = pick(M3H_TENTHS);
+    const scene = pick(FLOW_SCENES);
+    const toLs = Math.random() < 0.55;
+    const m3 = normCE(tenths, -1);
+    const ls = scaleCE(m3.c, m3.e, 10, 36);
+    const fromC = toLs ? m3.c : ls.c;
+    const fromE = toLs ? m3.e : ls.e;
+    const good = toLs ? ratioOp("÷ 3.6", 10, 36, "") : ratioOp("× 3.6", 36, 10, "");
+    good.correct = true;
+    const wrongs = toLs
+      ? [ratioOp("× 3.6", 36, 10, ""), ratioOp("÷ 36", 1, 36, ""), ratioOp("× 1000", 1000, 1, ""), ratioOp("÷ 3600", 1, 3600, "")]
+      : [ratioOp("÷ 3.6", 10, 36, ""), ratioOp("× 36", 36, 1, ""), ratioOp("÷ 1000", 1, 1000, ""), ratioOp("× 3600", 3600, 1, "")];
+    const hows = toLs
+      ? ["Multiplying makes m³/h → ℓ/s larger, but it must shrink", "÷ 36 slips a decimal", "× 1000 changes m³ to ℓ and forgets the hour", "÷ 3600 changes the hour and forgets m³ → ℓ"]
+      : ["Dividing runs ℓ/s → m³/h backwards", "× 36 slips a decimal", "÷ 1000 only converts litres, not the clock", "× 3600 only converts the clock"];
+    stampFlowTips(good, wrongs, hows, fromC, fromE, "1 m³/h = 1000 ℓ / 3600 s = 1/3.6 ℓ/s.", toLs ? "m³/h" : "ℓ/s", toLs ? "ℓ/s" : "m³/h");
+    return assemble({
+      sig: "m3h:" + (toLs ? "ls" : "m3") + ":" + tenths,
+      module: "speed",
+      banner: scene[0],
+      scene: scene[1],
+      fromC: fromC, fromE: fromE,
+      fromUnit: toLs ? UNIT.m3h() : UNIT.ls(),
+      toUnit: toLs ? UNIT.ls() : UNIT.m3h(),
+      arrow: toLs ? "m³/h → ℓ/s" : "ℓ/s → m³/h",
+      style: "plain", fromStyle: "plain",
+      alts: [good].concat(wrongs)
+    });
+  }
+
+  function genFlowMin() {
+    const lmin = pick(LMIN);
+    const scene = pick(FLOW_SCENES);
+    const toCube = Math.random() < 0.5;
+    const cube = scaleCE(lmin, 0, 6, 100);
+    const fromC = toCube ? lmin : cube.c;
+    const fromE = toCube ? 0 : cube.e;
+    const good = toCube ? ratioOp("× 0.06", 6, 100, "") : ratioOp("÷ 0.06", 100, 6, "");
+    good.correct = true;
+    const wrongs = toCube
+      ? [ratioOp("× 0.6", 6, 10, ""), ratioOp("× 60", 60, 1, ""), ratioOp("÷ 1000", 1, 1000, ""), ratioOp("× 0.006", 6, 1000, "")]
+      : [ratioOp("× 0.06", 6, 100, ""), ratioOp("× 60", 60, 1, ""), ratioOp("÷ 1000", 1, 1000, ""), ratioOp("× 0.6", 6, 10, "")];
+    const hows = toCube
+      ? ["× 0.6 drops a zero from 0.06", "× 60 counts the minutes and forgets ÷ 1000 ℓ per m³", "÷ 1000 converts litres and forgets × 60 minutes", "× 0.006 slips an extra zero"]
+      : ["× 0.06 runs m³/h → ℓ/min backwards", "× 60 is the minute factor alone", "÷ 1000 converts volume and ignores time", "× 0.6 is ten times the forward factor"];
+    stampFlowTips(good, wrongs, hows, fromC, fromE, "ℓ/min → m³/h is × 60 ÷ 1000 = × 0.06.", toCube ? "ℓ/min" : "m³/h", toCube ? "m³/h" : "ℓ/min");
+    return assemble({
+      sig: "lmin:" + (toCube ? "m3" : "lmin") + ":" + lmin,
+      module: "speed",
+      banner: scene[0],
+      scene: scene[1],
+      fromC: fromC, fromE: fromE,
+      fromUnit: toCube ? UNIT.lmin() : UNIT.m3h(),
+      toUnit: toCube ? UNIT.m3h() : UNIT.lmin(),
+      arrow: toCube ? "ℓ/min → m³/h" : "m³/h → ℓ/min",
+      style: "plain", fromStyle: "plain",
+      alts: [good].concat(wrongs)
+    });
+  }
+
+  function genArea() {
+    const nice = pick(NICE);
+    const toM = Math.random() < 0.55;
+    const m = normCE(nice[0], nice[1]);
+    const cm = normCE(m.c, m.e + 4);
+    if (plainUgly(cm.c, cm.e) && String(Math.abs(cm.c)).length + Math.max(0, cm.e) > 7) return null;
+    const fromC = toM ? cm.c : m.c;
+    const fromE = toM ? cm.e : m.e;
+    const scene = pick([["RUNOFF APRON", "Runoff apron"], ["PADDOCK SLAB", "Paddock slab"], ["GARAGE FLOOR", "Garage floor"], ["WING ENDPLATE", "Wing endplate"], ["SKID BLOCK", "Skid block"]]);
+    const good = toM ? expOp("÷", 4, "") : expOp("×", 4, "");
+    good.correct = true;
+    const wrongs = toM
+      ? [expOp("÷", 2, ""), expOp("÷", 3, ""), expOp("×", 4, ""), expOp("÷", 5, "")]
+      : [expOp("×", 2, ""), expOp("×", 3, ""), expOp("÷", 4, ""), expOp("×", 5, "")];
+    const fromText = formatCE(fromC, fromE);
+    const goodText = formatCE(applyAlt(fromC, fromE, good).c, applyAlt(fromC, fromE, good).e);
+    const reasons = toM
+      ? ["Dividing by 100 = 10² treats area like a length.", "Dividing by 1 000 is the litre bridge, not area.", "Multiplying by 10⁴ runs the conversion backwards.", "10⁵ is ten times too much area."]
+      : ["Multiplying by 100 = 10² treats area like a length.", "10³ is the litre bridge, not area.", "Dividing by 10⁴ runs m² → cm² backwards.", "10⁵ overshoots by a factor of 10."];
+    wrongs.forEach((w, i) => {
+      const wv = applyAlt(fromC, fromE, w);
+      w.tip = "Area is 2-dimensional. 1 m² = 100 × 100 = 10 000 cm². " + (toM ? "Divide by 10 000" : "Multiply by 10 000") + " (" + fromText + " → " + goodText + "). " + reasons[i] + (wv ? " That card makes " + formatCE(wv.c, wv.e) + "." : "");
+    });
+    return assemble({
+      sig: "area:" + (toM ? "m" : "cm") + ":" + canon(m),
+      module: "map",
+      banner: scene[0],
+      scene: scene[1],
+      fromC: fromC, fromE: fromE,
+      fromUnit: toM ? UNIT.cm2() : UNIT.m2(),
+      toUnit: toM ? UNIT.m2() : UNIT.cm2(),
+      arrow: toM ? "cm² → m²" : "m² → cm²",
+      style: "plain", fromStyle: "plain",
+      alts: [good].concat(wrongs)
+    });
+  }
+
+  function genVolume() {
+    const nice = pick(NICE);
+    const mode = randInt(0, 2);
+    const scene = pick([["FUEL BLADDER", "Fuel bladder"], ["COOLANT HEADER", "Coolant header"], ["CATCH TANK", "Catch tank"], ["BRAKE RESERVOIR", "Brake reservoir"]]);
+    let fromC, fromE, fromUnit, toUnit, goodSign, goodExp, arrow, sig;
+    if (mode === 0) {
+      const litres = normCE(nice[0], nice[1]);
+      const cm = normCE(litres.c, litres.e + 3);
+      if (plainUgly(cm.c, cm.e)) return null;
+      const toL = Math.random() < 0.5;
+      fromC = toL ? cm.c : litres.c;
+      fromE = toL ? cm.e : litres.e;
+      fromUnit = toL ? UNIT.cm3() : UNIT.L();
+      toUnit = toL ? UNIT.L() : UNIT.cm3();
+      goodSign = toL ? "÷" : "×";
+      goodExp = 3;
+      arrow = toL ? "cm³ → ℓ" : "ℓ → cm³";
+      sig = "volL:" + arrow + ":" + canon(litres);
+    } else if (mode === 1) {
+      const m3 = normCE(nice[0], nice[1] - 3);
+      const cm = normCE(m3.c, m3.e + 6);
+      if (plainUgly(cm.c, cm.e) || plainUgly(m3.c, m3.e)) return null;
+      const toM = Math.random() < 0.5;
+      fromC = toM ? cm.c : m3.c;
+      fromE = toM ? cm.e : m3.e;
+      fromUnit = toM ? UNIT.cm3() : UNIT.m3();
+      toUnit = toM ? UNIT.m3() : UNIT.cm3();
+      goodSign = toM ? "÷" : "×";
+      goodExp = 6;
+      arrow = toM ? "cm³ → m³" : "m³ → cm³";
+      sig = "volM:" + arrow + ":" + canon(m3);
+    } else {
+      const litres = normCE(nice[0], nice[1]);
+      const m3 = normCE(litres.c, litres.e - 3);
+      if (plainUgly(litres.c, litres.e) || plainUgly(m3.c, m3.e)) return null;
+      const toL = Math.random() < 0.5;
+      fromC = toL ? m3.c : litres.c;
+      fromE = toL ? m3.e : litres.e;
+      fromUnit = toL ? UNIT.m3() : UNIT.L();
+      toUnit = toL ? UNIT.L() : UNIT.m3();
+      goodSign = toL ? "×" : "÷";
+      goodExp = 3;
+      arrow = toL ? "m³ → ℓ" : "ℓ → m³";
+      sig = "volML:" + arrow + ":" + canon(litres);
+    }
+    const good = expOp(goodSign, goodExp, "");
+    good.correct = true;
+    const pool = [1, 2, 3, 4, 6].filter((p) => !(p === goodExp && goodSign === "÷"));
+    const wrongs = [];
+    const signs = ["÷", "×"];
+    for (let i = 0; i < pool.length && wrongs.length < 4; i++) {
+      signs.forEach((sg) => {
+        if (sg === goodSign && pool[i] === goodExp) return;
+        wrongs.push(expOp(sg, pool[i], ""));
+      });
+    }
+    const fromText = formatCE(fromC, fromE);
+    const gv = applyAlt(fromC, fromE, good);
+    const goodText = formatCE(gv.c, gv.e);
+    wrongs.forEach((w) => {
+      const wv = applyAlt(fromC, fromE, w);
+      w.tip = "Volume bridges: 1 ℓ = 1 000 cm³ = 10³ cm³, and 1 m³ = 1 000 ℓ = 10⁶ cm³. " + arrow + " uses " + goodSign + " 10" + uniExp(goodExp) + " (" + fromText + " → " + goodText + "). " + (wv ? "That card makes " + formatCE(wv.c, wv.e) + "." : "");
+    });
+    return assemble({
+      sig: sig,
+      module: "map",
+      banner: scene[0],
+      scene: scene[1],
+      fromC: fromC, fromE: fromE, fromUnit: fromUnit, toUnit: toUnit,
+      arrow: arrow, style: "plain", fromStyle: "plain",
+      alts: [good].concat(wrongs)
+    });
+  }
+
+  function mulCE(label, c, e) {
+    const n = normCE(c, e);
+    if (!n) return null;
+    if (n.e >= 0) return ratioOp(label, n.c * Math.pow(10, n.e), 1, "");
+    return ratioOp(label, n.c, Math.pow(10, -n.e), "");
+  }
+
+  function genMapLinear() {
+    const map = pick(MAPS);
+    const cm = pick(MAP_CM);
+    const scene = pick([["CIRCUIT MAP", "Circuit map length"], ["PIT LANE MAP", "Pit-lane map"], ["STRAIGHT MAP", "Straight map"], ["SECTOR MAP", "Sector map"]]);
+    const toReal = Math.random() < 0.6;
+    const km = scaleCE(cm, 0, map.num, map.den);
+    if (!km) return null;
+    const fromC = toReal ? cm : km.c;
+    const fromE = toReal ? 0 : km.e;
+    const kLabel = formatCE(divToCE(map.num, map.den).c, divToCE(map.num, map.den).e);
+    const k2 = divToCE(map.num * map.num, map.den * map.den);
+    const good = toReal
+      ? ratioOp("× " + kLabel, map.num, map.den, "")
+      : ratioOp("÷ " + kLabel, map.den, map.num, "");
+    good.correct = true;
+    const wrongs = [];
+    const kCE = divToCE(map.num, map.den);
+    if (toReal) {
+      const up = scaleCE(kCE.c, kCE.e, 10, 1);
+      const down = scaleCE(kCE.c, kCE.e, 1, 10);
+      const up2 = scaleCE(kCE.c, kCE.e, 100, 1);
+      if (up) wrongs.push(mulCE("× " + formatCE(up.c, up.e), up.c, up.e));
+      if (down) wrongs.push(mulCE("× " + formatCE(down.c, down.e), down.c, down.e));
+      wrongs.push(ratioOp("÷ " + kLabel, map.den, map.num, ""));
+      if (k2 && canon(k2) !== canon(kCE)) wrongs.push(mulCE("× " + formatCE(k2.c, k2.e), k2.c, k2.e));
+      if (up2) wrongs.push(mulCE("× " + formatCE(up2.c, up2.e), up2.c, up2.e));
+    } else {
+      wrongs.push(ratioOp("× " + kLabel, map.num, map.den, ""));
+      const up = scaleCE(kCE.c, kCE.e, 10, 1);
+      if (up) wrongs.push(ratioOp("÷ " + formatCE(up.c, up.e), map.den, map.num * 10, ""));
+      if (k2) wrongs.push(mulCE("× " + formatCE(k2.c, k2.e), k2.c, k2.e));
+      wrongs.push(ratioOp("÷ 10", 1, 10, ""));
+    }
+    for (let i = wrongs.length - 1; i >= 0; i--) if (!wrongs[i]) wrongs.splice(i, 1);
+    const fromText = formatCE(fromC, fromE);
+    const goodText = formatCE(applyAlt(fromC, fromE, good).c, applyAlt(fromC, fromE, good).e);
+    wrongs.forEach((w) => {
+      const wv = applyAlt(fromC, fromE, w);
+      w.tip = "Linear scale only. On 1 : " + groupDigits(String(map.n)) + ", 1 cm = " + kLabel + " km. " + (toReal ? "Multiply the map length by " + kLabel : "Divide the real kilometres by " + kLabel) + " (" + fromText + " → " + goodText + "). Squaring is for area, and a slipped zero is not the scale. " + (wv ? "That card makes " + formatCE(wv.c, wv.e) + "." : "");
+    });
+    return assemble({
+      sig: "mapL:" + map.n + ":" + (toReal ? "r" : "m") + ":" + cm + ":" + canon(km),
+      module: "map",
+      banner: "SCALE 1 : " + groupDigits(String(map.n)),
+      scene: scene[1],
+      fromC: fromC, fromE: fromE,
+      fromUnit: toReal ? UNIT.cm() : u("km"),
+      toUnit: toReal ? u("km") : u("cm"),
+      arrow: toReal ? "map cm → real km" : "real km → map cm",
+      style: "plain", fromStyle: "plain",
+      alts: [good].concat(wrongs)
+    });
+  }
+
+  function genMapArea() {
+    const map = pick(MAPS);
+    const cm2 = pick(MAP_CM2);
+    const scene = pick([["CIRCUIT AREA", "Circuit map area"], ["RUNOFF PLAN", "Runoff plan"], ["GRAVEL TRAP", "Gravel-trap plan"], ["PADDOCK PLAN", "Paddock plan"]]);
+    const k = divToCE(map.num, map.den);
+    const k2 = divToCE(map.num * map.num, map.den * map.den);
+    if (!k || !k2) return null;
+    const real = scaleCE(cm2, 0, map.num * map.num, map.den * map.den);
+    if (!real) return null;
+    const toReal = Math.random() < 0.65;
+    const fromC = toReal ? cm2 : real.c;
+    const fromE = toReal ? 0 : real.e;
+    const kLabel = formatCE(k.c, k.e);
+    const aLabel = formatCE(k2.c, k2.e);
+    const good = toReal
+      ? ratioOp("× " + aLabel, map.num * map.num, map.den * map.den, "")
+      : ratioOp("÷ " + aLabel, map.den * map.den, map.num * map.num, "");
+    good.correct = true;
+    const wrongs = [];
+    const linear = ratioOp("× " + kLabel, map.num, map.den, "");
+    linear.linear = true;
+    const linearBack = ratioOp("÷ " + kLabel, map.den, map.num, "");
+    linearBack.linear = true;
+    if (toReal) {
+      wrongs.push(linear);
+      const up = scaleCE(k2.c, k2.e, 10, 1);
+      const down = scaleCE(k2.c, k2.e, 1, 10);
+      const up2 = scaleCE(k2.c, k2.e, 100, 1);
+      if (up) wrongs.push(mulCE("× " + formatCE(up.c, up.e), up.c, up.e));
+      if (down) wrongs.push(mulCE("× " + formatCE(down.c, down.e), down.c, down.e));
+      if (up2) wrongs.push(mulCE("× " + formatCE(up2.c, up2.e), up2.c, up2.e));
+      wrongs.push(ratioOp("÷ " + aLabel, map.den * map.den, map.num * map.num, ""));
+    } else {
+      wrongs.push(linearBack);
+      wrongs.push(ratioOp("× " + aLabel, map.num * map.num, map.den * map.den, ""));
+      wrongs.push(linear);
+      wrongs.push(ratioOp("÷ 10 000", 1, 10000, ""));
+    }
+    const cleaned = wrongs.filter((w) => w && applyAlt(fromC, fromE, w));
+    const fromText = formatCE(fromC, fromE);
+    const goodV = applyAlt(fromC, fromE, good);
+    const goodText = formatCE(goodV.c, goodV.e);
+    const squared = toReal
+      ? fromText + " cm² = " + goodText + " km²"
+      : goodText + " cm² = " + fromText + " km²";
+    cleaned.forEach((w) => {
+      const wv = applyAlt(fromC, fromE, w);
+      w.tip = w.linear
+        ? "Square the linear scale for area. If 1 cm = " + kLabel + " km, then 1 cm² = (" + kLabel + ")² = " + aLabel + " km², so " + squared + ". Using 1 : n instead of 1 : n² gives " + formatCE(wv.c, wv.e) + "."
+        : "Area scale is the square of the linear scale. 1 cm = " + kLabel + " km, so 1 cm² = " + aLabel + " km² (" + squared + "). That card makes " + formatCE(wv.c, wv.e) + ".";
+    });
+    return assemble({
+      sig: "mapA:" + map.n + ":" + (toReal ? "r" : "m") + ":" + cm2,
+      module: "map",
+      banner: "AREA SCALE 1 : " + groupDigits(String(map.n)),
+      scene: scene[1],
+      fromC: fromC, fromE: fromE,
+      fromUnit: toReal ? UNIT.cm2() : UNIT.km2(),
+      toUnit: toReal ? UNIT.km2() : UNIT.cm2(),
+      arrow: toReal ? "map cm² → real km²" : "real km² → map cm²",
+      style: "plain", fromStyle: "plain",
+      alts: [good].concat(cleaned)
+    });
+  }
+
+  function genDensity() {
+    const d = pick(DENS);
+    const toKg = Math.random() < 0.55;
+    const fromC = toKg ? d.c : normCE(d.c, d.e + 3).c;
+    const fromE = toKg ? d.e : normCE(d.c, d.e + 3).e;
+    const good = toKg ? expOp("×", 3, "") : expOp("÷", 3, "");
+    good.correct = true;
+    const wrongs = toKg
+      ? [expOp("×", 2, ""), expOp("×", 6, ""), expOp("÷", 3, ""), expOp("×", 4, "")]
+      : [expOp("÷", 2, ""), expOp("÷", 6, ""), expOp("×", 3, ""), expOp("÷", 1, "")];
+    const style = G.tier >= 2 ? "sf" : "plain";
+    const fromText = shown(fromC, fromE, toKg ? UNIT.gcm3() : UNIT.kgm3(), style === "sf" && !toKg ? "sf" : "plain");
+    const gv = applyAlt(fromC, fromE, good);
+    const goodText = shown(gv.c, gv.e, toKg ? UNIT.kgm3() : UNIT.gcm3(), style);
+    wrongs.forEach((w, i) => {
+      const wv = applyAlt(fromC, fromE, w);
+      const reasons = [
+        "× 10² (or ÷ 100) forgets that 1 m = 100 cm has to be cubed against the mass step, leaving only 10².",
+        "× 10⁶ counts the cubic centimetre step twice. 1 g/cm³ = 10³ kg/m³, not 10⁶.",
+        "The arrow is backwards, so the number moves the wrong way.",
+        "That power is one step off the 10³ bridge."
+      ];
+      w.tip = "1 g/cm³ = 1 000 kg/m³. " + (toKg ? "Multiply by 10³." : "Divide by 10³.") + " " + d.name + ": " + fromText + " → " + goodText + ". " + reasons[i] + (wv ? " That card makes " + shown(wv.c, wv.e, toKg ? UNIT.kgm3() : UNIT.gcm3(), style) + "." : "");
+    });
+    return assemble({
+      sig: "dens:" + (toKg ? "kg" : "g") + ":" + d.c + ":" + d.e + ":" + style,
+      module: "dens",
+      banner: "DENSITY",
+      scene: d.name + " density",
+      fromC: fromC, fromE: fromE,
+      fromUnit: toKg ? UNIT.gcm3() : UNIT.kgm3(),
+      toUnit: toKg ? UNIT.kgm3() : UNIT.gcm3(),
+      arrow: toKg ? "g/cm³ → kg/m³" : "kg/m³ → g/cm³",
+      style: style,
+      fromStyle: "plain",
+      alts: [good].concat(wrongs)
+    });
+  }
+
+  function genEnergy() {
+    const kwh = pick(KWH);
+    const mj = scaleCE(kwh, 0, 36, 10);
+    const toKwh = Math.random() < 0.55;
+    const fromC = toKwh ? mj.c : kwh;
+    const fromE = toKwh ? mj.e : 0;
+    const scene = pick([["BATTERY DISCHARGE", "Battery discharge"], ["ERS HARVEST", "ERS harvest"], ["CHARGE TARGET", "Charge target"], ["STINT ENERGY", "Stint energy"]]);
+    const good = toKwh ? ratioOp("÷ 3.6", 10, 36, "") : ratioOp("× 3.6", 36, 10, "");
+    good.correct = true;
+    const wrongs = toKwh
+      ? [ratioOp("× 3.6", 36, 10, ""), ratioOp("÷ 36", 1, 36, ""), ratioOp("÷ 0.36", 100, 36, ""), ratioOp("÷ 1.8", 10, 18, "")]
+      : [ratioOp("÷ 3.6", 10, 36, ""), ratioOp("× 36", 36, 1, ""), ratioOp("× 0.36", 36, 100, ""), ratioOp("× 1.8", 18, 10, "")];
+    const fromText = formatCE(fromC, fromE);
+    const goodText = formatCE(applyAlt(fromC, fromE, good).c, applyAlt(fromC, fromE, good).e);
+    const hows = toKwh
+      ? ["Multiplying by 3.6 runs MJ → kWh backwards", "÷ 36 slips the decimal", "÷ 0.36 moves the decimal the wrong way", "÷ 1.8 is only half of 3.6"]
+      : ["Dividing by 3.6 runs kWh → MJ backwards", "× 36 slips the decimal", "× 0.36 is ten times too small", "× 1.8 is only half of 3.6"];
+    wrongs.forEach((w, i) => {
+      const wv = applyAlt(fromC, fromE, w);
+      w.tip = "1 kWh = 1000 W × 3600 s = 3.6 MJ. " + (toKwh ? "Divide megajoules by 3.6" : "Multiply kWh by 3.6") + " (" + fromText + " → " + goodText + "). " + hows[i] + (wv ? " and gives " + formatCE(wv.c, wv.e) + "." : ".");
+    });
+    return assemble({
+      sig: "mj:" + (toKwh ? "kwh" : "mj") + ":" + kwh,
+      module: "dens",
+      banner: scene[0],
+      scene: scene[1],
+      fromC: fromC, fromE: fromE,
+      fromUnit: toKwh ? UNIT.MJ() : UNIT.kWh(),
+      toUnit: toKwh ? UNIT.kWh() : UNIT.MJ(),
+      arrow: toKwh ? "MJ → kWh" : "kWh → MJ",
+      style: "plain", fromStyle: "plain",
+      alts: [good].concat(wrongs)
+    });
+  }
+
+  function genKiloEnergy() {
+    const kj = pick(KJ);
+    const toMj = Math.random() < 0.55;
+    const fromC = toMj ? kj : normCE(kj, -3).c;
+    const fromE = toMj ? 0 : normCE(kj, -3).e;
+    const scene = pick([["BRAKE ENERGY", "Brake energy"], ["IMPACT LOAD", "Impact-load log"], ["KERS PULSE", "KERS pulse"]]);
+    const good = toMj ? expOp("÷", 3, "") : expOp("×", 3, "");
+    good.correct = true;
+    const wrongs = toMj
+      ? [expOp("÷", 2, ""), expOp("÷", 1, ""), expOp("×", 3, ""), expOp("÷", 6, "")]
+      : [expOp("×", 2, ""), expOp("×", 1, ""), expOp("÷", 3, ""), expOp("×", 6, "")];
+    const style = G.tier >= 2 && Math.random() < 0.5 ? "sf" : "plain";
+    const fromText = formatCE(fromC, fromE);
+    const gv = applyAlt(fromC, fromE, good);
+    const goodText = formatCE(gv.c, gv.e);
+    wrongs.forEach((w) => {
+      const wv = applyAlt(fromC, fromE, w);
+      w.tip = "1 MJ = 1 000 kJ = 10³ kJ. " + (toMj ? "Divide by 10³" : "Multiply by 10³") + " (" + fromText + " → " + goodText + "). Dividing by 100 treats the prefix like a length. " + (wv ? "That card makes " + formatCE(wv.c, wv.e) + "." : "");
+    });
+    return assemble({
+      sig: "kj:" + (toMj ? "mj" : "kj") + ":" + kj + ":" + style,
+      module: "dens",
+      banner: scene[0],
+      scene: scene[1],
+      fromC: fromC, fromE: fromE,
+      fromUnit: toMj ? UNIT.kJ() : UNIT.MJ(),
+      toUnit: toMj ? UNIT.MJ() : UNIT.kJ(),
+      arrow: toMj ? "kJ → MJ" : "MJ → kJ",
+      style: style, fromStyle: "plain",
+      alts: [good].concat(wrongs)
+    });
+  }
+
+  function prefixAllowed(id) {
+    if (G.tier >= 2) return true;
+    if (G.tier === 1) return id !== "n" && id !== "G";
+    return id === "m" || id === "base" || id === "k";
+  }
+  function prefBy(id) {
+    for (let i = 0; i < PREF.length; i++) if (PREF[i].id === id) return PREF[i];
+    return PREF[3];
+  }
+  function unitFor(fam, pref) {
+    const base = FAM[fam].sym;
+    const sym = pref.sym + base;
+    return u(sym);
+  }
+
+  function genPrefix() {
+    const famName = pick(Object.keys(FAM));
+    const fam = FAM[famName];
+    const allowed = PREF.filter((p) => prefixAllowed(p.id));
+    if (allowed.length < 2) return null;
+    const src = pick(allowed);
+    let dst = pick(allowed);
+    let guard = 0;
+    while (dst.id === src.id && guard++ < 8) dst = pick(allowed);
+    if (dst.id === src.id) return null;
+    const decimal = Math.random() < 0.45;
+    const mant = decimal ? pick(MANT_D) : [pick(MANT_I), 0];
+    const scene = pick(fam.scenes);
+    const delta = src.exp - dst.exp;
+    const fromC = mant[0];
+    const fromE = mant[1];
+    const good = deltaOp(delta, "");
+    good.correct = true;
+    const pool = [delta + 3, delta - 3, -delta, delta + 1, delta - 1, delta + 6, delta - 6, delta + 2, delta - 2];
+    const wrongs = [];
+    const used = { [delta]: true };
+    for (let i = 0; i < pool.length && wrongs.length < 4; i++) {
+      if (used[pool[i]]) continue;
+      used[pool[i]] = true;
+      wrongs.push(deltaOp(pool[i], ""));
+    }
+    const style = G.tier >= 2 ? "sf" : "auto";
+    const fromLabel = shown(fromC, fromE, unitFor(famName, src), "auto");
+    const gv = applyAlt(fromC, fromE, good);
+    const goodLabel = shown(gv.c, gv.e, unitFor(famName, dst), style);
+    wrongs.forEach((w) => {
+      const wv = applyAlt(fromC, fromE, w);
+      const wrongLabel = wv ? shown(wv.c, wv.e, unitFor(famName, dst), style) : "?";
+      w.tip = src.name + " is 10" + uniExp(src.exp) + " and the target prefix is 10" + uniExp(dst.exp) + ". The bridge is × 10" + uniExp(delta) + ", so " + fromLabel + " = " + goodLabel + ". × 10" + uniExp(w.delta) + " gives " + wrongLabel + ".";
+    });
+    return assemble({
+      sig: "pre:" + famName + ":" + src.id + ":" + dst.id + ":" + fromC + "e" + fromE + ":" + style,
+      module: "prefix",
+      banner: scene[0],
+      scene: scene[1],
+      fromC: fromC, fromE: fromE,
+      fromUnit: unitFor(famName, src),
+      toUnit: unitFor(famName, dst),
+      arrow: (src.sym || "") + fam.sym + " → " + (dst.sym || "") + fam.sym,
+      style: style,
+      fromStyle: "auto",
+      alts: [good].concat(wrongs)
+    });
+  }
+
+  function genChainCms() {
+    const pair = pick(SPEED_PAIRS);
+    const toCm = Math.random() < 0.55;
+    const scene = pick(SPEED_SCENES);
+    let fromC, fromE, fromUnit, toUnit, good, wrongs, arrow;
+    if (toCm) {
+      fromC = pair[0];
+      fromE = 0;
+      fromUnit = UNIT.kmh();
+      toUnit = UNIT.cms();
+      arrow = "km/h → cm/s";
+      good = wordOp("÷ 3.6 then × 100", 1000, 36, "", chainTok("÷ 3.6", "× 100"));
+      wrongs = [
+        wordOp("× 3.6 then × 100", 360, 1, "", chainTok("× 3.6", "× 100")),
+        wordOp("÷ 3.6 then × 10", 100, 36, "", chainTok("÷ 3.6", "× 10")),
+        wordOp("÷ 3.6 only", 10, 36, "", labelTok("÷ 3.6")),
+        wordOp("× 100 only", 100, 1, "", labelTok("× 100"))
+      ];
+    } else {
+      const cms = scaleCE(pair[0], 0, 1000, 36);
+      fromC = cms.c;
+      fromE = cms.e;
+      fromUnit = UNIT.cms();
+      toUnit = UNIT.kmh();
+      arrow = "cm/s → km/h";
+      good = wordOp("÷ 100 then × 3.6", 36, 1000, "", chainTok("÷ 100", "× 3.6"));
+      wrongs = [
+        wordOp("÷ 100 then × 36", 36, 100, "", chainTok("÷ 100", "× 36")),
+        wordOp("× 3.6 only", 36, 10, "", labelTok("× 3.6")),
+        wordOp("÷ 100 only", 1, 100, "", labelTok("÷ 100")),
+        wordOp("÷ 10 then × 3.6", 36, 100, "", chainTok("÷ 10", "× 3.6"))
+      ];
+    }
+    good.correct = true;
+    const fromText = formatCE(fromC, fromE);
+    const goodText = formatCE(applyAlt(fromC, fromE, good).c, applyAlt(fromC, fromE, good).e);
+    const reasons = toCm
+      ? ["× 3.6 runs the speed bridge backwards before the centimetre step.", "× 10 stops at decimetres, not centimetres.", "÷ 3.6 only reaches m/s and never × 100.", "× 100 changes metres to centimetres and forgets the 3.6 speed bridge."]
+      : ["× 36 slips a decimal on the speed bridge.", "× 3.6 alone never leaves cm/s.", "÷ 100 reaches m/s and stops.", "÷ 10 leaves an extra factor of 10."];
+    wrongs.forEach((w, i) => {
+      const wv = applyAlt(fromC, fromE, w);
+      w.tip = "Chain both steps. km/h → m/s is ÷ 3.6, and 1 m/s = 100 cm/s. " + fromText + " → " + goodText + ". " + reasons[i] + (wv ? " That card makes " + formatCE(wv.c, wv.e) + "." : "");
+    });
+    return assemble({
+      sig: "chainCms:" + (toCm ? "cm" : "km") + ":" + pair[0],
+      module: "speed",
+      banner: scene[0] + " CHAIN",
+      scene: scene[1] + " chain",
+      fromC: fromC, fromE: fromE, fromUnit: fromUnit, toUnit: toUnit,
+      arrow: arrow, style: "plain", fromStyle: "plain",
+      alts: [good].concat(wrongs)
+    });
+  }
+
+  function genChainMass() {
+    const tenths = pick(M3H_TENTHS.concat([18, 54, 90].map((n) => n * 10)));
+    const kg = normCE(tenths, -1);
+    const toG = Math.random() < 0.55;
+    const gs = scaleCE(kg.c, kg.e, 10, 36);
+    if (!gs) return null;
+    const fromC = toG ? kg.c : gs.c;
+    const fromE = toG ? kg.e : gs.e;
+    const good = toG
+      ? wordOp("× 1000 ÷ 3600", 10, 36, "", chainTok("× 1 000", "÷ 3 600"))
+      : wordOp("× 3600 ÷ 1000", 36, 10, "", chainTok("× 3 600", "÷ 1 000"));
+    good.correct = true;
+    const wrongs = toG
+      ? [
+          wordOp("× 3.6", 36, 10, "", labelTok("× 3.6")),
+          wordOp("× 1 000 only", 1000, 1, "", labelTok("× 1 000")),
+          wordOp("÷ 3 600 only", 1, 3600, "", labelTok("÷ 3 600")),
+          ratioOp("÷ 36", 1, 36, "")
+        ]
+      : [
+          wordOp("÷ 3.6", 10, 36, "", labelTok("÷ 3.6")),
+          wordOp("÷ 1 000 only", 1, 1000, "", labelTok("÷ 1 000")),
+          wordOp("× 3 600 only", 3600, 1, "", labelTok("× 3 600")),
+          ratioOp("× 36", 36, 1, "")
+        ];
+    const fromText = formatCE(fromC, fromE);
+    const gv = applyAlt(fromC, fromE, good);
+    const goodText = formatCE(gv.c, gv.e);
+    wrongs.forEach((w) => {
+      const wv = applyAlt(fromC, fromE, w);
+      w.tip = "kg/h → g/s multiplies by 1 000 and divides by 3 600, which is ÷ 3.6. " + fromText + " → " + goodText + ". Using only the mass step or only the clock, or flipping 3.6, breaks the chain." + (wv ? " That card makes " + formatCE(wv.c, wv.e) + "." : "");
+    });
+    return assemble({
+      sig: "chainG:" + (toG ? "g" : "kg") + ":" + tenths,
+      module: "speed",
+      banner: "MASS FLOW CHAIN",
+      scene: "Fuel mass-flow chain",
+      fromC: fromC, fromE: fromE,
+      fromUnit: toG ? UNIT.kgh() : UNIT.gs(),
+      toUnit: toG ? UNIT.gs() : UNIT.kgh(),
+      arrow: toG ? "kg/h → g/s" : "g/s → kg/h",
+      style: "plain", fromStyle: "plain",
+      alts: [good].concat(wrongs)
+    });
+  }
+
+  function genChainMlMin() {
+    const ml = pick([100, 150, 200, 250, 300, 500, 600, 750, 1000, 1200, 1500]);
+    const toH = Math.random() < 0.55;
+    const hour = scaleCE(ml, 0, 60, 1000);
+    if (!hour) return null;
+    const fromC = toH ? ml : hour.c;
+    const fromE = toH ? 0 : hour.e;
+    const good = toH
+      ? wordOp("× 60 ÷ 1000", 60, 1000, "", chainTok("× 60", "÷ 1 000"))
+      : wordOp("× 1000 ÷ 60", 1000, 60, "", chainTok("× 1 000", "÷ 60"));
+    good.correct = true;
+    const wrongs = toH
+      ? [wordOp("× 60 only", 60, 1, "", labelTok("× 60")), wordOp("÷ 1 000 only", 1, 1000, "", labelTok("÷ 1 000")), ratioOp("× 0.6", 6, 10, ""), ratioOp("× 0.006", 6, 1000, "")]
+      : [wordOp("÷ 60 only", 1, 60, "", labelTok("÷ 60")), wordOp("× 1 000 only", 1000, 1, "", labelTok("× 1 000")), ratioOp("× 0.06", 6, 100, ""), ratioOp("÷ 0.6", 10, 6, "")];
+    const fromText = formatCE(fromC, fromE);
+    const goodText = formatCE(applyAlt(fromC, fromE, good).c, applyAlt(fromC, fromE, good).e);
+    wrongs.forEach((w) => {
+      const wv = applyAlt(fromC, fromE, w);
+      w.tip = "ml/min → ℓ/h is × 60 min per hour and ÷ 1 000 ml per litre, which is × 0.06. " + fromText + " → " + goodText + "." + (wv ? " That card makes " + formatCE(wv.c, wv.e) + "." : "");
+    });
+    return assemble({
+      sig: "chainMl:" + (toH ? "h" : "min") + ":" + ml,
+      module: "speed",
+      banner: "INJECTOR CHAIN",
+      scene: "Injector flow chain",
+      fromC: fromC, fromE: fromE,
+      fromUnit: toH ? UNIT.mlmin() : UNIT.lh(),
+      toUnit: toH ? UNIT.lh() : UNIT.mlmin(),
+      arrow: toH ? "ml/min → ℓ/h" : "ℓ/h → ml/min",
+      style: "plain", fromStyle: "plain",
+      alts: [good].concat(wrongs)
+    });
+  }
+
+  function genChainMap() {
+    const metres = pick(CHAIN_METRES);
+    const cm2 = pick([2, 3, 4, 5, 6, 8, 10]);
+    const per = metres * metres;
+    const good = ratioOp("× " + groupDigits(String(per)), per, 1, "");
+    good.correct = true;
+    const wrongs = [
+      ratioOp("× " + metres, metres, 1, ""),
+      ratioOp("× " + (metres * 2), metres * 2, 1, ""),
+      ratioOp("÷ " + groupDigits(String(per)), 1, per, ""),
+      ratioOp("× " + groupDigits(String(per * 10)), per * 10, 1, "")
+    ];
+    const goodText = formatCE(cm2 * per, 0);
+    wrongs.forEach((w) => {
+      const wv = applyAlt(cm2, 0, w);
+      const linear = w.num === metres && w.den === 1;
+      w.tip = linear
+        ? "Square the linear scale. 1 cm = " + metres + " m, so 1 cm² = " + metres + "² = " + groupDigits(String(per)) + " m², and " + cm2 + " cm² = " + goodText + " m². Multiplying by " + metres + " uses the length scale on an area."
+        : "1 cm = " + metres + " m, so 1 cm² = " + groupDigits(String(per)) + " m². " + cm2 + " × " + groupDigits(String(per)) + " = " + goodText + " m²." + (wv ? " That card makes " + formatCE(wv.c, wv.e) + "." : "");
+    });
+    return assemble({
+      sig: "chainMap:" + metres + ":" + cm2,
+      module: "map",
+      banner: "PLAN 1 cm = " + metres + " m",
+      scene: "Pit-building plan",
+      fromC: cm2, fromE: 0,
+      fromUnit: UNIT.cm2(),
+      toUnit: UNIT.m2(),
+      arrow: "map cm² → real m²",
+      style: "plain", fromStyle: "plain",
+      alts: [good].concat(wrongs)
+    });
+  }
+
+  function genChainDensity() {
+    const d = pick(DENS);
+    const toKg = Math.random() < 0.6;
+    const kg = normCE(d.c, d.e + 6);
+    const fromC = toKg ? d.c : kg.c;
+    const fromE = toKg ? d.e : kg.e;
+    const good = toKg ? expOp("×", 6, "") : expOp("÷", 6, "");
+    good.correct = true;
+    const wrongs = toKg
+      ? [expOp("×", 3, ""), expOp("×", 9, ""), expOp("÷", 6, ""), expOp("×", 5, "")]
+      : [expOp("÷", 3, ""), expOp("÷", 9, ""), expOp("×", 6, ""), expOp("÷", 5, "")];
+    const gv = applyAlt(fromC, fromE, good);
+    wrongs.forEach((w, i) => {
+      const wv = applyAlt(fromC, fromE, w);
+      const reasons = [
+        "10³ is the g/cm³ → kg/m³ bridge. A cubic millimetre is 10⁻⁹ m³, so g/mm³ → kg/m³ is × 10⁶.",
+        "10⁹ counts an extra thousand.",
+        "The arrow is backwards.",
+        "That power is one step off 10⁶."
+      ];
+      w.tip = "1 mm³ = 10⁻⁹ m³ and 1 g = 10⁻³ kg, so g/mm³ → kg/m³ multiplies by 10⁶. " + d.name + " " + formatCE(d.c, d.e) + " g/mm³ = " + shown(gv.c, gv.e, UNIT.kgm3(), "sf") + ". " + reasons[i] + (wv ? " That card makes " + shown(wv.c, wv.e, toKg ? UNIT.kgm3() : UNIT.gmm3(), "sf") + "." : "");
+    });
+    return assemble({
+      sig: "chainD:" + (toKg ? "kg" : "g") + ":" + d.c + ":" + d.e,
+      module: "dens",
+      banner: "ALLOY CHAIN",
+      scene: d.name + " chain",
+      fromC: fromC, fromE: fromE,
+      fromUnit: toKg ? UNIT.gmm3() : UNIT.kgm3(),
+      toUnit: toKg ? UNIT.kgm3() : UNIT.gmm3(),
+      arrow: toKg ? "g/mm³ → kg/m³" : "kg/m³ → g/mm³",
+      style: "sf", fromStyle: "plain",
+      alts: [good].concat(wrongs)
+    });
+  }
+
+  function genChainJoule() {
+    const kwh = pick([1, 2, 3, 4, 5, 6, 8, 9, 10, 12]);
+    const joule = scaleCE(kwh, 0, 36, 10);
+    if (!joule) return null;
+    const j = normCE(joule.c, joule.e + 6);
+    const toJ = Math.random() < 0.6;
+    const fromC = toJ ? kwh : j.c;
+    const fromE = toJ ? 0 : j.e;
+    const good = toJ
+      ? { key: "jchain", num: 3600000, den: 1, tokens: chainPow("× 3.6", "×", 6), tip: "", correct: true }
+      : { key: "jback", num: 1, den: 3600000, tokens: chainTok("÷ 3.6", "÷ 10⁶"), tip: "", correct: true };
+    good.tokens = toJ ? chainPow("× 3.6", "×", 6) : [{ k: "n", v: "÷ 3.6" }, { k: "sp" }, { k: "u", v: "then" }, { k: "sp" }, { k: "n", v: "÷" }, { k: "sp" }, { k: "ten", e: 6 }];
+    const wrongs = toJ
+      ? [
+          wordOp("× 3.6 then × 10³", 3600, 1, "", chainPow("× 3.6", "×", 3)),
+          expOp("×", 6, ""),
+          ratioOp("× 3.6", 36, 10, ""),
+          wordOp("÷ 3.6 then × 10⁶", 10000000, 36, "", chainPow("÷ 3.6", "×", 6))
+        ]
+      : [
+          wordOp("× 3.6 then ÷ 10⁶", 36, 10000000, "", chainPow("× 3.6", "÷", 6)),
+          expOp("÷", 6, ""),
+          ratioOp("÷ 3.6", 10, 36, ""),
+          wordOp("÷ 3.6 then ÷ 10³", 10, 36000, "", chainPow("÷ 3.6", "÷", 3))
+        ];
+    const gv = applyAlt(fromC, fromE, good);
+    wrongs.forEach((w) => {
+      const wv = applyAlt(fromC, fromE, w);
+      w.tip = "1 kWh = 3.6 MJ and 1 MJ = 10⁶ J, so 1 kWh = 3.6 × 10⁶ J. " + formatCE(kwh, 0) + " kWh = " + shown(j.c, j.e, UNIT.J(), "sf") + ". × 10³ stops at the kilojoule scale, and dropping either 3.6 or 10⁶ breaks the chain." + (wv ? " That card makes " + shown(wv.c, wv.e, toJ ? UNIT.J() : UNIT.kWh(), "auto") + "." : "");
+    });
+    return assemble({
+      sig: "chainJ:" + (toJ ? "j" : "kwh") + ":" + kwh,
+      module: "dens",
+      banner: "ENERGY CHAIN",
+      scene: "Battery-to-joule chain",
+      fromC: fromC, fromE: fromE,
+      fromUnit: toJ ? UNIT.kWh() : UNIT.J(),
+      toUnit: toJ ? UNIT.J() : UNIT.kWh(),
+      arrow: toJ ? "kWh → J" : "J → kWh",
+      style: "auto", fromStyle: toJ ? "plain" : "auto",
+      alts: [good].concat(wrongs)
+    });
+  }
+
+  function genChainPrefix() {
+    const famName = pick(["length", "power"]);
+    const fam = FAM[famName];
+    const pairs = famName === "length"
+      ? [["u", "k"], ["n", "m"], ["u", "base"], ["m", "k"], ["n", "base"], ["u", "M"]]
+      : [["M", "base"], ["G", "k"], ["k", "m"], ["M", "m"], ["G", "base"]];
+    const pair = pick(pairs);
+    const src = prefBy(pair[0]);
+    const dst = prefBy(pair[1]);
+    const flip = Math.random() < 0.45;
+    const a = flip ? dst : src;
+    const b = flip ? src : dst;
+    const decimal = Math.random() < 0.5;
+    const mant = decimal ? pick(MANT_D) : [pick(MANT_I), 0];
+    const delta = a.exp - b.exp;
+    if (delta === 0) return null;
+    const scene = pick(fam.scenes);
+    const good = deltaOp(delta, "");
+    good.correct = true;
+    const pool = [a.exp, -b.exp, a.exp - 0, delta + 3, delta - 3, -delta, delta + 1, delta - 1];
+    const oneStep = a.exp;
+    const otherStep = -b.exp;
+    const wrongs = [];
+    const used = {};
+    used[delta] = true;
+    [oneStep, otherStep, delta + 3, delta - 3, -delta, delta + 1].forEach((dlt) => {
+      if (used[dlt] || wrongs.length >= 4) return;
+      used[dlt] = true;
+      wrongs.push(deltaOp(dlt, ""));
+    });
+    const fromLabel = shown(mant[0], mant[1], unitFor(famName, a), "auto");
+    const gv = applyAlt(mant[0], mant[1], good);
+    const goodLabel = shown(gv.c, gv.e, unitFor(famName, b), "sf");
+    wrongs.forEach((w) => {
+      const wv = applyAlt(mant[0], mant[1], w);
+      w.tip = "Combine both prefixes. " + a.name + " is 10" + uniExp(a.exp) + " and the target is 10" + uniExp(b.exp) + ", so the bridge is × 10" + uniExp(delta) + ". " + fromLabel + " = " + goodLabel + ". A single prefix, or the wrong sign, gives " + (wv ? shown(wv.c, wv.e, unitFor(famName, b), "sf") : "?") + ".";
+    });
+    return assemble({
+      sig: "chainP:" + famName + ":" + a.id + ":" + b.id + ":" + mant[0] + "e" + mant[1],
+      module: "prefix",
+      banner: scene[0] + " CHAIN",
+      scene: scene[1] + " chain",
+      fromC: mant[0], fromE: mant[1],
+      fromUnit: unitFor(famName, a),
+      toUnit: unitFor(famName, b),
+      arrow: (a.sym || "") + fam.sym + " → " + (b.sym || "") + fam.sym,
+      style: "sf", fromStyle: "auto",
+      alts: [good].concat(wrongs)
+    });
+  }
+
+  const bus = {
+    ctx: null,
+    master: null,
+    music: null,
+    muted: false,
+    next: 0,
+    step: 0,
+    noise: null
+  };
+  const ARP = [220, 261.63, 329.63, 261.63, 220, 293.66, 329.63, 392, 329.63, 261.63, 220, 329.63, 196, 246.94, 293.66, 392];
+  const BASS = [110, 110, 87.31, 98];
+
+  function unlockAudio() {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    try {
+      if (!bus.ctx) {
+        bus.ctx = new AC();
+        bus.master = bus.ctx.createGain();
+        bus.master.gain.value = bus.muted ? 0 : 0.9;
+        bus.master.connect(bus.ctx.destination);
+        bus.music = bus.ctx.createGain();
+        bus.music.gain.value = 0.22;
+        const filter = bus.ctx.createBiquadFilter();
+        filter.type = "lowpass";
+        filter.frequency.value = 2200;
+        bus.music.connect(filter);
+        filter.connect(bus.master);
+        const len = bus.ctx.sampleRate * 1;
+        const buffer = bus.ctx.createBuffer(1, len, bus.ctx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+        bus.noise = buffer;
+        bus.next = bus.ctx.currentTime + 0.08;
+      }
+      if (bus.ctx.state === "suspended") bus.ctx.resume();
+    } catch (err) { /* audio is optional */ }
+  }
+  function setMuted(m) {
+    bus.muted = m;
+    if (bus.master) bus.master.gain.setTargetAtTime(m ? 0 : 0.9, bus.ctx.currentTime, 0.03);
+  }
+  function tone(freq, when, dur, type, gain) {
+    if (!bus.ctx) return;
+    const o = bus.ctx.createOscillator();
+    const g = bus.ctx.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(freq, when);
+    g.gain.setValueAtTime(0.0001, when);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain), when + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, when + dur);
+    o.connect(g);
+    g.connect(bus.music);
+    o.start(when);
+    o.stop(when + dur + 0.02);
+  }
+  function sfxTone(freq, when, dur, type, gain, slide) {
+    if (!bus.ctx) return;
+    const o = bus.ctx.createOscillator();
+    const g = bus.ctx.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(freq, when);
+    if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(40, slide), when + dur);
+    g.gain.setValueAtTime(0.0001, when);
+    g.gain.exponentialRampToValueAtTime(gain, when + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0001, when + dur);
+    o.connect(g);
+    g.connect(bus.master);
+    o.start(when);
+    o.stop(when + dur + 0.02);
+  }
+  function noiseHit(when, dur, gain, hp) {
+    if (!bus.ctx || !bus.noise) return;
+    const src = bus.ctx.createBufferSource();
+    src.buffer = bus.noise;
+    const filter = bus.ctx.createBiquadFilter();
+    filter.type = hp ? "highpass" : "lowpass";
+    filter.frequency.value = hp ? 1800 : 900;
+    const g = bus.ctx.createGain();
+    g.gain.setValueAtTime(gain, when);
+    g.gain.exponentialRampToValueAtTime(0.0001, when + dur);
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(bus.master);
+    src.start(when);
+    src.stop(when + dur + 0.02);
+  }
+  function pumpMusic() {
+    if (!bus.ctx) return;
+    const eighth = 60 / 124 / 2;
+    let guard = 0;
+    while (bus.next < bus.ctx.currentTime + 0.28 && guard++ < 8) {
+      const step = bus.step % 16;
+      const t = bus.next;
+      tone(BASS[Math.floor(step / 4) % BASS.length] / 2, t, eighth * 1.7, "sawtooth", 0.07);
+      tone(ARP[step], t, eighth * 0.85, "square", 0.03);
+      if (step % 8 === 4) tone(ARP[step] * 2, t, eighth * 0.5, "triangle", 0.028);
+      if (step % 2 === 0) noiseHit(t, 0.03, 0.012, true);
+      bus.next += eighth;
+      bus.step++;
+    }
+  }
+  const sfx = {
+    click() { if (!bus.ctx) return; sfxTone(740, bus.ctx.currentTime, 0.05, "square", 0.04); },
+    lock() {
+      if (!bus.ctx) return;
+      const t = bus.ctx.currentTime;
+      sfxTone(880, t, 0.07, "square", 0.07);
+      sfxTone(1320, t + 0.08, 0.09, "square", 0.06);
+    },
+    vroom() {
+      if (!bus.ctx) return;
+      const t = bus.ctx.currentTime;
+      sfxTone(160, t, 0.42, "sawtooth", 0.07, 620);
+      sfxTone(240, t, 0.42, "square", 0.03, 880);
+      noiseHit(t, 0.25, 0.04, true);
+    },
+    buzz() {
+      if (!bus.ctx) return;
+      const t = bus.ctx.currentTime;
+      sfxTone(90, t, 0.32, "sawtooth", 0.08, 70);
+      sfxTone(140, t, 0.28, "square", 0.04, 110);
+      noiseHit(t, 0.3, 0.05, false);
+    },
+    rev() {
+      if (!bus.ctx) return;
+      sfxTone(120, bus.ctx.currentTime, 0.18, "sawtooth", 0.05, 280);
+    },
+    fanfare() {
+      if (!bus.ctx) return;
+      const notes = [523.25, 659.25, 783.99, 1046.5];
+      const t0 = bus.ctx.currentTime;
+      notes.forEach((f, i) => sfxTone(f, t0 + i * 0.14, 0.22, "triangle", 0.07));
+      sfxTone(1568, t0 + 0.56, 0.4, "square", 0.04);
+    },
+    dnf() {
+      if (!bus.ctx) return;
+      sfxTone(196, bus.ctx.currentTime, 0.4, "sawtooth", 0.05, 90);
+    }
+  };
+
+  function toast(text) {
+    G.toast = text;
+    G.toastUntil = performance.now() + 2200;
+  }
+  function announce(text) {
+    if (!liveEl || !text || text === announced) return;
+    announced = text;
+    liveEl.textContent = text;
+  }
+  function moduleCount() {
+    let n = 0;
+    MODULES.forEach((m) => { if (G.modules[m.id]) n++; });
+    return n;
+  }
+  function toggleModule(id) {
+    if (G.modules[id] && moduleCount() === 1) {
+      toast("Keep at least one telemetry module live.");
+      return;
+    }
+    G.modules[id] = !G.modules[id];
+    sfx.click();
+    if (G.screen === "play") toast("Pit wall updates on the next sector.");
+  }
+  function applyPreset(p) {
+    G.modules = { speed: !!p.set.speed, map: !!p.set.map, dens: !!p.set.dens, prefix: !!p.set.prefix };
+    sfx.click();
+    if (G.screen === "play") toast("Pit wall updates on the next sector.");
+  }
+
+  function newLane(player) {
+    return {
+      player: player,
+      q: null,
+      step: 1,
+      shields: 3,
+      score: 0,
+      sectors: 0,
+      streak: 0,
+      bestStreak: 0,
+      attempts: 0,
+      hits: 0,
+      history: [],
+      cursor: 0,
+      pick: -1,
+      holdUntil: 0,
+      after: "",
+      drs: 0,
+      drsTarget: 0,
+      boost: 0,
+      smoke: 0,
+      shake: 0,
+      wheel: Math.random() * 6,
+      progress: 0.18,
+      scroll: Math.random() * 200,
+      floats: [],
+      particles: [],
+      tip: "Step 1 locks the × / ÷ bridge and opens the DRS wing.",
+      tipBad: false,
+      done: false,
+      finished: false,
+      eliminated: false,
+      timeLeft: EXTREME_SECONDS,
+      t0: 0,
+      anchor: { x: 200, y: 300 }
+    };
+  }
+
+  function activePlayer(lane) {
+    if (G.mode !== "coop") return lane.player;
+    const turn = lane.sectors % G.players;
+    if (lane.step === 1) return turn;
+    return (turn + 1) % G.players;
+  }
+
+  function startRace() {
+    if (moduleCount() < 1) {
+      toast("Switch on at least one telemetry module.");
+      return;
+    }
+    if (G.mode === "solo") G.players = 1;
+    if (G.mode !== "solo" && G.players < 2) G.players = 2;
+    const n = G.mode === "duel" ? G.players : 1;
+    G.lanes = [];
+    for (let i = 0; i < n; i++) G.lanes.push(newLane(i));
+    G.lanes.forEach((lane) => {
+      lane.q = makeQuestion(lane);
+      lane.t0 = performance.now();
+      lane.timeLeft = G.tier === 3 ? EXTREME_SECONDS : 0;
+    });
+    G.screen = "play";
+    G.drawer = false;
+    unlockAudio();
+    sfx.rev();
+    const lane = G.lanes[0];
+    announce(raceCall(lane));
+  }
+
+  function raceCall(lane) {
+    if (!lane.q) return "";
+    const who = G.mode === "coop" ? POD[activePlayer(lane)].tag + " " : (G.mode === "duel" ? POD[lane.player].tag + " " : "");
+    return who + lane.q.banner + ". " + tokensToText(lane.q.fromTokens) + " equals what in the target unit. Step " + lane.step + ". " + cardsText(lane);
+  }
+  function cardsText(lane) {
+    const cards = lane.q.steps[lane.step - 1];
+    return cards.map((c, i) => "Card " + (i + 1) + " " + c.text).join(". ");
+  }
+
+  function awardMult(streak) {
+    if (G.tier !== 3) return 1;
+    if (streak >= 3) return 3;
+    if (streak >= 2) return 2;
+    return 1;
+  }
+
+  function choose(lane, index, who) {
+    if (G.screen !== "play" || G.drawer) return;
+    if (!lane || lane.done || lane.holdUntil || !lane.q) return;
+    if (G.mode === "coop") {
+      const ap = activePlayer(lane);
+      if (who !== "mouse" && who !== ap) {
+        toast(POD[ap].tag + " has the radio.");
+        return;
+      }
+    } else if (G.mode === "duel") {
+      if (who !== lane.player) return;
+    } else if (who !== "mouse" && who !== 0) return;
+    const cards = lane.q.steps[lane.step - 1];
+    if (index < 0 || index >= cards.length) return;
+    const card = cards[index];
+    lane.pick = index;
+    lane.attempts += 1;
+    if (card.correct) {
+      lane.hits += 1;
+      sfx.lock();
+      if (lane.step === 1) {
+        lane.drsTarget = 1;
+        lane.tip = "Bridge locked. DRS wing is open — transmit the value and engage.";
+        lane.tipBad = false;
+        lane.holdUntil = performance.now() + 280;
+        lane.after = "step";
+        announce("Bridge locked. " + card.text + ". Step 2. " + lane.q.worked);
+      } else {
+        const elapsed = (performance.now() - lane.t0) / 1000;
+        lane.streak += 1;
+        if (lane.streak > lane.bestStreak) lane.bestStreak = lane.streak;
+        const mult = awardMult(lane.streak);
+        const speed = Math.max(0, Math.round((1 - elapsed / 12) * 160));
+        const gain = (400 + speed) * mult;
+        lane.score += gain;
+        lane.sectors += 1;
+        lane.boost = 0.95;
+        lane.drsTarget = 1;
+        lane.tip = lane.q.worked + "   +" + groupDigits(String(gain)) + " GP" + (mult > 1 ? "   DRS ×" + mult : "") + (speed ? "   +" + speed + " speed" : "");
+        lane.tipBad = false;
+        lane.holdUntil = performance.now() + 1050;
+        lane.after = "next";
+        spawnBurst(lane, true);
+        sfx.vroom();
+        lane.floats.push({ text: "+" + groupDigits(String(gain)) + (mult > 1 ? "  ×" + mult : ""), color: COL.gold, age: 0 });
+        announce("Sector clear. " + lane.tip);
+      }
+    } else {
+      lane.streak = 0;
+      lane.shields -= 1;
+      lane.smoke = 1.5;
+      lane.shake = 1;
+      lane.drsTarget = 0;
+      lane.tip = card.tip || "That card is a telemetry trap.";
+      lane.tipBad = true;
+      lane.holdUntil = performance.now() + 1500;
+      lane.after = "next";
+      lane.progress = Math.max(0.08, lane.progress - 0.05);
+      spawnBurst(lane, false);
+      sfx.buzz();
+      announce("Trap card. " + lane.tip);
+    }
+  }
+
+  function release(lane) {
+    const action = lane.after;
+    lane.after = "";
+    lane.holdUntil = 0;
+    lane.pick = -1;
+    if (action === "step") {
+      lane.step = 2;
+      lane.q.steps[1] = shuffle(lane.q.steps[1]);
+      lane.cursor = 0;
+      announce(raceCall(lane));
+      return;
+    }
+    if (lane.shields <= 0) {
+      lane.eliminated = true;
+      lane.done = true;
+      lane.tip = "Chassis shields are gone. " + (lane.q ? lane.q.worked : "");
+      checkOver();
+      return;
+    }
+    if (lane.sectors >= RACE_LEN) {
+      lane.finished = true;
+      lane.done = true;
+      lane.tip = "Checkered flag. " + groupDigits(String(lane.score)) + " GP.";
+      checkOver();
+      return;
+    }
+    lane.q = makeQuestion(lane);
+    lane.step = 1;
+    lane.drsTarget = 0;
+    lane.cursor = 0;
+    lane.t0 = performance.now();
+    lane.timeLeft = G.tier === 3 ? EXTREME_SECONDS : 0;
+    if (lane.tipBad) lane.tip = "Last call — " + lane.tip;
+    else lane.tip = "New sector. Lock the × / ÷ bridge.";
+    lane.tipBad = false;
+    announce(raceCall(lane));
+  }
+
+  function timeoutLane(lane) {
+    if (lane.done || lane.holdUntil || !lane.q) return;
+    lane.attempts += 1;
+    lane.streak = 0;
+    lane.shields -= 1;
+    lane.smoke = 1.5;
+    lane.shake = 1;
+    lane.drsTarget = 0;
+    lane.pick = -1;
+    lane.tip = "Sector clock expired. " + lane.q.worked;
+    lane.tipBad = true;
+    lane.holdUntil = performance.now() + 1600;
+    lane.after = "next";
+    sfx.buzz();
+    announce(lane.tip);
+  }
+
+  function checkOver() {
+    const allDone = G.mode === "duel" ? G.lanes.every((l) => l.done) : G.lanes[0] && G.lanes[0].done;
+    if (!allDone) return;
+    G.screen = "over";
+    G.drawer = false;
+    const anyFlag = G.lanes.some((l) => l.finished);
+    if (anyFlag) sfx.fanfare();
+    else sfx.dnf();
+    const summary = G.lanes.map((l, i) => POD[G.mode === "duel" ? l.player : i].tag + " " + l.score + " points, " + l.sectors + " sectors").join(". ");
+    announce(anyFlag ? "Checkered flag. " + summary : "Race stopped. " + summary);
+  }
+
+  function spawnBurst(lane, hot) {
+    const n = hot ? 18 : 14;
+    for (let i = 0; i < n; i++) {
+      lane.particles.push({
+        x: lane.anchor.x - 20,
+        y: lane.anchor.y - 8 + (Math.random() - 0.5) * 16,
+        vx: (hot ? -1 : -0.3) * (40 + Math.random() * 160),
+        vy: (Math.random() - 0.5) * (hot ? 80 : 40),
+        life: hot ? 0.45 + Math.random() * 0.3 : 0.8,
+        age: 0,
+        r: hot ? 2 + Math.random() * 3 : 4 + Math.random() * 6,
+        color: hot ? (Math.random() < 0.5 ? COL.cyan : COL.gold) : "rgba(180,190,200,0.45)"
+      });
+    }
+  }
+
+  function moveCursor(lane, dir) {
+    if (!lane || lane.done || lane.holdUntil) return;
+    lane.cursor = (lane.cursor + dir + 4) % 4;
+  }
+  function confirmCursor(lane, who) {
+    if (!lane) return;
+    choose(lane, lane.cursor, who);
+  }
+
+  function laneForPlayer(p) {
+    if (G.mode === "duel") {
+      for (let i = 0; i < G.lanes.length; i++) if (G.lanes[i].player === p) return G.lanes[i];
+      return null;
+    }
+    return G.lanes[0] || null;
+  }
+
+  function tick(dt) {
+    G.clock += dt;
+    if (G.toastUntil && performance.now() > G.toastUntil) G.toast = "";
+    if (G.screen !== "play") return;
+    G.lanes.forEach((lane) => {
+      lane.drs += (lane.drsTarget - lane.drs) * Math.min(1, dt * 7);
+      lane.wheel += dt * (7 + lane.boost * 16);
+      lane.scroll += dt * (90 + lane.boost * 280);
+      if (lane.boost > 0) {
+        lane.boost -= dt;
+        lane.progress = Math.min(0.84, lane.progress + dt * 0.85);
+        if (Math.random() < 0.8) {
+          lane.particles.push({
+            x: lane.anchor.x - 24, y: lane.anchor.y - 6, vx: -180 - Math.random() * 80, vy: (Math.random() - 0.5) * 30,
+            life: 0.35, age: 0, r: 2 + Math.random() * 2.5, color: Math.random() < 0.5 ? "#7af7ff" : "#ffe08a"
+          });
+        }
+      } else if (lane.progress > 0.18) lane.progress = Math.max(0.18, lane.progress - dt * 0.28);
+      if (lane.smoke > 0) lane.smoke -= dt;
+      if (lane.shake > 0) lane.shake = Math.max(0, lane.shake - dt);
+      if (Math.random() < 0.35 && !lane.done) {
+        lane.particles.push({
+          x: lane.anchor.x - 8, y: lane.anchor.y + 2, vx: -30 - Math.random() * 40, vy: (Math.random() - 0.4) * 16,
+          life: 0.4, age: 0, r: 1.4, color: POD[lane.player].color
+        });
+      }
+      for (let i = lane.particles.length - 1; i >= 0; i--) {
+        const p = lane.particles[i];
+        p.age += dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        if (p.age >= p.life) lane.particles.splice(i, 1);
+      }
+      for (let i = lane.floats.length - 1; i >= 0; i--) {
+        lane.floats[i].age += dt;
+        if (lane.floats[i].age > 1.25) lane.floats.splice(i, 1);
+      }
+      if (lane.particles.length > 80) lane.particles.splice(0, lane.particles.length - 80);
+      if (G.tier === 3 && !G.drawer && !lane.done && !lane.holdUntil) {
+        lane.timeLeft -= dt;
+        if (lane.timeLeft <= 0) timeoutLane(lane);
+      }
+      if (lane.holdUntil && performance.now() >= lane.holdUntil) release(lane);
+    });
+  }
+
+  function pollPads() {
+    if (!navigator.getGamepads) return;
+    let pads;
+    try { pads = navigator.getGamepads(); } catch (err) { return; }
+    if (!pads) return;
+    for (let i = 0; i < 3; i++) {
+      const p = pads[i];
+      if (!p) continue;
+      const left = (p.buttons[14] && p.buttons[14].pressed) || p.axes[0] < -0.55;
+      const right = (p.buttons[15] && p.buttons[15].pressed) || p.axes[0] > 0.55;
+      const a = p.buttons[0] && p.buttons[0].pressed;
+      const prev = G.padPrev[i];
+      if ((left && !prev.l) || (right && !prev.r) || (a && !prev.a)) unlockAudio();
+      if (G.screen === "play" && !G.drawer) {
+        const lane = laneForPlayer(i);
+        const allowed = lane && (G.mode === "duel" || G.mode === "solo" && i === 0 || G.mode === "coop" && activePlayer(lane) === i);
+        if (allowed) {
+          if (left && !prev.l) moveCursor(lane, -1);
+          if (right && !prev.r) moveCursor(lane, 1);
+          if (a && !prev.a) confirmCursor(lane, G.mode === "coop" ? i : (G.mode === "duel" ? i : 0));
+        }
+      }
+      prev.l = left;
+      prev.r = right;
+      prev.a = !!a;
+    }
+  }
+
+  function mixHex(hex, other, t) {
+    function ch(h, s) { return parseInt(h.slice(s, s + 2), 16); }
+    let out = "#";
+    for (let s = 1; s <= 5; s += 2) {
+      const v = Math.round(ch(hex, s) + (ch(other, s) - ch(hex, s)) * t);
+      out += Math.max(0, Math.min(255, v)).toString(16).padStart(2, "0");
+    }
+    return out;
+  }
+  function roundRect(x, y, w, h, r) {
+    const rr = Math.max(0, Math.min(r, w / 2, h / 2));
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+  function panel(x, y, w, h, r, fill, stroke) {
+    ctx.save();
+    roundRect(x, y, w, h, r);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    if (r > 0 && h > 16 && w > 16) {
+      ctx.save();
+      roundRect(x, y, w, h, r);
+      ctx.clip();
+      const sheen = ctx.createLinearGradient(x, y, x, y + Math.min(26, h * 0.42));
+      sheen.addColorStop(0, "rgba(255,255,255,0.10)");
+      sheen.addColorStop(1, "rgba(255,255,255,0)");
+      ctx.fillStyle = sheen;
+      ctx.fillRect(x, y, w, Math.min(26, h * 0.42));
+      ctx.restore();
+    }
+    if (stroke) {
+      roundRect(x, y, w, h, r);
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  function hit(x, y, w, h, id) { hits.push({ x: x, y: y, w: w, h: h, id: id }); }
+  function hitAt(px, py) {
+    for (let i = hits.length - 1; i >= 0; i--) {
+      const h = hits[i];
+      if (px >= h.x && py >= h.y && px < h.x + h.w && py < h.y + h.h) return h;
+    }
+    return null;
+  }
+  function hover(x, y, w, h) {
+    const p = G.pointer;
+    return p.x >= x && p.y >= y && p.x < x + w && p.y < y + h;
+  }
+
+  function measureTokens(tokens, size) {
+    const sup = Math.max(9, Math.round(size * 0.58));
+    let w = 0;
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (tok.k === "sp") { w += size * 0.28; continue; }
+      if (tok.k === "sup") {
+        ctx.font = "700 " + sup + "px " + MATH;
+        w += ctx.measureText(tok.v).width + size * 0.04;
+        continue;
+      }
+      if (tok.k === "ten") {
+        ctx.font = "700 " + size + "px " + MATH;
+        w += ctx.measureText("10").width;
+        ctx.font = "700 " + sup + "px " + MATH;
+        const es = tok.e < 0 ? "−" + String(-tok.e) : String(tok.e);
+        w += ctx.measureText(es).width + size * 0.02;
+        continue;
+      }
+      ctx.font = "700 " + size + "px " + (tok.k === "u" ? FONT : MATH);
+      w += ctx.measureText(tok.v).width;
+    }
+    return w;
+  }
+  function drawTokens(tokens, x, y, size, color) {
+    const sup = Math.max(9, Math.round(size * 0.58));
+    ctx.fillStyle = color;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+    let cx = x;
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (tok.k === "sp") { cx += size * 0.28; continue; }
+      if (tok.k === "sup") {
+        ctx.font = "700 " + sup + "px " + MATH;
+        ctx.fillText(tok.v, cx, y - size * 0.46);
+        cx += ctx.measureText(tok.v).width + size * 0.04;
+        continue;
+      }
+      if (tok.k === "ten") {
+        ctx.font = "700 " + size + "px " + MATH;
+        ctx.fillText("10", cx, y);
+        cx += ctx.measureText("10").width;
+        const es = tok.e < 0 ? "−" + String(-tok.e) : String(tok.e);
+        ctx.font = "700 " + sup + "px " + MATH;
+        ctx.fillText(es, cx + 1, y - size * 0.48);
+        cx += ctx.measureText(es).width + size * 0.02;
+        continue;
+      }
+      ctx.font = "700 " + size + "px " + (tok.k === "u" ? FONT : MATH);
+      ctx.fillText(tok.v, cx, y);
+      cx += ctx.measureText(tok.v).width;
+    }
+  }
+  function drawMath(tokens, cx, cy, size, color, maxW) {
+    if (!tokens || !tokens.length) return size;
+    let s = size;
+    if (maxW) while (s > 11 && measureTokens(tokens, s) > maxW) s -= 1;
+    const w = measureTokens(tokens, s);
+    drawTokens(tokens, cx - w / 2, cy + s * 0.32, s, color);
+    return s;
+  }
+  function text(str, x, y, font, color, align) {
+    ctx.font = font;
+    ctx.fillStyle = color;
+    ctx.textAlign = align || "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(str, x, y);
+  }
+  function wrapText(str, maxW, font) {
+    ctx.font = font;
+    const words = String(str || "").split(/\s+/);
+    const lines = [];
+    let line = "";
+    for (let i = 0; i < words.length; i++) {
+      const trial = line ? line + " " + words[i] : words[i];
+      if (ctx.measureText(trial).width > maxW && line) {
+        lines.push(line);
+        line = words[i];
+      } else line = trial;
+    }
+    if (line) lines.push(line);
+    return lines;
+  }
+  function drawCheck(x, y, s, color) {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + s * 0.38, y + s * 0.42);
+    ctx.lineTo(x + s, y - s * 0.46);
+    ctx.stroke();
+    ctx.restore();
+  }
+  function drawHeart(x, y, s, fill) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(s / 16, s / 16);
+    ctx.beginPath();
+    ctx.moveTo(0, 4);
+    ctx.bezierCurveTo(-8, -4, -16, 2, 0, 14);
+    ctx.bezierCurveTo(16, 2, 8, -4, 0, 4);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.restore();
+  }
+  function drawShield(x, y, s, fill) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.beginPath();
+    ctx.moveTo(0, -s * 0.55);
+    ctx.lineTo(s * 0.48, -s * 0.32);
+    ctx.lineTo(s * 0.42, s * 0.18);
+    ctx.lineTo(0, s * 0.55);
+    ctx.lineTo(-s * 0.42, s * 0.18);
+    ctx.lineTo(-s * 0.48, -s * 0.32);
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.restore();
+  }
+  function drawSpeaker(x, y, muted) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.fillStyle = muted ? COL.faint : COL.cyan;
+    ctx.fillRect(-8, -4, 5, 8);
+    ctx.beginPath();
+    ctx.moveTo(-3, -4);
+    ctx.lineTo(4, -9);
+    ctx.lineTo(4, 9);
+    ctx.lineTo(-3, 4);
+    ctx.fill();
+    ctx.strokeStyle = muted ? COL.faint : COL.cyan;
+    ctx.lineWidth = 1.6;
+    if (muted) {
+      ctx.beginPath();
+      ctx.moveTo(7, -6);
+      ctx.lineTo(14, 6);
+      ctx.moveTo(14, -6);
+      ctx.lineTo(7, 6);
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.arc(5, 0, 5, -0.8, 0.8);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(5, 0, 8.5, -0.7, 0.7);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawCar(x, y, scale, color, drs, wheel, boost) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale, scale);
+    const dark = mixHex(color, "#07090f", 0.58);
+    const lite = mixHex(color, "#ffffff", 0.62);
+    const ink = "#07090e";
+
+    ctx.fillStyle = "rgba(0,0,0,0.45)";
+    ctx.beginPath();
+    ctx.ellipse(72, 18, 76, 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    const ug = ctx.createLinearGradient(8, 0, 148, 0);
+    ug.addColorStop(0, "rgba(62,240,255,0)");
+    ug.addColorStop(0.45, color);
+    ug.addColorStop(1, "rgba(255,79,216,0)");
+    ctx.globalAlpha = 0.16 + drs * 0.22 + Math.min(0.34, boost) * 0.45;
+    ctx.fillStyle = ug;
+    ctx.beginPath();
+    ctx.ellipse(74, 13, 62, 6, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    if (boost > 0.04) {
+      const len = 26 + boost * 52 + Math.sin(G.clock * 48) * 8;
+      paintFlame(8, -12, len, 8);
+      paintFlame(10, -4, len * 0.62, 5.2);
+    }
+    for (let i = 0; i < 3; i++) {
+      const t = (G.clock * 2.6 + i * 0.3) % 1;
+      ctx.globalAlpha = (1 - t) * (0.16 + boost * 0.5);
+      ctx.fillStyle = i === 1 ? COL.cyan : color;
+      ctx.fillRect(16 - t * (28 + boost * 54), 11, 16, 2);
+      ctx.fillRect(108 - t * (20 + boost * 36), 12, 12, 1.5);
+    }
+    ctx.globalAlpha = 1;
+
+    ctx.fillStyle = ink;
+    ctx.fillRect(-8, -56, 4, 38);
+    ctx.fillRect(28, -54, 4, 34);
+    ctx.fillStyle = color;
+    ctx.fillRect(-8, -56, 4, 6);
+    ctx.fillRect(28, -54, 4, 5);
+    ctx.fillStyle = dark;
+    ctx.beginPath();
+    ctx.moveTo(-6, -46);
+    ctx.lineTo(34, -42);
+    ctx.lineTo(34, -37);
+    ctx.lineTo(-4, -40);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = lite;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.save();
+    ctx.translate(-4, -39);
+    ctx.rotate(-0.06 - drs * 0.95);
+    ctx.shadowColor = COL.cyan;
+    ctx.shadowBlur = 8 + drs * 16;
+    ctx.fillStyle = drs > 0.2 ? COL.cyan : lite;
+    ctx.fillRect(0, -5.5, 38, 5.5);
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = ink;
+    ctx.fillRect(4, -2.1, 28, 1.3);
+    ctx.restore();
+
+    ctx.fillStyle = "#12161e";
+    ctx.beginPath();
+    ctx.moveTo(20, 1);
+    ctx.lineTo(8, 9);
+    ctx.lineTo(40, 9);
+    ctx.lineTo(112, 8);
+    ctx.lineTo(126, 1);
+    ctx.lineTo(108, -3);
+    ctx.lineTo(30, -3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = "rgba(62,240,255,0.7)";
+    ctx.lineWidth = 1.15;
+    for (let i = 0; i < 4; i++) {
+      ctx.beginPath();
+      ctx.moveTo(18 + i * 5, 0);
+      ctx.lineTo(11 + i * 5, 9);
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(44, -4);
+    ctx.bezierCurveTo(30, -6, 28, -22, 42, -30);
+    ctx.bezierCurveTo(66, -36, 96, -28, 112, -16);
+    ctx.lineTo(116, -6);
+    ctx.bezierCurveTo(104, 3, 72, 4, 50, 1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = dark;
+    ctx.globalAlpha = 0.5;
+    ctx.beginPath();
+    ctx.moveTo(46, -8);
+    ctx.lineTo(112, -11);
+    ctx.lineTo(114, -4);
+    ctx.lineTo(52, 1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = lite;
+    ctx.beginPath();
+    ctx.moveTo(52, -25);
+    ctx.lineTo(78, -27);
+    ctx.lineTo(66, -12);
+    ctx.lineTo(40, -10);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = ink;
+    ctx.beginPath();
+    ctx.moveTo(60, -26);
+    ctx.lineTo(76, -27);
+    ctx.lineTo(64, -13);
+    ctx.lineTo(48, -12);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = dark;
+    ctx.beginPath();
+    ctx.moveTo(26, -16);
+    ctx.quadraticCurveTo(32, -38, 56, -35);
+    ctx.lineTo(62, -22);
+    ctx.quadraticCurveTo(42, -22, 28, -12);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.fillStyle = ink;
+    ctx.fillRect(38, -37, 13, 7);
+    ctx.strokeStyle = COL.cyan;
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(38, -37, 13, 7);
+
+    ctx.fillStyle = ink;
+    ctx.beginPath();
+    ctx.moveTo(60, -24);
+    ctx.quadraticCurveTo(72, -44, 94, -28);
+    ctx.lineTo(96, -14);
+    ctx.lineTo(62, -14);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = lite;
+    ctx.beginPath();
+    ctx.ellipse(76, -24, 8.5, 7.2, -0.35, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#061018";
+    ctx.beginPath();
+    ctx.ellipse(79, -24, 4.4, 2.7, -0.15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = COL.cyan;
+    ctx.fillRect(80, -26.2, 3.4, 1.5);
+
+    ctx.strokeStyle = "#e8f3fb";
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(62, -16);
+    ctx.quadraticCurveTo(74, -46, 98, -18);
+    ctx.stroke();
+    ctx.lineCap = "butt";
+
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(104, -16);
+    ctx.quadraticCurveTo(128, -23, 150, -9);
+    ctx.lineTo(152, -5);
+    ctx.quadraticCurveTo(130, -11, 112, -6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = lite;
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(112, -15);
+    ctx.quadraticCurveTo(132, -18, 148, -8);
+    ctx.stroke();
+    ctx.lineCap = "butt";
+
+    ctx.strokeStyle = "rgba(232,240,248,0.75)";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(40, -6);
+    ctx.lineTo(24, -10);
+    ctx.moveTo(42, 0);
+    ctx.lineTo(26, 7);
+    ctx.moveTo(104, -8);
+    ctx.lineTo(118, -8);
+    ctx.moveTo(106, 0);
+    ctx.lineTo(118, 5);
+    ctx.stroke();
+
+    paintWheel(26, 1, 18);
+    paintWheel(120, 2, 15);
+
+    ctx.fillStyle = ink;
+    ctx.fillRect(136, -1, 26, 3);
+    ctx.fillStyle = color;
+    ctx.fillRect(134, 2.2, 30, 4);
+    ctx.fillStyle = COL.cyan;
+    ctx.shadowColor = COL.cyan;
+    ctx.shadowBlur = 6;
+    ctx.fillRect(138, 6.4, 20, 2);
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = dark;
+    ctx.fillRect(160, -8, 3, 17);
+    ctx.fillStyle = COL.magenta;
+    ctx.fillRect(160, -8, 3, 3.5);
+
+    ctx.fillStyle = dark;
+    ctx.fillRect(96, -23, 10, 3.6);
+    ctx.fillStyle = "rgba(190,245,255,0.9)";
+    ctx.fillRect(103, -22.2, 2.4, 2);
+
+    ctx.fillStyle = COL.crimson;
+    ctx.shadowColor = COL.crimson;
+    ctx.shadowBlur = 8;
+    ctx.fillRect(22, -15, 3.2, 5);
+    ctx.shadowBlur = 0;
+
+    function paintFlame(ox, oy, len, thick) {
+      const flick = Math.sin(G.clock * 34 + oy) * 2.4;
+      const g = ctx.createLinearGradient(ox - len, oy, ox + 4, oy);
+      g.addColorStop(0, "rgba(255,40,10,0)");
+      g.addColorStop(0.3, "rgba(255,90,24,0.2)");
+      g.addColorStop(0.58, "rgba(255,160,40,0.82)");
+      g.addColorStop(0.84, "rgba(255,230,150,0.96)");
+      g.addColorStop(1, "rgba(225,255,255,1)");
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.moveTo(ox + 3, oy - thick * 0.28);
+      ctx.quadraticCurveTo(ox - len * 0.42, oy - thick, ox - len, oy + flick);
+      ctx.quadraticCurveTo(ox - len * 0.38, oy + thick * 0.85, ox + 3, oy + thick * 0.36);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,0.85)";
+      ctx.beginPath();
+      ctx.moveTo(ox + 2, oy - thick * 0.08);
+      ctx.quadraticCurveTo(ox - len * 0.22, oy, ox - len * 0.42, oy + flick * 0.3);
+      ctx.quadraticCurveTo(ox - len * 0.18, oy + thick * 0.2, ox + 2, oy + thick * 0.1);
+      ctx.fill();
+    }
+    function paintWheel(wx, wy, r) {
+      ctx.save();
+      ctx.translate(wx, wy);
+      ctx.fillStyle = "#080a0e";
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#323a4a";
+      ctx.lineWidth = Math.max(1.5, r * 0.12);
+      ctx.beginPath();
+      ctx.arc(0, 0, r - 1, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(255,255,255,0.22)";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.78, 0.7, 2.3);
+      ctx.stroke();
+      ctx.fillStyle = "#10161e";
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.56, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.8;
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 4 + boost * 6;
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+      ctx.save();
+      ctx.rotate(wheel);
+      ctx.strokeStyle = lite;
+      ctx.lineWidth = 1.6;
+      ctx.lineCap = "round";
+      for (let s = 0; s < 5; s++) {
+        ctx.rotate((Math.PI * 2) / 5);
+        ctx.beginPath();
+        ctx.moveTo(r * 0.16, 0);
+        ctx.lineTo(r * 0.48, 0);
+        ctx.stroke();
+      }
+      ctx.restore();
+      ctx.fillStyle = boost > 0.35 ? "#ffe29a" : "#f4fbff";
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.max(2.2, r * 0.15), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  function drawTrack(x, y, w, h, scroll, glow) {
+    const rad = Math.min(12, h / 2);
+    const lit = glow > 0.4;
+    ctx.save();
+    roundRect(x, y, w, h, rad);
+    ctx.clip();
+    const ag = ctx.createLinearGradient(x, y, x, y + h);
+    ag.addColorStop(0, "#242b3c");
+    ag.addColorStop(0.16, "#171d2a");
+    ag.addColorStop(0.55, "#10151f");
+    ag.addColorStop(1, "#0b0f16");
+    ctx.fillStyle = ag;
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = "rgba(255,255,255,0.035)";
+    ctx.lineWidth = 1;
+    for (let i = 1; i <= 3; i++) {
+      const gy = y + h * (0.18 + i * 0.18);
+      ctx.beginPath();
+      ctx.moveTo(x, gy);
+      ctx.lineTo(x + w, gy);
+      ctx.stroke();
+    }
+    for (let i = 0; i < 16; i++) {
+      const sx = x + ((i * 91 - scroll * 1.7) % (w + 24));
+      const sy = y + 8 + ((i * 19) % Math.max(6, h - 16));
+      ctx.globalAlpha = 0.06;
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(sx, sy, 2, 1);
+    }
+    for (let i = 0; i < 6; i++) {
+      const sx = x + ((i * 190 - scroll * (1.7 + (i % 3) * 0.45)) % (w + 140)) - 70;
+      const sy = y + 8 + (i + 0.5) * ((h - 16) / 6);
+      ctx.globalAlpha = 0.12 + (i % 2) * 0.1;
+      ctx.fillStyle = i % 2 ? "#8eecff" : "#ff8adf";
+      ctx.fillRect(sx, sy, 26 + (i % 3) * 24, Math.max(1.2, h * 0.016));
+    }
+    ctx.globalAlpha = 1;
+    const curbH = Math.max(5, Math.min(11, h * 0.15));
+    const span = 22;
+    const blocks = Math.ceil(w / span) + 3;
+    for (let row = 0; row < 2; row++) {
+      const cy = row === 0 ? y : y + h - curbH;
+      for (let i = 0; i < blocks; i++) {
+        const bx = x - span + ((i * span - (scroll % (span * 2))) % (blocks * span));
+        ctx.fillStyle = i % 2 === 0 ? "#3ef0ff" : "#ff4fd8";
+        ctx.fillRect(bx, cy, span - 2, curbH);
+      }
+    }
+    ctx.fillStyle = "rgba(62,240,255,0.4)";
+    ctx.fillRect(x, y + curbH, w, 1);
+    ctx.fillStyle = "rgba(255,79,216,0.4)";
+    ctx.fillRect(x, y + h - curbH - 1, w, 1);
+    ctx.strokeStyle = "rgba(255,255,255,0.72)";
+    ctx.lineWidth = Math.max(1.4, Math.min(2.4, h * 0.022));
+    ctx.setLineDash([16, 14]);
+    ctx.lineDashOffset = -scroll;
+    ctx.beginPath();
+    ctx.moveTo(x, y + h * 0.62);
+    ctx.lineTo(x + w - 40, y + h * 0.62);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    const gx = x + w - 34;
+    ctx.fillStyle = "#070b12";
+    ctx.fillRect(gx, y + 1, 4, h - 2);
+    ctx.fillRect(gx + 16, y + 1, 4, h - 2);
+    ctx.fillRect(gx - 2, y + 1, 24, Math.max(5, h * 0.1));
+    const cs = Math.max(2.2, Math.min(4, h * 0.055));
+    for (let cy = 0; cy < 2; cy++) {
+      for (let cx = 0; cx < 4; cx++) {
+        ctx.fillStyle = (cx + cy) % 2 ? "#f7fbff" : "#141820";
+        ctx.fillRect(gx + cx * cs, y + Math.max(7, h * 0.12) + cy * cs, cs, cs);
+      }
+    }
+    const lamp = lit ? COL.emerald : COL.gold;
+    ctx.fillStyle = lamp;
+    ctx.shadowColor = lamp;
+    ctx.shadowBlur = 10;
+    const lr = Math.max(1.8, h * 0.032);
+    ctx.beginPath();
+    ctx.arc(gx + 10, y + h * 0.42, lr, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(gx + 10, y + h * 0.62, lr, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = lit ? "rgba(61,255,176,0.9)" : "rgba(255,213,106,0.75)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(gx + 2, y + h * 0.16);
+    ctx.lineTo(gx + 2, y + h - 3);
+    ctx.stroke();
+    ctx.restore();
+    roundRect(x, y, w, h, rad);
+    ctx.strokeStyle = lit ? "rgba(61,255,176,0.65)" : "rgba(62,240,255,0.32)";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+
+  function drawBackdrop() {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, "#220838");
+    g.addColorStop(0.18, "#140820");
+    g.addColorStop(0.42, "#0c1428");
+    g.addColorStop(0.7, "#070b14");
+    g.addColorStop(1, "#05070c");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+    const hg = ctx.createRadialGradient(W * 0.72, 118, 10, W * 0.55, 150, 560);
+    hg.addColorStop(0, "rgba(255,79,216,0.20)");
+    hg.addColorStop(0.42, "rgba(62,240,255,0.06)");
+    hg.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = hg;
+    ctx.fillRect(0, 0, W, 360);
+    stars.forEach((s) => {
+      ctx.globalAlpha = Math.max(0.08, 0.28 + Math.sin(G.clock * 1.7 + s.p) * 0.4);
+      ctx.fillStyle = s.r > 1.25 ? "#fff4d2" : "#e7f7ff";
+      ctx.fillRect(s.x, s.y, s.r, s.r);
+      if (s.r > 1.3) ctx.fillRect(s.x - 2.5, s.y + s.r * 0.25, s.r + 5, 0.7);
+    });
+    ctx.globalAlpha = 1;
+    for (let i = 0; i < 4; i++) {
+      const fx = 90 + i * 340;
+      const beam = ctx.createLinearGradient(fx, 20, fx, 210);
+      beam.addColorStop(0, "rgba(190,240,255,0.09)");
+      beam.addColorStop(1, "rgba(190,240,255,0)");
+      ctx.fillStyle = beam;
+      ctx.beginPath();
+      ctx.moveTo(fx, 18);
+      ctx.lineTo(fx - 36, 200);
+      ctx.lineTo(fx + 54, 200);
+      ctx.closePath();
+      ctx.fill();
+    }
+    skyline.forEach((b) => {
+      const top = 132 - b.h * 0.28;
+      ctx.fillStyle = "rgba(8,12,20,0.4)";
+      ctx.fillRect(b.x, top, b.w, 148 - top);
+      ctx.fillStyle = b.hue > 0.5 ? "rgba(62,240,255,0.28)" : "rgba(255,79,216,0.24)";
+      for (let wy = top + 4; wy < 128; wy += 7) {
+        for (let wx = b.x + 3; wx < b.x + b.w - 4; wx += 6) {
+          if (((wx * 3 + wy * 5) % 17) < 7) ctx.fillRect(wx, wy, 1.5, 2.2);
+        }
+      }
+    });
+    ctx.strokeStyle = "rgba(100,170,210,0.045)";
+    ctx.lineWidth = 1;
+    for (let x = 0; x < W; x += 48) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, H);
+      ctx.stroke();
+    }
+    const vg = ctx.createRadialGradient(W / 2, H / 2, 240, W / 2, H * 0.45, 820);
+    vg.addColorStop(0, "rgba(0,0,0,0)");
+    vg.addColorStop(1, "rgba(0,0,0,0.42)");
+    ctx.fillStyle = vg;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  function drawHud() {
+    panel(0, 0, W, 46, 0, "rgba(5,8,14,0.94)", null);
+    const bar = ctx.createLinearGradient(0, 0, W, 0);
+    bar.addColorStop(0, COL.magenta);
+    bar.addColorStop(0.5, COL.cyan);
+    bar.addColorStop(1, COL.gold);
+    ctx.fillStyle = bar;
+    ctx.fillRect(0, 0, W, 3);
+    ctx.fillStyle = "rgba(62,240,255,0.28)";
+    ctx.fillRect(0, 45, W, 1);
+    const modeName = G.mode === "solo" ? "SOLO TIME-TRIAL" : G.mode === "coop" ? "TEAM CO-OP" : "HYPER-TRACK DUEL";
+    text(modeName, 16, 23, "700 13px " + FONT, COL.cyan, "left");
+    text(TIERS[G.tier].name, 196, 23, "700 13px " + FONT, COL.gold, "left");
+    if (G.mode !== "duel") {
+      const lane = G.lanes[0];
+      text("SECTOR " + Math.min(RACE_LEN, lane.sectors + (lane.done ? 0 : 1)) + "/" + RACE_LEN, 300, 23, "700 14px " + FONT, COL.ink, "left");
+      const scoreLabel = G.mode === "coop" ? "TEAM " : "";
+      text(scoreLabel + groupDigits(String(lane.score)) + " GP", 470, 23, "700 15px " + FONT, COL.gold, "left");
+      for (let i = 0; i < 3; i++) drawShield(690 + i * 26, 23, 16, i < lane.shields ? COL.cyan : "#243140");
+      if (G.tier === 3 && lane.streak >= 1) {
+        const nxt = awardMult(lane.streak + (lane.done ? 0 : 0));
+        const show = lane.streak >= 2 ? lane.streak >= 3 ? 3 : 2 : (lane.streak >= 1 ? 2 : 1);
+        text("DRS STREAK " + lane.streak + (G.tier === 3 ? "  NEXT ×" + (lane.streak >= 2 ? 3 : 2) : ""), 780, 23, "700 12px " + FONT, COL.magenta, "left");
+      } else if (lane.streak > 0) text("STREAK " + lane.streak, 780, 23, "700 12px " + FONT, COL.magenta, "left");
+    } else {
+      let x = 290;
+      G.lanes.forEach((lane) => {
+        text(POD[lane.player].tag.split(" ")[0], x, 16, "700 11px " + FONT, POD[lane.player].color, "left");
+        text(groupDigits(String(lane.score)), x, 32, "700 13px " + FONT, COL.ink, "left");
+        for (let i = 0; i < 3; i++) drawHeart(x + 62 + i * 16, 23, 12, i < lane.shields ? POD[lane.player].color : "#243140");
+        x += 150;
+      });
+    }
+    const pitX = 1048;
+    const pitHot = hover(pitX, 8, 132, 30) || G.drawer;
+    panel(pitX, 8, 132, 30, 15, pitHot ? "rgba(62,240,255,0.18)" : "rgba(255,255,255,0.04)", pitHot ? COL.cyan : COL.line);
+    const pulse = 0.45 + Math.sin(G.clock * 4) * 0.4;
+    ctx.globalAlpha = G.drawer ? 1 : pulse;
+    ctx.fillStyle = COL.cyan;
+    ctx.beginPath();
+    ctx.arc(pitX + 14, 23, 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    text("[ PIT-WALL ]", pitX + 72, 23, "700 12px " + FONT, COL.cyan, "center");
+    hit(pitX, 8, 132, 30, "pit");
+    const mx = 1196;
+    panel(mx, 8, 68, 30, 15, "rgba(255,255,255,0.04)", COL.line);
+    drawSpeaker(mx + 34, 23, bus.muted);
+    hit(mx, 8, 68, 30, "mute");
+  }
+
+  function drawPills(x, y, w, compact) {
+    const gap = 6;
+    const pw = compact ? (w - gap * 3) / 4 : w;
+    MODULES.forEach((m, i) => {
+      const px = compact ? x + i * (pw + gap) : x;
+      const py = compact ? y : y + i * 42;
+      const ph = compact ? 24 : 38;
+      const on = G.modules[m.id];
+      const hot = hover(px, py, pw, ph);
+      panel(px, py, pw, ph, ph / 2, on ? "rgba(62,240,255,0.14)" : "rgba(255,255,255,0.03)", on ? COL.cyan : (hot ? COL.dim : COL.line));
+      if (on) drawCheck(px + 12, py + ph / 2 - 1, 10, COL.cyan);
+      const label = compact ? m.short : m.name;
+      text(label, px + (compact ? 28 : 32), py + (compact ? 12 : 14), "700 " + (compact ? 11 : 14) + "px " + FONT, on ? COL.ink : COL.dim, "left");
+      if (!compact) text(m.detail, px + 32, py + 28, "12px " + FONT, COL.faint, "left");
+      hit(px, py, pw, ph, "mod:" + m.id);
+    });
+  }
+
+  function drawPlay() {
+    drawBackdrop();
+    drawHud();
+    if (G.mode === "duel") drawDuel();
+    else drawSolo();
+    if (G.drawer) drawDrawer();
+    drawToast();
+  }
+
+  function drawSolo() {
+    const lane = G.lanes[0];
+    const stripY = 46;
+    const stripH = 86;
+    panel(12, stripY + 4, W - 24, stripH - 6, 14, "rgba(8,14,24,0.88)", "rgba(62,240,255,0.2)");
+    drawPills(24, stripY + 12, 520, true);
+    const who = G.mode === "coop" ? POD[activePlayer(lane)] : null;
+    if (who) {
+      text(who.tag + "  ·  " + (lane.step === 1 ? "LOCK THE BRIDGE" : "ENGAGE DRS"), 560, stripY + 24, "700 12px " + FONT, who.color, "left");
+    } else {
+      text(lane.step === 1 ? "STEP 1  ·  LOCK THE × / ÷ BRIDGE" : "STEP 2  ·  TRANSMIT & ENGAGE DRS", 560, stripY + 24, "700 12px " + FONT, lane.step === 1 ? COL.cyan : COL.gold, "left");
+    }
+    if (lane.q) {
+      const eq = lane.q.fromTokens.concat([{ k: "sp" }, { k: "n", v: "=" }, { k: "sp" }, { k: "n", v: "?" }, { k: "sp" }]).concat(lane.q.toUnit);
+      drawMath(eq, 860, stripY + 58, 22, COL.white, 760);
+    }
+    if (G.tier === 3) drawTimer(1160, stripY + 58, lane);
+
+    const stageY = 136;
+    const stageH = 300;
+    drawStage(lane, 16, stageY, W - 32, stageH, 1.28);
+
+    drawTipBand(lane, 16, 442, W - 32, 52);
+    drawCardRow(lane, 0, 502, W, 206);
+  }
+
+  function drawDuel() {
+    drawPills(16, 50, 760, true);
+    text("Independent sectors — no copying across lanes", 800, 62, "12px " + FONT, COL.faint, "left");
+    const top = 80;
+    const n = G.lanes.length;
+    const laneH = (H - top) / n;
+    for (let i = 0; i < n; i++) {
+      const lane = G.lanes[i];
+      const y = top + i * laneH;
+      ctx.fillStyle = "rgba(255,255,255,0.03)";
+      ctx.fillRect(0, y, W, 1);
+      const pod = POD[lane.player];
+      text(pod.tag, 16, y + 14, "700 12px " + FONT, pod.color, "left");
+      text("S " + Math.min(RACE_LEN, lane.sectors + (lane.done ? 0 : 1)) + "/" + RACE_LEN, 110, y + 14, "700 12px " + FONT, COL.ink, "left");
+      text(groupDigits(String(lane.score)) + " GP", 190, y + 14, "700 12px " + FONT, COL.gold, "left");
+      for (let s = 0; s < 3; s++) drawHeart(280 + s * 16, y + 14, 12, s < lane.shields ? pod.color : "#243140");
+      text(lane.done ? (lane.finished ? "FLAG" : "DNF") : (lane.step === 1 ? "STEP 1 BRIDGE" : "STEP 2 ENGAGE DRS"), 360, y + 14, "700 11px " + FONT, lane.step === 2 ? COL.gold : COL.cyan, "left");
+      if (G.tier === 3 && !lane.done) drawTimer(560, y + 14, lane);
+      if (lane.q && !lane.done) {
+        const eq = lane.step === 2
+          ? lane.q.fromTokens.concat([{ k: "sp" }, { k: "n", v: "→" }, { k: "sp" }]).concat(lane.q.factorTokens).concat([{ k: "sp" }, { k: "n", v: "→" }, { k: "sp" }, { k: "n", v: "?" }, { k: "sp" }]).concat(lane.q.toUnit)
+          : lane.q.fromTokens.concat([{ k: "sp" }, { k: "n", v: "=" }, { k: "sp" }, { k: "n", v: "?" }, { k: "sp" }]).concat(lane.q.toUnit);
+        drawMath(eq, 960, y + 16, 15, COL.white, 560);
+      }
+      const stageY = y + 28;
+      const stageH = Math.max(48, laneH * 0.30);
+      drawStage(lane, 12, stageY, W - 24, stageH, n === 3 ? 0.46 : 0.68);
+      const tipY = stageY + stageH + 2;
+      const tipH = 28;
+      drawTipBand(lane, 12, tipY, W - 24, tipH);
+      const cardY = tipY + tipH + 2;
+      const cardH = y + laneH - cardY - 6;
+      drawCardRow(lane, i, cardY, W, cardH);
+      if (lane.done) {
+        ctx.fillStyle = "rgba(5,8,14,0.45)";
+        ctx.fillRect(0, y, W, laneH);
+        text(lane.finished ? "CHECKERED" : "DNF", W / 2, y + laneH / 2, "700 28px " + FONT, lane.finished ? COL.gold : COL.crimson, "center");
+      }
+    }
+  }
+
+  function drawTimer(x, y, lane) {
+    const p = clamp(lane.timeLeft / EXTREME_SECONDS, 0, 1);
+    ctx.strokeStyle = "rgba(255,255,255,0.12)";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(x, y, 12, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = p < 0.28 ? COL.crimson : COL.gold;
+    ctx.beginPath();
+    ctx.arc(x, y, 12, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * p);
+    ctx.stroke();
+  }
+
+  function drawStage(lane, x, y, w, h, carScale) {
+    const shake = lane.shake > 0 ? Math.sin(G.clock * 48) * 6 * lane.shake : 0;
+    ctx.save();
+    ctx.translate(shake, 0);
+    panel(x, y, w, h, 16, "rgba(8,12,20,0.72)", "rgba(255,79,216,0.16)");
+    const trackH = Math.max(46, Math.min(150, h * 0.52));
+    const trackY = y + h - trackH - 10;
+    drawTrack(x + 16, trackY, w - 32, trackH, lane.scroll, lane.drs);
+    const carX = x + 16 + 40 + lane.progress * (w - 180);
+    const carY = trackY + trackH * 0.62;
+    lane.anchor.x = carX;
+    lane.anchor.y = carY;
+    if (lane.smoke > 0) {
+      ctx.fillStyle = "rgba(170,176,186," + (0.15 + lane.smoke * 0.15) + ")";
+      ctx.beginPath();
+      ctx.ellipse(carX - 30, carY - 10, 20 + lane.smoke * 16, 8 + lane.smoke * 6, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    lane.particles.forEach((p) => {
+      ctx.globalAlpha = clamp(1 - p.age / p.life, 0, 1);
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    ctx.globalAlpha = 1;
+    if (lane.boost > 0.08) {
+      ctx.save();
+      roundRect(x + 16, trackY, w - 32, trackH, 12);
+      ctx.clip();
+      for (let i = 0; i < 5; i++) {
+        const sx = x + ((i * 160 - lane.scroll * 3.2) % (w + 80)) - 20;
+        const sy = trackY + 12 + i * ((trackH - 18) / 5);
+        ctx.globalAlpha = 0.18 + lane.boost * 0.35;
+        ctx.fillStyle = i % 2 ? "#d8fbff" : POD[lane.player].color;
+        ctx.fillRect(sx, sy, 40 + i * 8, 1.6);
+      }
+      ctx.restore();
+      ctx.globalAlpha = 1;
+    }
+    drawCar(carX, carY, carScale, POD[lane.player].color, lane.drs, lane.wheel, lane.boost);
+    lane.floats.forEach((f) => {
+      ctx.globalAlpha = clamp(1 - f.age / 1.2, 0, 1);
+      text(f.text, carX, carY - 70 - f.age * 24, "700 18px " + FONT, f.color, "center");
+    });
+    ctx.globalAlpha = 1;
+    if (h > 88 && lane.q) {
+      const boxW = Math.min(640, w - 80);
+      const boxX = x + (w - boxW) / 2;
+      const boxY = y + 10;
+      const boxH = Math.min(78, trackY - y - 18);
+      if (boxH > 36) {
+        panel(boxX, boxY, boxW, boxH, 12, "rgba(6,10,18,0.78)", "rgba(62,240,255,0.35)");
+        text("PIT-WALL DIMENSIONAL BRIDGE", boxX + boxW / 2, boxY + 14, "700 10px " + FONT, COL.cyan, "center");
+        const mid = (lane.step === 2 || lane.after === "step") ? lane.q.factorTokens : [{ k: "n", v: "?" }];
+        const row = lane.q.fromTokens.concat([{ k: "sp" }, { k: "n", v: "→" }, { k: "sp" }]).concat(mid).concat([{ k: "sp" }, { k: "n", v: "→" }, { k: "sp" }, { k: "n", v: lane.step === 2 ? "?" : "?" }, { k: "sp" }]).concat(lane.q.toUnit);
+        drawMath(row, boxX + boxW / 2, boxY + boxH * 0.66, boxH > 60 ? 22 : 16, COL.white, boxW - 24);
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawTipBand(lane, x, y, w, h) {
+    const bad = lane.tipBad;
+    panel(x, y, w, h, 10, bad ? "rgba(70,16,28,0.92)" : "rgba(8,24,28,0.88)", bad ? "rgba(255,59,92,0.7)" : "rgba(62,240,255,0.25)");
+    let size = h > 40 ? 15 : 12;
+    let lines = wrapText(lane.tip || "", w - 24, "600 " + size + "px " + FONT);
+    while (lines.length * (size + 3) > h - 8 && size > 10) {
+      size -= 1;
+      lines = wrapText(lane.tip || "", w - 24, "600 " + size + "px " + FONT);
+    }
+    const block = lines.length * (size + 2);
+    let ly = y + (h - block) / 2 + size / 2;
+    ctx.fillStyle = bad ? "#ffd0d8" : COL.ink;
+    ctx.font = "600 " + size + "px " + FONT;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    const maxLines = Math.max(1, Math.floor((h - 6) / (size + 2)));
+    for (let i = 0; i < Math.min(maxLines, lines.length); i++) {
+      ctx.fillText(lines[i], x + 12, ly);
+      ly += size + 2;
+    }
+  }
+
+  function drawCardRow(lane, laneIndex, y, width, h) {
+    if (!lane.q) return;
+    const cards = lane.q.steps[lane.step - 1];
+    const margin = 16;
+    const gap = 10;
+    const cw = (width - margin * 2 - gap * 3) / 4;
+    const ch = Math.max(52, h - 8);
+    const pod = G.mode === "coop" ? POD[activePlayer(lane)] : POD[lane.player];
+    for (let i = 0; i < 4; i++) {
+      const card = cards[i];
+      const x = margin + i * (cw + gap);
+      const hot = hover(x, y, cw, ch);
+      let fill = "#101826";
+      let stroke = hot ? pod.color : "#2a3c55";
+      if (lane.cursor === i) stroke = pod.color;
+      if (lane.holdUntil && lane.pick === i) {
+        fill = card.correct ? "rgba(20,70,48,0.95)" : "rgba(80,16,28,0.95)";
+        stroke = card.correct ? COL.emerald : COL.crimson;
+      } else if (lane.holdUntil && lane.tipBad && card.correct) {
+        stroke = COL.gold;
+      }
+      const skin = (lane.holdUntil && lane.pick === i) ? fill : null;
+      if (!skin) {
+        const cg = ctx.createLinearGradient(x, y, x + cw * 0.2, y + ch);
+        cg.addColorStop(0, "#1b2838");
+        cg.addColorStop(0.55, "#101826");
+        cg.addColorStop(1, "#0c121b");
+        panel(x, y, cw, ch, 14, cg, stroke);
+      } else panel(x, y, cw, ch, 14, fill, stroke);
+      ctx.fillStyle = pod.color;
+      ctx.globalAlpha = lane.cursor === i || hot ? 1 : 0.75;
+      ctx.fillRect(x + 1, y + 14, 4, Math.max(18, ch - 42));
+      ctx.globalAlpha = 0.16;
+      ctx.beginPath();
+      ctx.moveTo(x + 16, y + 8);
+      ctx.lineTo(x + 42, y + Math.min(36, ch * 0.28));
+      ctx.lineTo(x + 16, y + Math.min(58, ch * 0.46));
+      ctx.closePath();
+      ctx.fill();
+      ctx.globalAlpha = lane.cursor === i ? 0.95 : 0.4;
+      ctx.strokeStyle = pod.color;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(x + 12, y + 16);
+      ctx.lineTo(x + 12, y + 8);
+      ctx.lineTo(x + 20, y + 8);
+      ctx.moveTo(x + cw - 12, y + 16);
+      ctx.lineTo(x + cw - 12, y + 8);
+      ctx.lineTo(x + cw - 20, y + 8);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      if (lane.cursor === i) {
+        ctx.strokeStyle = pod.color;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x + 4, y + 4, cw - 8, ch - 8);
+      }
+      const size = ch > 160 ? 30 : ch > 110 ? 22 : 16;
+      drawMath(card.tokens, x + cw / 2, y + ch * 0.42, size, COL.white, cw - 28);
+      if (card.sub && ch > 70) {
+        text(card.sub, x + cw / 2, y + ch * 0.68, (ch > 120 ? 13 : 11) + "px " + FONT, COL.dim, "center");
+      }
+      const key = pod.keys[i];
+      roundRect(x + 8, y + ch - 28, 36, 20, 6);
+      ctx.fillStyle = "rgba(0,0,0,0.55)";
+      ctx.fill();
+      ctx.strokeStyle = pod.color;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      text(key, x + 26, y + ch - 18, "700 11px " + FONT, pod.color, "center");
+      if (G.mode === "duel" && ch > 64) text(pod.tag, x + cw - 10, y + ch - 17, "700 10px " + FONT, pod.color, "right");
+      hit(x, y, cw, ch, "card:" + laneIndex + ":" + i);
+    }
+  }
+
+  function drawDrawer() {
+    ctx.fillStyle = "rgba(4,6,12,0.72)";
+    ctx.fillRect(0, 0, W, H);
+    hit(0, 0, W, H, "drawer-bg");
+    const x = 250;
+    const y = 90;
+    const w = 780;
+    const h = 520;
+    panel(x, y, w, h, 18, "#0d1522", COL.cyan);
+    text("PIT-WALL TELEMETRY", x + 24, y + 32, "700 20px " + FONT, COL.cyan, "left");
+    text("Changes apply on the next sector. Progress stays.", x + 24, y + 56, "13px " + FONT, COL.dim, "left");
+    text("CLOSE", x + w - 70, y + 32, "700 13px " + FONT, COL.gold, "left");
+    hit(x + w - 86, y + 16, 70, 32, "drawer-close");
+    drawPills(x + 24, y + 84, w - 48, false);
+    text("PRESETS", x + 24, y + 270, "700 12px " + FONT, COL.faint, "left");
+    PRESETS.forEach((p, i) => {
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      const px = x + 24 + col * 370;
+      const py = y + 292 + row * 48;
+      const hot = hover(px, py, 350, 40);
+      panel(px, py, 350, 40, 20, hot ? "rgba(255,213,106,0.12)" : "rgba(255,255,255,0.03)", hot ? COL.gold : COL.line);
+      text("[ " + p.name + " ]", px + 175, py + 20, "700 13px " + FONT, COL.gold, "center");
+      hit(px, py, 350, 40, "preset:" + p.id);
+    });
+    text("At least one module stays armed.", x + 24, y + h - 36, "13px " + FONT, COL.dim, "left");
+  }
+
+  function drawToast() {
+    if (!G.toast) return;
+    const tw = Math.min(640, 24 + G.toast.length * 8);
+    panel((W - tw) / 2, H - 36, tw, 28, 14, "rgba(8,10,16,0.92)", COL.gold);
+    text(G.toast, W / 2, H - 22, "700 12px " + FONT, COL.gold, "center");
+  }
+
+  function drawTitle() {
+    drawBackdrop();
+    for (let i = 0; i < 8; i++) {
+      const yy = ((G.clock * 90 + i * 22) % 100) + 12;
+      const lg = ctx.createLinearGradient(0, yy, 640, yy);
+      lg.addColorStop(0, "rgba(62,240,255,0)");
+      lg.addColorStop(0.35, "rgba(62,240,255," + (0.18 + (i % 3) * 0.08) + ")");
+      lg.addColorStop(1, "rgba(255,79,216,0)");
+      ctx.strokeStyle = lg;
+      ctx.lineWidth = i % 3 === 0 ? 2.2 : 1;
+      ctx.beginPath();
+      ctx.moveTo(0, yy);
+      ctx.lineTo(680, yy - 16);
+      ctx.stroke();
+    }
+    text("SINGAPORE SECONDARY 1–4   ·   COMPOUND UNITS", 40, 28, "700 12px " + FONT, COL.cyan, "left");
+    ctx.save();
+    ctx.shadowColor = "rgba(62,240,255,0.55)";
+    ctx.shadowBlur = 16;
+    ctx.font = "700 46px " + FONT;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    const titleW = ctx.measureText("HYPER-TRACK GP").width;
+    const tg = ctx.createLinearGradient(40, 40, 40 + titleW, 90);
+    tg.addColorStop(0, "#ffffff");
+    tg.addColorStop(0.55, "#d9fbff");
+    tg.addColorStop(1, COL.cyan);
+    ctx.fillStyle = tg;
+    ctx.fillText("HYPER-TRACK GP", 40, 68);
+    ctx.restore();
+    const slash = ctx.createLinearGradient(42, 96, 280, 112);
+    slash.addColorStop(0, COL.magenta);
+    slash.addColorStop(1, "rgba(255,79,216,0)");
+    ctx.fillStyle = slash;
+    ctx.fillRect(42, 88, 168, 3);
+    text("Telemetry Pit-Wall Duel", 42, 108, "20px " + FONT, COL.magenta, "left");
+
+    text("DRIVERS", 40, 142, "700 11px " + FONT, COL.faint, "left");
+    for (let i = 1; i <= 3; i++) {
+      const x = 40 + (i - 1) * 78;
+      const on = G.players === i;
+      const hot = hover(x, 154, 70, 36);
+      panel(x, 154, 70, 36, 18, on ? "rgba(62,240,255,0.18)" : "rgba(255,255,255,0.03)", on || hot ? COL.cyan : COL.line);
+      text(String(i), x + 35, 172, "700 16px " + FONT, on ? COL.white : COL.dim, "center");
+      hit(x, 154, 70, 36, "players:" + i);
+    }
+    MODES.forEach((m, i) => {
+      const x = 290 + i * 230;
+      const on = G.mode === m.id;
+      const hot = hover(x, 150, 216, 46);
+      panel(x, 150, 216, 46, 12, on ? "rgba(255,79,216,0.14)" : "rgba(255,255,255,0.03)", on || hot ? COL.magenta : COL.line);
+      text(m.name, x + 108, 166, "700 12px " + FONT, on ? COL.white : COL.dim, "center");
+      text(m.hint, x + 108, 184, "10px " + FONT, COL.faint, "center");
+      hit(x, 150, 216, 46, "mode:" + m.id);
+    });
+
+    text("SECONDARY TIER", 40, 214, "700 11px " + FONT, COL.faint, "left");
+    TIERS.forEach((t, i) => {
+      const x = 40 + (i % 4) * 236;
+      const y = 228;
+      const on = G.tier === i;
+      const hot = hover(x, y, 224, 52);
+      panel(x, y, 224, 52, 12, on ? "rgba(255,213,106,0.12)" : "rgba(255,255,255,0.03)", on || hot ? COL.gold : COL.line);
+      text(t.name, x + 12, y + 18, "700 14px " + FONT, on ? COL.gold : COL.ink, "left");
+      text(t.role, x + 12, y + 36, "11px " + FONT, COL.dim, "left");
+      hit(x, y, 224, 52, "tier:" + i);
+    });
+
+    text("TELEMETRY MODULES", 40, 300, "700 11px " + FONT, COL.faint, "left");
+    text(TIERS[G.tier].blurb, 220, 300, "12px " + FONT, COL.dim, "left");
+    drawPills(40, 314, 760, false);
+
+    text("PRESETS", 40, 492, "700 11px " + FONT, COL.faint, "left");
+    PRESETS.forEach((p, i) => {
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      const x = 40 + col * 390;
+      const y = 506 + row * 40;
+      const hot = hover(x, y, 376, 34);
+      panel(x, y, 376, 34, 17, hot ? "rgba(255,213,106,0.1)" : "rgba(255,255,255,0.03)", hot ? COL.gold : COL.line);
+      text("[ " + p.name + " ]", x + 188, y + 17, "700 12px " + FONT, COL.gold, "center");
+      hit(x, y, 376, 34, "preset:" + p.id);
+    });
+
+    const startHot = hover(40, 598, 340, 52);
+    const startFill = ctx.createLinearGradient(40, 598, 380, 650);
+    startFill.addColorStop(0, startHot ? "rgba(62,240,255,0.34)" : "rgba(62,240,255,0.16)");
+    startFill.addColorStop(1, startHot ? "rgba(255,79,216,0.22)" : "rgba(255,79,216,0.08)");
+    panel(40, 598, 340, 52, 26, startFill, COL.cyan);
+    ctx.fillStyle = COL.cyan;
+    ctx.beginPath();
+    ctx.moveTo(62, 614);
+    ctx.lineTo(74, 624);
+    ctx.lineTo(62, 634);
+    ctx.closePath();
+    ctx.fill();
+    ctx.globalAlpha = 0.55;
+    ctx.beginPath();
+    ctx.moveTo(72, 614);
+    ctx.lineTo(84, 624);
+    ctx.lineTo(72, 634);
+    ctx.closePath();
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    const startLabel = G.mode === "solo" ? "START TIME TRIAL" : G.mode === "coop" ? "START TEAM PIT-CREW" : "START HYPER-TRACK DUEL";
+    text(startLabel, 214, 624, "700 16px " + FONT, COL.white, "center");
+    hit(40, 598, 340, 52, "start");
+    text("Step 1 opens the DRS wing. Step 2 fires the afterburners for +400 GP.", 400, 614, "13px " + FONT, COL.dim, "left");
+    text("P1 mouse / 1–4 / arrows / pad 0    P2 Q W E R / pad 1    P3 U I O P / pad 2", 400, 638, "12px " + FONT, COL.faint, "left");
+
+    panel(1000, 150, 240, 250, 16, "rgba(8,12,20,0.86)", "rgba(62,240,255,0.4)");
+    drawTrack(1012, 292, 216, 90, G.clock * 110, 0.35 + Math.sin(G.clock * 2) * 0.25);
+    drawCar(1048 + Math.sin(G.clock) * 6, 350, 0.82, COL.cyan, 0.72 + Math.sin(G.clock * 3) * 0.28, G.clock * 8, 0.42);
+    text("DRS ARMED", 1120, 176, "700 12px " + FONT, COL.cyan, "center");
+    text("Four cards. One bridge.", 1120, 198, "12px " + FONT, COL.dim, "center");
+    text("Wrong card: tyre smoke,", 1120, 220, "12px " + FONT, COL.dim, "center");
+    text("−1 shield, race-director tip.", 1120, 238, "12px " + FONT, COL.dim, "center");
+    drawToast();
+  }
+
+  function drawOver() {
+    drawBackdrop();
+    const any = G.lanes.some((l) => l.finished);
+    const banner = any ? "CHECKERED FLAG" : "RACE STOPPED";
+    ctx.save();
+    ctx.shadowColor = any ? "rgba(255,213,106,0.45)" : "rgba(255,59,92,0.4)";
+    ctx.shadowBlur = 18;
+    ctx.font = "700 40px " + FONT;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const bw = ctx.measureText(banner).width;
+    const bg = ctx.createLinearGradient(W / 2 - bw / 2, 40, W / 2 + bw / 2, 90);
+    bg.addColorStop(0, any ? "#fff6d0" : "#ffd0d8");
+    bg.addColorStop(1, any ? COL.gold : COL.crimson);
+    ctx.fillStyle = bg;
+    ctx.fillText(banner, W / 2, 70);
+    ctx.restore();
+    for (let i = 0; i < 14; i++) {
+      ctx.fillStyle = i % 2 ? "#f4fbff" : "#12161e";
+      ctx.fillRect(W / 2 - 112 + i * 16, 96, 16, 8);
+    }
+    text(TIERS[G.tier].name + "   ·   " + (G.mode === "solo" ? "SOLO" : G.mode === "coop" ? "TEAM CO-OP" : "DUEL"), W / 2, 124, "14px " + FONT, COL.dim, "center");
+    if (G.mode === "duel") {
+      const ranked = G.lanes.slice().sort((a, b) => b.sectors - a.sectors || b.score - a.score);
+      ranked.forEach((lane, i) => {
+        const y = 170 + i * 110;
+        panel(240, y, 800, 96, 14, "rgba(10,16,26,0.9)", POD[lane.player].color);
+        text(["1ST", "2ND", "3RD"][i] || String(i + 1), 270, y + 48, "700 22px " + FONT, COL.gold, "left");
+        text(POD[lane.player].tag, 360, y + 36, "700 18px " + FONT, POD[lane.player].color, "left");
+        text(groupDigits(String(lane.score)) + " GP", 360, y + 64, "15px " + FONT, COL.ink, "left");
+        text(lane.sectors + " / " + RACE_LEN + " sectors", 620, y + 36, "15px " + FONT, COL.dim, "left");
+        text("Best DRS streak " + lane.bestStreak, 620, y + 64, "15px " + FONT, COL.dim, "left");
+        const acc = lane.attempts ? Math.round(100 * lane.hits / lane.attempts) : 0;
+        text(acc + "% radio", 900, y + 48, "700 16px " + FONT, COL.cyan, "left");
+      });
+    } else {
+      const lane = G.lanes[0];
+      panel(280, 180, 720, 220, 16, "rgba(10,16,26,0.9)", COL.cyan);
+      const title = G.mode === "coop" ? "TEAM SCORE" : "GP POINTS";
+      text(title, W / 2, 220, "700 14px " + FONT, COL.cyan, "center");
+      text(groupDigits(String(lane.score)), W / 2, 270, "700 48px " + FONT, COL.gold, "center");
+      text(lane.sectors + " / " + RACE_LEN + " sectors cleared", W / 2, 320, "16px " + FONT, COL.ink, "center");
+      const acc = lane.attempts ? Math.round(100 * lane.hits / lane.attempts) : 0;
+      text("Best DRS streak " + lane.bestStreak + "    ·    radio accuracy " + acc + "%", W / 2, 354, "15px " + FONT, COL.dim, "center");
+      if (G.mode === "coop") text("One crew. One score. Shields were shared.", W / 2, 380, "13px " + FONT, COL.faint, "center");
+    }
+    const y = G.mode === "duel" ? 540 : 460;
+    panel(340, y, 280, 52, 26, "rgba(62,240,255,0.14)", COL.cyan);
+    text("RACE AGAIN", 480, y + 26, "700 16px " + FONT, COL.white, "center");
+    hit(340, y, 280, 52, "again");
+    panel(660, y, 280, 52, 26, "rgba(255,255,255,0.04)", COL.line);
+    text("TITLE SCREEN", 800, y + 26, "700 16px " + FONT, COL.gold, "center");
+    hit(660, y, 280, 52, "title");
+    drawCar(180, 560, 0.8, COL.cyan, 1, G.clock * 6, 0.2);
+    drawCar(1100, 560, 0.8, COL.magenta, 0.4, G.clock * 6, 0);
+  }
+
+  function drawBoot() {
+    ctx.fillStyle = "#14080c";
+    ctx.fillRect(0, 0, W, H);
+    text("Telemetry fault", 40, 80, "700 28px " + FONT, COL.crimson, "left");
+    const lines = wrapText(bootError, W - 80, "16px " + FONT);
+    lines.forEach((ln, i) => text(ln, 40, 130 + i * 24, "16px " + FONT, COL.ink, "left"));
+  }
+
+  function frame(ts) {
+    const now = ts || performance.now();
+    if (!frame.last) frame.last = now;
+    const dt = Math.min(0.05, (now - frame.last) / 1000);
+    frame.last = now;
+    tick(dt);
+    pollPads();
+    pumpMusic();
+    hits = [];
+    if (bootError) drawBoot();
+    else if (G.screen === "title") drawTitle();
+    else if (G.screen === "over") drawOver();
+    else drawPlay();
+    const hov = hitAt(G.pointer.x, G.pointer.y);
+    canvas.style.cursor = hov ? "pointer" : "default";
+    requestAnimationFrame(frame);
+  }
+
+  function onPointer(e) {
+    const rect = canvas.getBoundingClientRect();
+    const x = (e.clientX - rect.left) / rect.width * W;
+    const y = (e.clientY - rect.top) / rect.height * H;
+    G.pointer.x = x;
+    G.pointer.y = y;
+    if (e.type === "pointermove") return;
+    unlockAudio();
+    canvas.focus();
+    const h = hitAt(x, y);
+    if (!h) return;
+    activate(h.id, "mouse");
+  }
+
+  function activate(id, who) {
+    if (id === "mute") {
+      unlockAudio();
+      setMuted(!bus.muted);
+      return;
+    }
+    if (id === "pit") {
+      if (G.screen === "play") G.drawer = !G.drawer;
+      return;
+    }
+    if (id === "drawer-bg" || id === "drawer-close") {
+      G.drawer = false;
+      return;
+    }
+    if (id.indexOf("mod:") === 0) {
+      toggleModule(id.slice(4));
+      return;
+    }
+    if (id.indexOf("preset:") === 0) {
+      const p = PRESETS.find((x) => x.id === id.slice(7));
+      if (p) applyPreset(p);
+      return;
+    }
+    if (G.screen === "title") {
+      if (id.indexOf("players:") === 0) {
+        G.players = Number(id.slice(8));
+        if (G.players === 1) G.mode = "solo";
+        else if (G.mode === "solo") G.mode = "coop";
+        sfx.click();
+        return;
+      }
+      if (id.indexOf("mode:") === 0) {
+        const mode = id.slice(5);
+        G.mode = mode;
+        if (mode === "solo") G.players = 1;
+        else if (G.players < 2) G.players = 2;
+        sfx.click();
+        return;
+      }
+      if (id.indexOf("tier:") === 0) {
+        G.tier = Number(id.slice(5));
+        sfx.click();
+        return;
+      }
+      if (id === "start") startRace();
+      return;
+    }
+    if (G.screen === "over") {
+      if (id === "again") startRace();
+      if (id === "title") G.screen = "title";
+      return;
+    }
+    if (id.indexOf("card:") === 0 && G.screen === "play") {
+      const bits = id.split(":");
+      const laneIndex = Number(bits[1]);
+      const cardIndex = Number(bits[2]);
+      const lane = G.lanes[laneIndex];
+      if (!lane) return;
+      if (G.mode === "duel") {
+        if (lane.player !== 0) return;
+        choose(lane, cardIndex, 0);
+      } else choose(lane, cardIndex, "mouse");
+    }
+  }
+
+  function onKey(e) {
+    if (e.repeat) return;
+    unlockAudio();
+    if (e.code === "KeyM") {
+      unlockAudio();
+      setMuted(!bus.muted);
+      e.preventDefault();
+      return;
+    }
+    if (e.code === "Escape") {
+      if (G.drawer) G.drawer = false;
+      e.preventDefault();
+      return;
+    }
+    if (G.screen === "title" && (e.code === "Enter" || e.code === "Space")) {
+      startRace();
+      e.preventDefault();
+      return;
+    }
+    if (G.screen === "over" && (e.code === "Enter" || e.code === "Space")) {
+      startRace();
+      e.preventDefault();
+      return;
+    }
+    if (G.screen !== "play" || G.drawer) return;
+    if (e.code === "ArrowLeft" || e.code === "ArrowRight") {
+      const lane = laneForPlayer(0);
+      const allowed = G.mode !== "coop" || (lane && activePlayer(lane) === 0);
+      if (lane && allowed && (G.mode !== "duel" || true)) moveCursor(G.mode === "duel" ? laneForPlayer(0) : lane, e.code === "ArrowLeft" ? -1 : 1);
+      e.preventDefault();
+      return;
+    }
+    if (e.code === "Space" || e.code === "Enter") {
+      const lane = G.mode === "duel" ? laneForPlayer(0) : G.lanes[0];
+      if (G.mode === "coop" && activePlayer(lane) !== 0) {
+        toast(POD[activePlayer(lane)].tag + " has the radio.");
+      } else if (lane) confirmCursor(lane, G.mode === "duel" ? 0 : (G.mode === "coop" ? 0 : 0));
+      e.preventDefault();
+      return;
+    }
+    for (let p = 0; p < 3; p++) {
+      const idx = CODES[p].indexOf(e.code);
+      if (idx < 0) continue;
+      const cardIndex = idx % 4;
+      if (G.mode === "duel") {
+        const lane = laneForPlayer(p);
+        if (lane) choose(lane, cardIndex, p);
+      } else if (G.mode === "coop") {
+        choose(G.lanes[0], cardIndex, p);
+      } else if (p === 0) choose(G.lanes[0], cardIndex, 0);
+      e.preventDefault();
+      return;
+    }
+  }
+
+  function boot() {
+    try { selfCheck(); } catch (err) { bootError = String(err && err.message || err); }
+    canvas = document.getElementById("gameCanvas");
+    ctx = canvas.getContext("2d");
+    liveEl = document.getElementById("live");
+    function resize() {
+      const scale = Math.min(window.innerWidth / W, window.innerHeight / H);
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.round(W * dpr);
+      canvas.height = Math.round(H * dpr);
+      canvas.style.width = Math.round(W * scale) + "px";
+      canvas.style.height = Math.round(H * scale) + "px";
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    resize();
+    window.addEventListener("resize", resize);
+    canvas.addEventListener("pointerdown", onPointer);
+    canvas.addEventListener("pointermove", onPointer);
+    window.addEventListener("keydown", onKey);
+    canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+    canvas.focus();
+    requestAnimationFrame(frame);
+  }
+
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+  else boot();
+})();
+</script>
+</body>
+</html>
