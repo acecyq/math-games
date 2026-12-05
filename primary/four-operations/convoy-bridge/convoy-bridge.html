@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<meta name="grade" content="P5">
+<meta name="grade" content="P5-S2">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="color-scheme" content="dark" />
 <title>Convoy Bridge: BODMAS Canyon Rush</title>
@@ -39,7 +39,7 @@
 </style>
 </head>
 <body>
-<canvas id="game" width="1280" height="800" aria-label="Convoy Bridge: BODMAS Canyon Rush. Primary 5 order of operations. Choose a difficulty, then pick the bridge deck that matches the expression."></canvas>
+<canvas id="game" width="1280" height="800" aria-label="Convoy Bridge: BODMAS Canyon Rush. Primary 5 order of operations, plus secondary indices with negative numbers, and a harder secondary level that adds fractions. Choose a difficulty, then pick the bridge deck that matches the expression."></canvas>
 <div id="live" class="sr" aria-live="polite"></div>
 <script>
 'use strict';
@@ -49,8 +49,9 @@ const VH = 800;
 const FONT = '"Avenir Next", "Trebuchet MS", "Segoe UI", sans-serif';
 const SAVE_KEY = 'convoy-bridge-bodmas-v1';
 const RACE_TO = 6;
-const LIMIT = { easy: 18, medium: 13, hard: 9.5, extreme: 7.2 };
-const TIER_BONUS = { easy: 0, medium: 50, hard: 100, extreme: 140 };
+const LIMIT = { easy: 18, medium: 13, hard: 9.5, extreme: 7.2, indices: 16, fractions: 15 };
+const TIER_BONUS = { easy: 0, medium: 50, hard: 100, extreme: 140, indices: 180, fractions: 240 };
+const DIFF_ORDER = ['easy', 'medium', 'hard', 'extreme', 'indices', 'fractions'];
 const REDUCE = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const PILOTS = [
@@ -88,6 +89,18 @@ const DIFF_META = {
     name: 'EXTREME',
     role: 'Turbo Rig Blitz',
     blurb: 'Nested priority at turbo speed. Rapid correct streaks pay a 2× then 3× convoy multiplier.'
+  },
+  indices: {
+    name: 'INDICES',
+    short: 'INDICES · SEC 1',
+    role: 'Exponents and negative numbers',
+    blurb: 'Secondary 1. Brackets first, then indices (powers), then × and ÷ left to right, then + and −. A minus outside a power is not squared: −3² = −9, but (−3)² = 9. Correct streaks still pay 2× then 3×.'
+  },
+  fractions: {
+    name: 'FRACTIONS',
+    short: 'FRACTIONS · SEC 2',
+    role: 'Exponents, negatives, and fractions',
+    blurb: 'Secondary 1–2, one level harder. Indices and negative numbers stay in play, and fractions join them. Divide by flipping the second fraction. A minus outside a square stays negative: −(1/2)²\u00A0=\u00A0−1/4, but (−1/2)²\u00A0=\u00A01/4.'
   }
 };
 const MODE_META = {
@@ -114,8 +127,8 @@ const G = {
   overReason: '',
   pointer: { x: -1, y: -1 },
   best: {
-    solo: { easy: 0, medium: 0, hard: 0, extreme: 0 },
-    coop: { easy: 0, medium: 0, hard: 0, extreme: 0 }
+    solo: { easy: 0, medium: 0, hard: 0, extreme: 0, indices: 0, fractions: 0 },
+    coop: { easy: 0, medium: 0, hard: 0, extreme: 0, indices: 0, fractions: 0 }
   }
 };
 
@@ -737,7 +750,971 @@ function genExBracketProd() {
   return tagged('full', accept(['(', A, '+', B, '×', C, ')', '÷', D, '+', E], answer, tip, steps, traps));
 }
 
+function gcd(a, b) {
+  a = Math.abs(a);
+  b = Math.abs(b);
+  while (b) {
+    const t = a % b;
+    a = b;
+    b = t;
+  }
+  return a || 1;
+}
+function rat(n, d) {
+  if (d == null) d = 1;
+  if (!Number.isFinite(n) || !Number.isFinite(d) || d === 0) return null;
+  n = Math.trunc(n);
+  d = Math.trunc(d);
+  if (d < 0) { n = -n; d = -d; }
+  const g = gcd(n, d);
+  return { n: n / g, d: d / g };
+}
+function rInt(n) { return rat(n, 1); }
+function rKey(r) { return r ? r.n + '/' + r.d : ''; }
+function rEq(a, b) { return !!a && !!b && a.n === b.n && a.d === b.d; }
+function rAdd(a, b) { return a && b ? rat(a.n * b.d + b.n * a.d, a.d * b.d) : null; }
+function rSub(a, b) { return a && b ? rat(a.n * b.d - b.n * a.d, a.d * b.d) : null; }
+function rMul(a, b) { return a && b ? rat(a.n * b.n, a.d * b.d) : null; }
+function rDiv(a, b) {
+  if (!a || !b || b.n === 0) return null;
+  return rat(a.n * b.d, a.d * b.n);
+}
+function rPow(base, exp) {
+  if (!base || !exp || exp.d !== 1) return null;
+  const e = exp.n;
+  if (e < 2 || e > 3) return null;
+  let n = 1;
+  let d = 1;
+  for (let k = 0; k < e; k++) {
+    n *= base.n;
+    d *= base.d;
+    if (Math.abs(n) > 200000 || d > 200000) return null;
+  }
+  return rat(n, d);
+}
+function fmtInt(n) {
+  n = Math.trunc(n);
+  return n < 0 ? '−' + String(-n) : String(n);
+}
+function rFmt(r) {
+  if (!r) return '';
+  if (r.d === 1) return fmtInt(r.n);
+  return (r.n < 0 ? '−' : '') + Math.abs(r.n) + '/' + r.d;
+}
+function frac(n, d) { return { f: true, n: n, d: d == null ? 1 : d }; }
+function asRat(token) {
+  if (typeof token === 'number') return rat(token, 1);
+  if (token && token.f) return rat(token.n, token.d);
+  if (token && typeof token.n === 'number' && typeof token.d === 'number') return rat(token.n, token.d);
+  return null;
+}
+function changed(a, b) { return !!a && !!b && !rEq(a, b); }
+
+const SUP_DIGIT = { 0: '⁰', 1: '¹', 2: '²', 3: '³', 4: '⁴', 5: '⁵', 6: '⁶', 7: '⁷', 8: '⁸', 9: '⁹' };
+
+function parseSec(tokens) {
+  let i = 0;
+  function peek() { return tokens[i]; }
+  function parseExpr() {
+    let left = parseTerm();
+    while (peek() === '+' || peek() === '−') {
+      const op = tokens[i++];
+      const right = parseTerm();
+      left = { t: op, a: left, b: right };
+    }
+    return left;
+  }
+  function parseTerm() {
+    let left = parseUnary();
+    while (peek() === '×' || peek() === '÷') {
+      const op = tokens[i++];
+      const right = parseUnary();
+      left = { t: op, a: left, b: right };
+    }
+    return left;
+  }
+  function parseUnary() {
+    if (peek() === 'neg') {
+      i++;
+      return { t: 'neg', a: parsePower() };
+    }
+    return parsePower();
+  }
+  function parsePower() {
+    let left = parseFactor();
+    if (peek() === '^') {
+      i++;
+      const right = parseFactor();
+      left = { t: '^', a: left, b: right };
+    }
+    return left;
+  }
+  function parseFactor() {
+    if (peek() === '(') {
+      i++;
+      const inner = parseExpr();
+      if (tokens[i] !== ')') throw new Error('paren');
+      i++;
+      return inner;
+    }
+    const v = tokens[i++];
+    if (typeof v === 'number') return { t: 'n', v: rat(v, 1) };
+    if (v && v.f) return { t: 'n', v: rat(v.n, v.d) };
+    throw new Error('num');
+  }
+  const node = parseExpr();
+  if (i !== tokens.length) throw new Error('tail');
+  return node;
+}
+
+function evalSec(node, strictInt) {
+  function rec(n) {
+    if (!n) return null;
+    if (n.t === 'n') return n.v;
+    if (n.t === 'neg') {
+      const a = rec(n.a);
+      if (!a) return null;
+      const v = rat(-a.n, a.d);
+      if (strictInt && v.d !== 1) return null;
+      return v;
+    }
+    const a = rec(n.a);
+    const b = rec(n.b);
+    if (!a || !b) return null;
+    let v = null;
+    if (n.t === '+') v = rAdd(a, b);
+    else if (n.t === '−') v = rSub(a, b);
+    else if (n.t === '×') v = rMul(a, b);
+    else if (n.t === '÷') v = rDiv(a, b);
+    else if (n.t === '^') v = rPow(a, b);
+    if (!v) return null;
+    if (strictInt && v.d !== 1) return null;
+    return v;
+  }
+  return rec(node);
+}
+
+function hasPow(node) {
+  if (!node) return false;
+  if (node.t === '^') return true;
+  if (node.t === 'neg' || node.t === 'n') return node.t === 'neg' ? hasPow(node.a) : false;
+  return hasPow(node.a) || hasPow(node.b);
+}
+function hasNeg(node) {
+  if (!node) return false;
+  if (node.t === 'neg') return true;
+  if (node.t === 'n') return node.v.n < 0;
+  if (node.t === '^') return hasNeg(node.a);
+  return hasNeg(node.a) || hasNeg(node.b);
+}
+function hasFrac(node) {
+  if (!node) return false;
+  if (node.t === 'n') return node.v.d !== 1;
+  if (node.t === 'neg') return hasFrac(node.a);
+  return hasFrac(node.a) || hasFrac(node.b);
+}
+function leavesSec(node, integersOnly) {
+  if (!node) return false;
+  if (node.t === 'n') {
+    const v = node.v;
+    if (v.n === 0) return false;
+    if (integersOnly || v.d === 1) return v.d === 1 && Math.abs(v.n) <= 12;
+    return v.d <= 8 && Math.abs(v.n) <= 12;
+  }
+  if (node.t === 'neg') return leavesSec(node.a, integersOnly);
+  if (node.t === '^') {
+    if (!node.b || node.b.t !== 'n' || node.b.v.d !== 1) return false;
+    const e = node.b.v.n;
+    if (e < 2 || e > 3) return false;
+    return leavesSec(node.a, integersOnly);
+  }
+  return leavesSec(node.a, integersOnly) && leavesSec(node.b, integersOnly);
+}
+
+function paintSec(tokens) {
+  let s = '';
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    const prev = tokens[i - 1];
+    if (t === 'neg') {
+      if (s && prev !== '(' && prev !== 'neg') s += ' ';
+      s += '−';
+      continue;
+    }
+    if (t === ')') { s += ')'; continue; }
+    if (t === '(') {
+      if (s && prev !== '(' && prev !== 'neg') s += ' ';
+      s += '(';
+      continue;
+    }
+    if (t === '^') {
+      const exp = tokens[i + 1];
+      if (typeof exp === 'number' && SUP_DIGIT[String(exp)]) {
+        s += SUP_DIGIT[String(exp)];
+        i++;
+        continue;
+      }
+      s += '^';
+      continue;
+    }
+    if (typeof t === 'number' || (t && t.f)) {
+      const piece = (t && t.f) ? rFmt(rat(t.n, t.d)) : fmtInt(t);
+      if (s && prev !== '(' && prev !== 'neg' && prev !== '^') s += ' ';
+      s += piece;
+      continue;
+    }
+    s += ' ' + t;
+  }
+  return s.trim();
+}
+
+function speakTokens(tokens) {
+  const bits = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t === 'neg') { bits.push('negative'); continue; }
+    if (t === '(') { bits.push('open bracket'); continue; }
+    if (t === ')') { bits.push('close bracket'); continue; }
+    if (t === '+') { bits.push('plus'); continue; }
+    if (t === '−') { bits.push('minus'); continue; }
+    if (t === '×') { bits.push('times'); continue; }
+    if (t === '÷') { bits.push('divided by'); continue; }
+    if (t === '^') {
+      const e = tokens[++i];
+      bits.push(e === 2 ? 'squared' : e === 3 ? 'cubed' : 'to the power ' + e);
+      continue;
+    }
+    if (typeof t === 'number') { bits.push(String(Math.abs(t))); continue; }
+    if (t && t.f) bits.push((t.n < 0 ? 'negative ' : '') + Math.abs(t.n) + ' over ' + t.d);
+  }
+  return bits.join(' ');
+}
+function speakRat(r) {
+  if (!r) return '';
+  if (r.d === 1) return r.n < 0 ? 'negative ' + (-r.n) : String(r.n);
+  return (r.n < 0 ? 'negative ' : '') + Math.abs(r.n) + ' over ' + r.d;
+}
+
+function trapRat(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return rat(Math.round(raw), 1);
+  if (raw && typeof raw.n === 'number' && typeof raw.d === 'number') return rat(raw.n, raw.d);
+  return null;
+}
+
+function acceptSec(tokens, answer, tip, steps, traps, mode) {
+  try {
+    const node = parseSec(tokens);
+    const got = evalSec(node, mode === 'indices');
+    if (!got || !rEq(got, answer)) return null;
+    if (!leavesSec(node, mode === 'indices')) return null;
+    if (mode === 'indices' && !(hasPow(node) || hasNeg(node) || answer.n < 0)) return null;
+    if (mode === 'fractions' && !hasFrac(node)) return null;
+    if (mode === 'indices' && answer.d !== 1) return null;
+    const maxNum = mode === 'indices' ? 96 : 48;
+    if (answer.d > 16 || Math.abs(answer.n) > maxNum) return null;
+    const text = paintSec(tokens);
+    if (!text || text.length > 46) return null;
+    const used = new Set([rKey(answer)]);
+    const options = [{ value: rFmt(answer), speech: speakRat(answer), correct: true }];
+    function push(raw) {
+      const v = trapRat(raw);
+      if (!v || (mode === 'indices' && v.d !== 1) || v.d > 16 || Math.abs(v.n) > 160) return;
+      const k = rKey(v);
+      if (used.has(k)) return;
+      used.add(k);
+      options.push({ value: rFmt(v), speech: speakRat(v), correct: false });
+    }
+    for (let i = 0; i < traps.length && options.length < 4; i++) push(traps[i]);
+    let salt = 1;
+    while (options.length < 4 && salt <= 16) {
+      push(rAdd(answer, rInt(salt)));
+      if (options.length >= 4) break;
+      push(rSub(answer, rInt(salt)));
+      salt++;
+    }
+    if (options.length < 4) return null;
+    if (options.filter(function (o) { return o.correct; }).length !== 1) return null;
+    return {
+      text: text,
+      speech: speakTokens(tokens),
+      sig: text,
+      tokens: tokens,
+      answer: rFmt(answer),
+      answerSpeech: speakRat(answer),
+      tip: tip,
+      steps: steps,
+      options: shuffle(options),
+      kind: mode
+    };
+  } catch (err) {
+    return null;
+  }
+}
+
+function valueOf(tokens, strictInt) {
+  try { return evalSec(parseSec(tokens), !!strictInt); } catch (err) { return null; }
+}
+function qIdx(tokens, tip, steps, traps) {
+  const answer = valueOf(tokens, true);
+  if (!answer) return null;
+  return acceptSec(tokens, answer, tip, steps, traps, 'indices');
+}
+function qFrac(tokens, tip, steps, traps) {
+  const answer = valueOf(tokens, false);
+  if (!answer) return null;
+  return acceptSec(tokens, answer, tip, steps, traps, 'fractions');
+}
+
+function binStep(a, op, b) {
+  const av = asRat(a);
+  const bv = asRat(b);
+  if (!av || !bv) return '';
+  let v = null;
+  if (op === '+') v = rAdd(av, bv);
+  else if (op === '−') v = rSub(av, bv);
+  else if (op === '×') v = rMul(av, bv);
+  else if (op === '÷') v = rDiv(av, bv);
+  if (!v) return rFmt(av) + ' ' + op + ' ' + rFmt(bv);
+  const bothWhole = av.d === 1 && bv.d === 1;
+  if ((op === '+' || op === '−') && !bothWhole && av.d !== bv.d) {
+    const D = av.d * bv.d / gcd(av.d, bv.d);
+    const an = av.n * (D / av.d);
+    const bn = bv.n * (D / bv.d);
+    return rFmt(av) + ' ' + op + ' ' + rFmt(bv) + ' = ' + fmtInt(an) + '/' + D + ' ' + op + ' ' + fmtInt(bn) + '/' + D + ' = ' + rFmt(v);
+  }
+  if (op === '÷') {
+    return rFmt(av) + ' ÷ ' + rFmt(bv) + ' = ' + rFmt(av) + ' × ' + rFmt(rat(bv.d, bv.n)) + ' = ' + rFmt(v);
+  }
+  return rFmt(av) + ' ' + op + ' ' + rFmt(bv) + ' = ' + rFmt(v);
+}
+
+function pickFrac() {
+  const d = pick([2, 2, 3, 3, 4, 4, 6, 8]);
+  return frac(rnd(1, d - 1), d);
+}
+function pickSqFrac() {
+  const d = pick([2, 3, 4]);
+  if (Math.random() < 0.28) return frac(d + 1, d);
+  return frac(rnd(1, d - 1), d);
+}
+function familyFracs(count) {
+  const families = [[2, 4, 8], [2, 4, 4], [2, 3, 6], [3, 6, 6], [2, 4, 6], [4, 8, 8], [2, 2, 4]];
+  const dens = pick(families);
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const d = dens[i % dens.length];
+    out.push(frac(rnd(1, d - 1), d));
+  }
+  return out;
+}
+
+function genIdxNeg() {
+  const form = rnd(0, 3);
+  if (form === 0) {
+    const a = rnd(4, 9);
+    const b = rnd(3, 8);
+    const c = rnd(2, 7);
+    const tokens = ['neg', a, '+', b, '−', c];
+    const mid = -a + b;
+    const answer = mid - c;
+    return qIdx(tokens,
+      'Keep the leading minus and work LEFT to RIGHT. −' + a + ' + ' + b + ' = ' + fmtInt(mid) + ', then ' + fmtInt(mid) + ' − ' + c + ' = ' + fmtInt(answer) + '!',
+      '−' + a + ' + ' + b + ' = ' + fmtInt(mid) + ', then ' + fmtInt(mid) + ' − ' + c + ' = ' + fmtInt(answer),
+      [a + b - c, -(a + b + c), mid, -a - b - c]
+    );
+  }
+  if (form === 1) {
+    const b = rnd(7, 12);
+    const a = rnd(2, b - 3);
+    const c = rnd(1, 3);
+    const mid = a - b;
+    const answer = mid + c;
+    if (answer >= 0) return null;
+    const grouped = a - (b + c);
+    const tokens = [a, '−', b, '+', c];
+    return qIdx(tokens,
+      'Addition and subtraction have EQUAL priority — work LEFT to RIGHT, and keep the negative result. ' + a + ' − ' + b + ' = ' + fmtInt(mid) + ', then ' + fmtInt(mid) + ' + ' + c + ' = ' + fmtInt(answer) + '!',
+      a + ' − ' + b + ' = ' + fmtInt(mid) + ', then ' + fmtInt(mid) + ' + ' + c + ' = ' + fmtInt(answer),
+      [grouped, mid, b - a, a + c]
+    );
+  }
+  if (form === 2) {
+    const a = rnd(3, 9);
+    const b = rnd(2, 7);
+    const c = rnd(2, 8);
+    const tokens = [a, '−', '(', 'neg', b, ')', '+', c];
+    return qIdx(tokens,
+      'Subtracting a negative is the same as adding. ' + a + ' − (−' + b + ') = ' + (a + b) + ', then ' + (a + b) + ' + ' + c + ' = ' + (a + b + c) + '!',
+      a + ' − (−' + b + ') = ' + (a + b) + ', then ' + (a + b) + ' + ' + c + ' = ' + (a + b + c),
+      [a - b + c, a - b - c, a + b - c, -(a + b) + c]
+    );
+  }
+  const a = rnd(3, 8);
+  const b = rnd(2, 6);
+  const c = rnd(4, 12);
+  const mid = -a - b;
+  const tokens = ['neg', a, '−', b, '+', c];
+  return qIdx(tokens,
+    'Work LEFT to RIGHT and keep every minus. −' + a + ' − ' + b + ' = ' + fmtInt(mid) + ', then ' + fmtInt(mid) + ' + ' + c + ' = ' + fmtInt(mid + c) + '!',
+    '−' + a + ' − ' + b + ' = ' + fmtInt(mid) + ', then ' + fmtInt(mid) + ' + ' + c + ' = ' + fmtInt(mid + c),
+    [a - b + c, -a + b + c, mid, -(a + b + c)]
+  );
+}
+
+function genIdxSign() {
+  const a = rnd(2, 8);
+  const sq = a * a;
+  const form = rnd(0, 5);
+  if (form === 0) {
+    return qIdx(['neg', a, '^', 2],
+      'The power happens BEFORE the leading minus. −' + a + '² means −(' + a + '²) = ' + fmtInt(-sq) + ', not (−' + a + ')² = ' + sq + '!',
+      '−' + a + '² = −(' + a + '²) = ' + fmtInt(-sq),
+      [sq, -a, a, sq - a]
+    );
+  }
+  if (form === 1) {
+    return qIdx(['(', 'neg', a, ')', '^', 2],
+      'The brackets put the minus INSIDE the power. (−' + a + ')² = ' + sq + '. Without brackets, −' + a + '² would be ' + fmtInt(-sq) + '!',
+      '(−' + a + ')² = ' + sq,
+      [-sq, -a, a, sq + a]
+    );
+  }
+  if (form === 2) {
+    const b = rnd(2, 12);
+    const answer = -sq + b;
+    return qIdx(['neg', a, '^', 2, '+', b],
+      'Power before the leading minus, then add. −' + a + '² = ' + fmtInt(-sq) + ', then ' + fmtInt(-sq) + ' + ' + b + ' = ' + fmtInt(answer) + '!',
+      '−' + a + '² = ' + fmtInt(-sq) + ', then ' + fmtInt(-sq) + ' + ' + b + ' = ' + fmtInt(answer),
+      [sq + b, -sq - b, -a + b, sq - b]
+    );
+  }
+  if (form === 3) {
+    const b = rnd(2, Math.min(18, sq + 5));
+    return qIdx(['(', 'neg', a, ')', '^', 2, '−', b],
+      'The square of a negative is positive. (−' + a + ')² = ' + sq + ', then ' + sq + ' − ' + b + ' = ' + fmtInt(sq - b) + '!',
+      '(−' + a + ')² = ' + sq + ', then ' + sq + ' − ' + b + ' = ' + fmtInt(sq - b),
+      [-sq - b, -sq + b, sq, -a - b]
+    );
+  }
+  if (form === 4) {
+    const b = rnd(1, 3);
+    const base = rnd(2, 6);
+    const sum = base + b;
+    if (sum * sum > 96) return null;
+    return qIdx(['neg', '(', base, '+', b, ')', '^', 2],
+      'Brackets and the power come before the leading minus. (' + base + ' + ' + b + ')² = ' + (sum * sum) + ', so the value is ' + fmtInt(-(sum * sum)) + '!',
+      '(' + base + ' + ' + b + ')² = ' + (sum * sum) + ', then −' + (sum * sum),
+      [sum * sum, -(base * base + b * b), base * base + b * b, sum]
+    );
+  }
+  const base = rnd(2, 4);
+  const cube = base * base * base;
+  const b = rnd(2, 10);
+  return qIdx(['(', 'neg', base, ')', '^', 3, '+', b],
+    'A cube KEEPS the sign. (−' + base + ')³ = ' + fmtInt(-cube) + ', then ' + fmtInt(-cube) + ' + ' + b + ' = ' + fmtInt(-cube + b) + '. An even power would have turned the negative positive.',
+    '(−' + base + ')³ = ' + fmtInt(-cube) + ', then ' + fmtInt(-cube) + ' + ' + b + ' = ' + fmtInt(-cube + b),
+    [cube + b, -cube - b, -base * 3 + b, cube]
+  );
+}
+
+function genIdxPriority() {
+  const form = rnd(0, 3);
+  if (form === 0) {
+    const a = rnd(2, 6);
+    const b = rnd(2, 5);
+    const sq = b * b;
+    const squaredProduct = (a * b) * (a * b);
+    if (squaredProduct === a * sq) return null;
+    return qIdx([a, '×', b, '^', 2],
+      'Do the power BEFORE you multiply. ' + b + '² = ' + sq + ', then ' + a + ' × ' + sq + ' = ' + (a * sq) + '. The power applies only to ' + b + '.',
+      b + '² = ' + sq + ', then ' + a + ' × ' + sq + ' = ' + (a * sq),
+      [squaredProduct, a * b * 2, a * b, sq]
+    );
+  }
+  if (form === 1) {
+    const a = rnd(4, 9);
+    const b = rnd(2, 5);
+    const c = rnd(2, 6);
+    const sq = a * a;
+    const prod = b * c;
+    const ltr = (sq - b) * c;
+    if (ltr === sq - prod) return null;
+    return qIdx([a, '^', 2, '−', b, '×', c],
+      'Do the power, then multiplication, BEFORE subtraction. ' + a + '² = ' + sq + ' and ' + b + ' × ' + c + ' = ' + prod + ', then ' + sq + ' − ' + prod + ' = ' + (sq - prod) + '!',
+      a + '² = ' + sq + ', ' + b + ' × ' + c + ' = ' + prod + ', ' + sq + ' − ' + prod + ' = ' + (sq - prod),
+      [ltr, sq - b - c, sq - b, (a - b) * (a - b)]
+    );
+  }
+  if (form === 2) {
+    const a = pick([4, 6, 8, 6, 4, 8]);
+    const sq = a * a;
+    const divs = divisorsBetween(sq, 2, Math.min(8, sq - 1));
+    if (!divs.length) return null;
+    const b = pick(divs);
+    const c = rnd(2, 4);
+    const mid = sq / b;
+    const answer = mid * c;
+    const grouped = sq % (b * c) === 0 ? sq / (b * c) : mid + c;
+    if (grouped === answer) return null;
+    return qIdx([a, '^', 2, '÷', b, '×', c],
+      'Powers first, then × and ÷ have EQUAL priority — work LEFT to RIGHT. ' + a + '² = ' + sq + ', then ' + sq + ' ÷ ' + b + ' = ' + mid + ', then ' + mid + ' × ' + c + ' = ' + answer + '!',
+      a + '² = ' + sq + ', ' + sq + ' ÷ ' + b + ' = ' + mid + ', ' + mid + ' × ' + c + ' = ' + answer,
+      [grouped, mid, sq, a * c]
+    );
+  }
+  const a = rnd(2, 5);
+  const b = rnd(2, 4);
+  const c = rnd(1, 9);
+  const sq = b * b;
+  const prod = a * sq;
+  const answer = -prod + c;
+  return qIdx(['neg', a, '×', b, '^', 2, '+', c],
+    'Power first: ' + b + '² = ' + sq + '. The leading minus stays with ' + a + ', so −' + a + ' × ' + sq + ' = ' + fmtInt(-prod) + '. Then ' + fmtInt(-prod) + ' + ' + c + ' = ' + fmtInt(answer) + '!',
+    b + '² = ' + sq + ', −' + a + ' × ' + sq + ' = ' + fmtInt(-prod) + ', then ' + fmtInt(answer),
+    [prod + c, -(a * b) * (a * b) + c, -prod, a * sq]
+  );
+}
+
+function genIdxBracket() {
+  const form = rnd(0, 3);
+  if (form === 0) {
+    const a = rnd(2, 6);
+    const b = rnd(1, 3);
+    const sum = a + b;
+    if (sum > 9) return null;
+    const separate = a * a + b * b;
+    if (separate === sum * sum) return null;
+    return qIdx(['(', a, '+', b, ')', '^', 2],
+      'Brackets BEFORE the power. (' + a + ' + ' + b + ')² = ' + sum + '² = ' + (sum * sum) + '. Do not square the terms separately.',
+      '(' + a + ' + ' + b + ') = ' + sum + ', then ' + sum + '² = ' + (sum * sum),
+      [separate, a * a + b, sum, a + b * b]
+    );
+  }
+  if (form === 1) {
+    const a = rnd(4, 9);
+    const b = rnd(2, a - 1);
+    const diff = a - b;
+    const separate = a * a - b * b;
+    if (separate === diff * diff) return null;
+    return qIdx(['(', a, '−', b, ')', '^', 2],
+      'Brackets BEFORE the power. (' + a + ' − ' + b + ')² = ' + diff + '² = ' + (diff * diff) + '. That is not the same as ' + a + '² − ' + b + '².',
+      '(' + a + ' − ' + b + ') = ' + diff + ', then ' + diff + '² = ' + (diff * diff),
+      [separate, a * a - b, diff, a - b * b]
+    );
+  }
+  if (form === 2) {
+    const a = rnd(2, 6);
+    const b = rnd(a + 2, a + 5);
+    if (b > 12) return null;
+    const diff = a - b;
+    return qIdx(['(', a, '−', b, ')', '^', 2],
+      'Brackets first. ' + a + ' − ' + b + ' = ' + fmtInt(diff) + ', and a negative squared is positive: (' + fmtInt(diff) + ')² = ' + (diff * diff) + '!',
+      a + ' − ' + b + ' = ' + fmtInt(diff) + ', then (' + fmtInt(diff) + ')² = ' + (diff * diff),
+      [-(diff * diff), diff, a * a - b * b, Math.abs(diff)]
+    );
+  }
+  const a = rnd(2, 8);
+  const b = rnd(3, 6);
+  const c = rnd(1, b - 1);
+  const inner = b - c;
+  const sq = inner * inner;
+  return qIdx([a, '+', '(', b, '−', c, ')', '^', 2],
+    'The power applies to the brackets. (' + b + ' − ' + c + ')² = ' + sq + ', then ' + a + ' + ' + sq + ' = ' + (a + sq) + '!',
+    '(' + b + ' − ' + c + ') = ' + inner + ', ' + inner + '² = ' + sq + ', ' + a + ' + ' + sq + ' = ' + (a + sq),
+    [(a + inner) * (a + inner), a + b - c, a + b - sq, sq]
+  );
+}
+
+function genIdxSigned() {
+  const form = rnd(0, 3);
+  if (form === 0) {
+    const a = rnd(2, 8);
+    const b = rnd(2, 6);
+    const c = rnd(1, 10);
+    const prod = a * b;
+    const grouped = -a * (b + c);
+    if (grouped === -prod + c) return null;
+    return qIdx(['neg', a, '×', b, '+', c],
+      'Multiply BEFORE you add. −' + a + ' × ' + b + ' = ' + fmtInt(-prod) + ', then ' + fmtInt(-prod) + ' + ' + c + ' = ' + fmtInt(-prod + c) + '!',
+      '−' + a + ' × ' + b + ' = ' + fmtInt(-prod) + ', then ' + fmtInt(-prod) + ' + ' + c + ' = ' + fmtInt(-prod + c),
+      [grouped, prod + c, -prod, prod - c]
+    );
+  }
+  if (form === 1) {
+    const a = rnd(2, 7);
+    const b = rnd(2, 6);
+    const c = rnd(2, 9);
+    const prod = -(a * b);
+    return qIdx([a, '×', '(', 'neg', b, ')', '−', c],
+      'The brackets keep the minus with ' + b + '. ' + a + ' × (−' + b + ') = ' + fmtInt(prod) + ', then ' + fmtInt(prod) + ' − ' + c + ' = ' + fmtInt(prod - c) + '!',
+      a + ' × (−' + b + ') = ' + fmtInt(prod) + ', then ' + fmtInt(prod) + ' − ' + c + ' = ' + fmtInt(prod - c),
+      [a * b - c, prod + c, -(a * b * c), a * b]
+    );
+  }
+  if (form === 2) {
+    const a = rnd(2, 6);
+    const b = rnd(2, 6);
+    const c = rnd(2, 10);
+    const prod = a * b;
+    return qIdx(['(', 'neg', a, ')', '×', '(', 'neg', b, ')', '−', c],
+      'A negative times a negative is positive. (−' + a + ') × (−' + b + ') = ' + prod + ', then ' + prod + ' − ' + c + ' = ' + fmtInt(prod - c) + '!',
+      '(−' + a + ') × (−' + b + ') = ' + prod + ', then ' + prod + ' − ' + c + ' = ' + fmtInt(prod - c),
+      [-prod - c, -prod + c, prod + c, -(prod)]
+    );
+  }
+  const b = rnd(2, 6);
+  const quot = rnd(2, 4);
+  const a = b * quot;
+  if (a > 12) return null;
+  const c = rnd(1, 9);
+  return qIdx([a, '÷', '(', 'neg', b, ')', '+', c],
+    'Divide BEFORE you add, and keep the negative divisor. ' + a + ' ÷ (−' + b + ') = ' + fmtInt(-quot) + ', then ' + fmtInt(-quot) + ' + ' + c + ' = ' + fmtInt(-quot + c) + '!',
+    a + ' ÷ (−' + b + ') = ' + fmtInt(-quot) + ', then ' + fmtInt(-quot) + ' + ' + c + ' = ' + fmtInt(-quot + c),
+    [quot + c, -quot, -quot - c, quot - c]
+  );
+}
+
+function genIdxCombo() {
+  const form = rnd(0, 3);
+  if (form === 0) {
+    const a = rnd(2, 6);
+    const b = rnd(2, 5);
+    const c = rnd(2, 5);
+    const sq = a * a;
+    const prod = b * c;
+    const ltr = (-sq + b) * c;
+    if (ltr === -sq + prod) return null;
+    return qIdx(['neg', a, '^', 2, '+', b, '×', c],
+      'Power before the leading minus: −' + a + '² = ' + fmtInt(-sq) + '. Multiply before you add: ' + b + ' × ' + c + ' = ' + prod + '. Then ' + fmtInt(-sq) + ' + ' + prod + ' = ' + fmtInt(-sq + prod) + '!',
+      '−' + a + '² = ' + fmtInt(-sq) + ', ' + b + ' × ' + c + ' = ' + prod + ', ' + fmtInt(-sq) + ' + ' + prod + ' = ' + fmtInt(-sq + prod),
+      [sq + prod, ltr, -sq * prod, sq - prod]
+    );
+  }
+  if (form === 1) {
+    const a = rnd(2, 5);
+    const b = rnd(2, 5);
+    const c = rnd(2, 8);
+    const sq = b * b;
+    const squaredAll = (a * b) * (a * b) - c;
+    if (squaredAll === a * sq - c) return null;
+    return qIdx([a, '×', '(', 'neg', b, ')', '^', 2, '−', c],
+      'The brackets are squared, so (−' + b + ')² = ' + sq + '. Then ' + a + ' × ' + sq + ' = ' + (a * sq) + ', and ' + (a * sq) + ' − ' + c + ' = ' + (a * sq - c) + '!',
+      '(−' + b + ')² = ' + sq + ', ' + a + ' × ' + sq + ' = ' + (a * sq) + ', then ' + (a * sq - c),
+      [-a * sq - c, squaredAll, a * b - c, sq - c]
+    );
+  }
+  if (form === 2) {
+    const a = rnd(2, 4);
+    const b = rnd(2, 6);
+    const cube = a * a * a;
+    const sq = b * b;
+    return qIdx(['(', 'neg', a, ')', '^', 3, '+', b, '^', 2],
+      'A cube keeps the sign: (−' + a + ')³ = ' + fmtInt(-cube) + '. A square is positive: ' + b + '² = ' + sq + '. Then ' + fmtInt(-cube) + ' + ' + sq + ' = ' + fmtInt(-cube + sq) + '!',
+      '(−' + a + ')³ = ' + fmtInt(-cube) + ', ' + b + '² = ' + sq + ', ' + fmtInt(-cube + sq),
+      [cube + sq, -cube - sq, -a + sq, cube]
+    );
+  }
+  const a = rnd(2, 6);
+  const b = rnd(a + 2, Math.min(12, a + 5));
+  const c = rnd(2, 9);
+  const diff = a - b;
+  const sq = diff * diff;
+  return qIdx(['(', a, '−', b, ')', '^', 2, '+', '(', 'neg', c, ')'],
+    'Brackets first: ' + a + ' − ' + b + ' = ' + fmtInt(diff) + ', and (' + fmtInt(diff) + ')² = ' + sq + '. Then add −' + c + ' to get ' + fmtInt(sq - c) + '!',
+    '(' + a + ' − ' + b + ')² = ' + sq + ', then ' + sq + ' + (−' + c + ') = ' + fmtInt(sq - c),
+    [-sq + c, sq + c, diff - c, a * a - b * b]
+  );
+}
+
+function genFracAdd() {
+  const form = rnd(0, 2);
+  if (form === 0) {
+    const parts = familyFracs(3);
+    const p = parts[0];
+    const q = parts[1];
+    const r = parts[2];
+    const tokens = [p, '−', q, '+', r];
+    const answer = valueOf(tokens, false);
+    const grouped = valueOf([p, '−', '(', q, '+', r, ')'], false);
+    const mid = rSub(asRat(p), asRat(q));
+    if (!changed(answer, grouped) || !mid) return null;
+    const across = rat(asRat(p).n - asRat(q).n + asRat(r).n, asRat(p).d + asRat(q).d);
+    return qFrac(tokens,
+      'Addition and subtraction have EQUAL priority — work strictly LEFT to RIGHT. ' + binStep(p, '−', q) + ', then ' + binStep(mid, '+', r) + '. Do not fold the last two terms together first.',
+      binStep(p, '−', q) + ', then ' + binStep(mid, '+', r),
+      [grouped, across, mid, rAdd(asRat(p), asRat(r))]
+    );
+  }
+  if (form === 1) {
+    const a = rnd(2, 7);
+    const q = pickFrac();
+    const r = pickFrac();
+    const tokens = ['neg', a, '+', q, '−', r];
+    const answer = valueOf(tokens, false);
+    const dropped = valueOf([a, '+', q, '−', r], false);
+    const mid = rAdd(rat(-a, 1), asRat(q));
+    if (!changed(answer, dropped) || !mid) return null;
+    return qFrac(tokens,
+      'Keep the leading minus, then work LEFT to RIGHT. −' + a + ' + ' + rFmt(asRat(q)) + ' = ' + rFmt(mid) + ', then ' + binStep(mid, '−', r) + '!',
+      '−' + a + ' + ' + rFmt(asRat(q)) + ' = ' + rFmt(mid) + ', then ' + binStep(mid, '−', r),
+      [dropped, rSub(rat(-a, 1), asRat(q)), mid, rat(-(a + asRat(q).n), 1)]
+    );
+  }
+  const p = rnd(2, 8);
+  const b = rnd(2, 6);
+  const q = pickFrac();
+  const tokens = [p, '−', '(', 'neg', b, ')', '+', q];
+  const missed = valueOf([p, '−', b, '+', q], false);
+  const answer = valueOf(tokens, false);
+  if (!changed(answer, missed)) return null;
+  return qFrac(tokens,
+    'Subtracting a negative is adding. ' + p + ' − (−' + b + ') = ' + (p + b) + ', then ' + (p + b) + ' + ' + rFmt(asRat(q)) + ' = ' + rFmt(answer) + '!',
+    p + ' − (−' + b + ') = ' + (p + b) + ', then ' + (p + b) + ' + ' + rFmt(asRat(q)) + ' = ' + rFmt(answer),
+    [missed, p - b, rSub(rInt(p + b), asRat(q)), asRat(q)]
+  );
+}
+
+function genFracPriority() {
+  const form = rnd(0, 4);
+  const p = pickFrac();
+  const q = pickFrac();
+  const r = pickFrac();
+  if (form === 0) {
+    const tokens = [p, '+', q, '×', r];
+    const answer = valueOf(tokens, false);
+    const ltr = valueOf(['(', p, '+', q, ')', '×', r], false);
+    const prod = valueOf([q, '×', r], false);
+    if (!changed(answer, ltr) || !prod) return null;
+    return qFrac(tokens,
+      'Multiply BEFORE you add. ' + binStep(q, '×', r) + ', then ' + binStep(asRat(p), '+', prod) + '!',
+      binStep(q, '×', r) + ', then ' + binStep(asRat(p), '+', prod),
+      [ltr, prod, valueOf([p, '+', q], false), rat(asRat(q).n + asRat(r).n, asRat(q).d + asRat(r).d)]
+    );
+  }
+  if (form === 1) {
+    const tokens = [p, '−', q, '×', r];
+    const answer = valueOf(tokens, false);
+    const ltr = valueOf(['(', p, '−', q, ')', '×', r], false);
+    const prod = valueOf([q, '×', r], false);
+    if (!changed(answer, ltr) || !prod) return null;
+    return qFrac(tokens,
+      'Multiply BEFORE you subtract. ' + binStep(q, '×', r) + ', then ' + binStep(asRat(p), '−', prod) + '!',
+      binStep(q, '×', r) + ', then ' + binStep(asRat(p), '−', prod),
+      [ltr, prod, valueOf([p, '−', q], false), rAdd(asRat(p), prod)]
+    );
+  }
+  if (form === 2) {
+    const tokens = [p, '+', q, '÷', r];
+    const answer = valueOf(tokens, false);
+    const ltr = valueOf(['(', p, '+', q, ')', '÷', r], false);
+    const quot = valueOf([q, '÷', r], false);
+    const unflipped = valueOf([p, '+', q, '×', r], false);
+    if (!changed(answer, ltr) || !changed(answer, unflipped) || !quot) return null;
+    return qFrac(tokens,
+      'Divide BEFORE you add, and flip the fraction you divide by. ' + binStep(q, '÷', r) + ', then ' + binStep(asRat(p), '+', quot) + '!',
+      binStep(q, '÷', r) + ', then ' + binStep(asRat(p), '+', quot),
+      [ltr, unflipped, quot, valueOf([q, '÷', r, '×', p], false)]
+    );
+  }
+  if (form === 3) {
+    const tokens = [q, '÷', r, '−', p];
+    const answer = valueOf(tokens, false);
+    const late = valueOf([q, '÷', '(', r, '−', p, ')'], false);
+    const unflipped = valueOf([q, '×', r, '−', p], false);
+    const quot = valueOf([q, '÷', r], false);
+    if (!changed(answer, late) || !changed(answer, unflipped) || !quot) return null;
+    return qFrac(tokens,
+      'Divide BEFORE you subtract. ' + binStep(q, '÷', r) + ', then ' + binStep(quot, '−', p) + '. Dividing by a fraction means multiplying by its flip.',
+      binStep(q, '÷', r) + ', then ' + binStep(quot, '−', p),
+      [late, unflipped, quot, rAdd(quot, asRat(p))]
+    );
+  }
+  const tokens = [q, '×', r, '+', p];
+  const answer = valueOf(tokens, false);
+  const ltr = valueOf([q, '×', '(', r, '+', p, ')'], false);
+  const prod = valueOf([q, '×', r], false);
+  if (!changed(answer, ltr) || !prod) return null;
+  return qFrac(tokens,
+    'Multiply BEFORE you add. ' + binStep(q, '×', r) + ', then ' + binStep(prod, '+', p) + '!',
+    binStep(q, '×', r) + ', then ' + binStep(prod, '+', p),
+    [ltr, prod, valueOf([q, '+', r, '+', p], false), asRat(p)]
+  );
+}
+
+function genFracPow() {
+  const form = rnd(0, 4);
+  const p = pickSqFrac();
+  const q = pickFrac();
+  if (form === 0) {
+    const tokens = ['(', p, ')', '^', 2, '+', q];
+    const sq = valueOf(['(', p, ')', '^', 2], false);
+    const both = valueOf(['(', p, '+', q, ')', '^', 2], false);
+    if (!sq || !changed(valueOf(tokens, false), both)) return null;
+    const numOnly = rAdd(rat(asRat(p).n * asRat(p).n, asRat(p).d), asRat(q));
+    const denOnly = rAdd(rat(asRat(p).n, asRat(p).d * asRat(p).d), asRat(q));
+    return qFrac(tokens,
+      'Square the fraction BEFORE you add, top and bottom. (' + rFmt(asRat(p)) + ')² = ' + rFmt(sq) + ', then ' + rFmt(sq) + ' + ' + rFmt(asRat(q)) + ' = ' + rFmt(rAdd(sq, asRat(q))) + '!',
+      '(' + rFmt(asRat(p)) + ')² = ' + rFmt(sq) + ', then ' + rFmt(sq) + ' + ' + rFmt(asRat(q)) + ' = ' + rFmt(rAdd(sq, asRat(q))),
+      [both, numOnly, denOnly, sq]
+    );
+  }
+  if (form === 1) {
+    const tokens = ['neg', '(', p, ')', '^', 2, '+', q];
+    const sq = valueOf(['(', p, ')', '^', 2], false);
+    const pos = valueOf(['(', 'neg', p, ')', '^', 2, '+', q], false);
+    const answer = valueOf(tokens, false);
+    if (!sq || !changed(answer, pos)) return null;
+    return qFrac(tokens,
+      'The minus sits OUTSIDE the power. −(' + rFmt(asRat(p)) + ')² = −' + rFmt(sq) + ', then add ' + rFmt(asRat(q)) + ' to get ' + rFmt(answer) + '. With the minus inside, (−' + rFmt(asRat(p)) + ')² would be positive.',
+      '−(' + rFmt(asRat(p)) + ')² = ' + rFmt(rat(-sq.n, sq.d)) + ', then ' + rFmt(answer),
+      [pos, sq, rat(-sq.n, sq.d), rSub(sq, asRat(q))]
+    );
+  }
+  if (form === 2) {
+    const tokens = ['(', 'neg', p, ')', '^', 2, '−', q];
+    const sq = valueOf(['(', p, ')', '^', 2], false);
+    const outside = valueOf(['neg', '(', p, ')', '^', 2, '−', q], false);
+    const answer = valueOf(tokens, false);
+    if (!sq || !changed(answer, outside)) return null;
+    return qFrac(tokens,
+      'The minus is INSIDE the brackets, and a square turns it positive. (−' + rFmt(asRat(p)) + ')² = ' + rFmt(sq) + ', then ' + rFmt(sq) + ' − ' + rFmt(asRat(q)) + ' = ' + rFmt(answer) + '!',
+      '(−' + rFmt(asRat(p)) + ')² = ' + rFmt(sq) + ', then ' + rFmt(sq) + ' − ' + rFmt(asRat(q)) + ' = ' + rFmt(answer),
+      [outside, rat(-sq.n, sq.d), sq, rAdd(sq, asRat(q))]
+    );
+  }
+  if (form === 3) {
+    const tokens = ['(', p, ')', '^', 2, '×', q];
+    const sq = valueOf(['(', p, ')', '^', 2], false);
+    const both = valueOf(['(', p, '×', q, ')', '^', 2], false);
+    const answer = valueOf(tokens, false);
+    if (!sq || !changed(answer, both)) return null;
+    return qFrac(tokens,
+      'Square BEFORE you multiply. (' + rFmt(asRat(p)) + ')² = ' + rFmt(sq) + ', then ' + binStep(sq, '×', q) + '!',
+      '(' + rFmt(asRat(p)) + ')² = ' + rFmt(sq) + ', then ' + binStep(sq, '×', q),
+      [both, sq, rAdd(sq, asRat(q)), rat(asRat(p).n * asRat(p).n, asRat(p).d)]
+    );
+  }
+  const a = pickSqFrac();
+  const b = pickSqFrac();
+  const tokens = ['(', a, '−', b, ')', '^', 2];
+  const inner = valueOf([a, '−', b], false);
+  const answer = valueOf(tokens, false);
+  const separate = valueOf(['(', a, ')', '^', 2, '−', '(', b, ')', '^', 2], false);
+  if (!inner || !changed(answer, separate)) return null;
+  return qFrac(tokens,
+    'Brackets first, then the power covers the whole difference. ' + binStep(a, '−', b) + ', then (' + rFmt(inner) + ')² = ' + rFmt(answer) + '!',
+    binStep(a, '−', b) + ', then (' + rFmt(inner) + ')² = ' + rFmt(answer),
+    [separate, inner, rAdd(valueOf(['(', a, ')', '^', 2], false), valueOf(['(', b, ')', '^', 2], false)), rat(-Math.abs(answer.n), answer.d)]
+  );
+}
+
+function genFracCombo() {
+  const form = rnd(0, 4);
+  if (form === 0) {
+    const n = rnd(2, 4);
+    const p = pickFrac();
+    const q = pickFrac();
+    const tokens = [n, '^', 2, '×', p, '−', q];
+    const sq = n * n;
+    const prod = rMul(rInt(sq), asRat(p));
+    const early = valueOf([n, '^', 2, '×', '(', p, '−', q, ')'], false);
+    const answer = valueOf(tokens, false);
+    if (!prod || !changed(answer, early)) return null;
+    return qFrac(tokens,
+      'Power first: ' + n + '² = ' + sq + '. Multiply before you subtract: ' + binStep(sq, '×', p) + ', then ' + binStep(prod, '−', q) + '!',
+      n + '² = ' + sq + ', ' + binStep(sq, '×', p) + ', then ' + binStep(prod, '−', q),
+      [early, rSub(rInt(sq), asRat(q)), prod, rMul(rInt(n), asRat(p))]
+    );
+  }
+  if (form === 1) {
+    const p = pickSqFrac();
+    const n = rnd(2, 6);
+    const tokens = ['neg', '(', p, ')', '^', 2, '+', n];
+    const sq = valueOf(['(', p, ')', '^', 2], false);
+    const pos = valueOf(['(', 'neg', p, ')', '^', 2, '+', n], false);
+    const answer = valueOf(tokens, false);
+    if (!sq || !changed(answer, pos)) return null;
+    return qFrac(tokens,
+      'The minus stays outside the square. −(' + rFmt(asRat(p)) + ')² = ' + rFmt(rat(-sq.n, sq.d)) + ', then add ' + n + ' to get ' + rFmt(answer) + '!',
+      '−(' + rFmt(asRat(p)) + ')² = ' + rFmt(rat(-sq.n, sq.d)) + ', then ' + rFmt(answer),
+      [pos, sq, rat(-sq.n, sq.d), rSub(rInt(n), sq)]
+    );
+  }
+  if (form === 2) {
+    const n = rnd(2, 5);
+    const p = pickFrac();
+    const q = pickFrac();
+    const tokens = ['(', 'neg', n, ')', '^', 2, '×', p, '−', q];
+    const wrong = valueOf(['neg', n, '^', 2, '×', p, '−', q], false);
+    const sq = n * n;
+    const prod = rMul(rInt(sq), asRat(p));
+    const answer = valueOf(tokens, false);
+    if (!prod || !changed(answer, wrong)) return null;
+    return qFrac(tokens,
+      'The minus is inside the square, so it becomes positive. (−' + n + ')² = ' + sq + ', then ' + binStep(sq, '×', p) + ', then ' + binStep(prod, '−', q) + '!',
+      '(−' + n + ')² = ' + sq + ', ' + binStep(sq, '×', p) + ', then ' + binStep(prod, '−', q),
+      [wrong, rSub(prod, asRat(q)), prod, rMul(rat(-sq, 1), asRat(p))]
+    );
+  }
+  if (form === 3) {
+    const p = pickFrac();
+    const q = pickFrac();
+    const tokens = [2, '^', 3, '×', p, '−', q];
+    const prod = rMul(rInt(8), asRat(p));
+    const early = valueOf([2, '^', 3, '×', '(', p, '−', q, ')'], false);
+    const answer = valueOf(tokens, false);
+    if (!prod || !changed(answer, early)) return null;
+    return qFrac(tokens,
+      'Cube first: 2³ = 8. Multiply before you subtract: ' + binStep(8, '×', p) + ', then ' + binStep(prod, '−', q) + '!',
+      '2³ = 8, ' + binStep(8, '×', p) + ', then ' + binStep(prod, '−', q),
+      [early, prod, rSub(rInt(8), asRat(q)), rMul(rInt(6), asRat(p))]
+    );
+  }
+  const n = pick([2, 4, 6]);
+  const divs = divisorsBetween(n * n, 2, Math.min(6, n));
+  if (!divs.length) return null;
+  const d = pick(divs);
+  const p = pickFrac();
+  const tokens = [p, '+', '(', 'neg', n, ')', '^', 2, '÷', d];
+  const sq = n * n;
+  const quot = sq / d;
+  const answer = rAdd(asRat(p), rInt(quot));
+  const wrongSign = rAdd(asRat(p), rInt(-quot));
+  const ltr = valueOf(['(', p, '+', '(', 'neg', n, ')', '^', 2, ')', '÷', d], false);
+  if (!changed(answer, wrongSign)) return null;
+  return qFrac(tokens,
+    'Square the bracketed negative first: (−' + n + ')² = ' + sq + '. Divide before you add: ' + sq + ' ÷ ' + d + ' = ' + quot + ', then ' + rFmt(asRat(p)) + ' + ' + quot + ' = ' + rFmt(answer) + '!',
+    '(−' + n + ')² = ' + sq + ', ' + sq + ' ÷ ' + d + ' = ' + quot + ', ' + rFmt(asRat(p)) + ' + ' + quot + ' = ' + rFmt(answer),
+    [wrongSign, ltr, rInt(quot), rSub(asRat(p), rInt(quot))]
+  );
+}
+
+function forceIndices() {
+  const n = (forceN % 4) + 2;
+  forceN++;
+  const sq = n * n;
+  return qIdx(['neg', n, '^', 2, '+', 4, '×', 2],
+    'Power before the leading minus, and multiplication before addition. −' + n + '² = ' + fmtInt(-sq) + ', and 4 × 2 = 8, so ' + fmtInt(-sq) + ' + 8 = ' + fmtInt(-sq + 8) + '!',
+    '−' + n + '² = ' + fmtInt(-sq) + ', 4 × 2 = 8, ' + fmtInt(-sq) + ' + 8 = ' + fmtInt(-sq + 8),
+    [sq + 8, -sq * 2, sq, -sq + 5]
+  );
+}
+
+function forceFractions() {
+  const n = (forceN % 3) + 1;
+  forceN++;
+  const answer = rSub(rInt(2), rat(n, 4));
+  const wrong = rSub(rInt(-2), rat(n, 4));
+  return qFrac(['(', 'neg', 2, ')', '^', 2, '×', frac(1, 2), '−', frac(n, 4)],
+    'The minus is inside the square, so (−2)² = 4. Then 4 × 1/2 = 2, and 2 − ' + rFmt(rat(n, 4)) + ' = ' + rFmt(answer) + '!',
+    '(−2)² = 4, 4 × 1/2 = 2, 2 − ' + rFmt(rat(n, 4)) + ' = ' + rFmt(answer),
+    [wrong, rat(n, 4), rInt(2), rAdd(rInt(2), rat(n, 4))]
+  );
+}
+
 function forceQuestion(diff) {
+  if (diff === 'indices') return forceIndices();
+  if (diff === 'fractions') return forceFractions();
   const n = (forceN % 6) + 2;
   forceN++;
   if (diff === 'medium') {
@@ -785,7 +1762,9 @@ const BUILDERS = {
   easy: [genEasyAdd, genEasyAdd, genEasyMul, genEasyDiv],
   medium: [genMedDivMul, genMedChain, genMedPriority, genMedPriority],
   hard: [genHardPlus, genHardMinus, genHardLeft, genHardPlus],
-  extreme: [genExSumProd, genExDivBracket, genExInner, genExBracketProd]
+  extreme: [genExSumProd, genExDivBracket, genExInner, genExBracketProd],
+  indices: [genIdxNeg, genIdxSign, genIdxPriority, genIdxBracket, genIdxSigned, genIdxCombo],
+  fractions: [genFracPow, genFracCombo, genFracCombo, genFracPriority, genFracAdd, genFracPow]
 };
 
 function makeQuestion(diff) {
@@ -1143,8 +2122,11 @@ function computeGeom() {
   });
 }
 
+function streakOn() {
+  return G.difficulty === 'extreme' || G.difficulty === 'indices' || G.difficulty === 'fractions';
+}
 function nextMult(lane) {
-  if (G.difficulty !== 'extreme') return 1;
+  if (!streakOn()) return 1;
   const c = lane.combo + 1;
   if (c >= 3) return 3;
   if (c >= 2) return 2;
@@ -1171,8 +2153,8 @@ function beginSpan(lane, advance) {
   lane.sparks = [];
   lane.fallDrop = 0;
   const who = G.mode === 'coop' ? PILOTS[G.turn] : PILOTS[lane.player];
-  const opts = q.options.map(function (o) { return o.value; }).join(', ');
-  say('Span ' + (lane.spans + 1) + '. ' + who.name + ' ' + who.call + '. ' + q.text + '. Options ' + opts + '.');
+  const opts = q.options.map(function (o) { return o.speech || o.value; }).join(', ');
+  say('Span ' + (lane.spans + 1) + '. ' + who.name + ' ' + who.call + '. ' + (q.speech || q.text) + '. Options ' + opts + '.');
 }
 
 function startRun() {
@@ -1274,7 +2256,7 @@ function answer(lane, index) {
   const travel = Math.max(1, lane.dangerX - lane.startX);
   const early = clamp((lane.dangerX - lane.truckX) / travel, 0, 1);
   const bonus = Math.round(early * 150) + TIER_BONUS[G.difficulty];
-  const mult = G.difficulty === 'extreme' ? (lane.combo >= 3 ? 3 : lane.combo >= 2 ? 2 : 1) : 1;
+  const mult = streakOn() ? (lane.combo >= 3 ? 3 : lane.combo >= 2 ? 2 : 1) : 1;
   let finish = 0;
   if (G.mode === 'duel' && lane.spans + 1 >= RACE_TO) finish = 500;
   const pts = (300 + bonus) * mult + finish;
@@ -1286,7 +2268,7 @@ function answer(lane, index) {
   lane.pendingFinish = G.mode === 'duel' && lane.spans >= RACE_TO;
   G.shake = REDUCE ? 0 : 0.65;
   floatText(lane.truckX - 30, lane.roadY - 90 * lane.scale, '+' + pts + (mult > 1 ? '  ' + mult + '×' : ''), '#ffe08a');
-  say('Span locked. ' + lane.question.text + ' = ' + lane.question.answer + '. ' + lane.question.steps + '. Plus ' + pts + '.');
+  say('Span locked. ' + (lane.question.speech || lane.question.text) + ' equals ' + (lane.question.answerSpeech || lane.question.answer) + '. ' + lane.question.steps + '. Plus ' + pts + '.');
 }
 
 function moveCursor(lane, dir) {
@@ -1725,7 +2707,9 @@ function drawTruck(lane) {
   ctx.font = '800 22px ' + FONT;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(mega ? 'MEGA' : 'BODMAS', (back + (mega ? -190 : -176)) / 2, -78);
+  const brand = G.difficulty === 'fractions' ? 'FRACTIONS' : G.difficulty === 'indices' ? 'INDICES' : 'BODMAS';
+  ctx.font = '800 ' + (brand.length > 7 ? 15 : 22) + 'px ' + FONT;
+  ctx.fillText(mega ? 'MEGA' : brand, (back + (mega ? -190 : -176)) / 2, -78);
   if (mega) {
     fillRound(-168, -126, 70, 78, 6, '#e7eef6', '#8aa0b4', 2);
     ctx.fillStyle = color;
@@ -1781,7 +2765,7 @@ function drawTruck(lane) {
   ctx.arc(-164, -138, 7, 0, Math.PI * 2);
   ctx.fill();
 
-  if (G.difficulty === 'extreme' && lane.combo >= 1 && lane.phase === 'cruise') {
+  if (streakOn() && lane.combo >= 1 && lane.phase === 'cruise') {
     ctx.strokeStyle = 'rgba(255, 210, 90, 0.8)';
     ctx.lineWidth = 3;
     for (let i = 0; i < 3; i++) {
@@ -2135,8 +3119,9 @@ function drawCards(lane, box) {
       ctx.arc(card.x + p[0], card.y + p[1], 2.2, 0, Math.PI * 2);
       ctx.fill();
     });
-    const numPx = Math.max(18, Math.min(68, card.h * 0.42));
-    text(opt ? String(opt.value) : '—', card.x + card.w / 2, card.y + card.h * 0.42, '800 ' + numPx + 'px ' + FONT, ink, 'center');
+    const label = opt ? String(opt.value) : '—';
+    const numPx = fitSize(label, card.w - 28, Math.max(16, Math.min(64, card.h * 0.46)), 15);
+    text(label, card.x + card.w / 2, card.y + card.h * 0.42, '800 ' + numPx + 'px ' + FONT, ink, 'center');
     const legend = halted ? 'HALT' : keys[i];
     text(legend, card.x + card.w / 2, card.y + card.h * 0.8, '800 ' + Math.max(11, Math.min(16, card.h * 0.12)) + 'px ' + FONT, '#5c6d7e', 'center');
   }
@@ -2155,7 +3140,7 @@ function drawHud() {
   x += drawChip(x, y, h, 'CONVOY', '#ffb020', '#1c1408') + 8;
   const modeLabel = G.mode === 'solo' ? 'SOLO' : G.mode === 'coop' ? 'TEAM CO-OP' : 'CONVOY DUEL';
   x += drawChip(x, y, h, modeLabel, '#243044', '#f4f7fb') + 8;
-  const diffLabel = G.mode === 'coop' ? meta.name : (meta.name + ' · ' + meta.role.toUpperCase());
+  const diffLabel = meta.short || (G.mode === 'coop' ? meta.name : (meta.name + ' · ' + meta.role.toUpperCase()));
   x += drawChip(x, y, h, diffLabel, '#243044', '#ffd76a') + 8;
   if (G.mode !== 'duel' && G.lanes[0]) {
     const lane = G.lanes[0];
@@ -2284,31 +3269,52 @@ function drawTitle() {
   drawSkyScene();
   ctx.fillStyle = 'rgba(20, 12, 10, 0.2)';
   ctx.fillRect(0, 0, VW, VH);
-  text('SINGAPORE PRIMARY 5  ·  ORDER OF OPERATIONS', 48, 36, '800 13px ' + FONT, '#fff4d2', 'left');
-  text('CONVOY BRIDGE', 48, 78, '800 64px ' + FONT, '#fffaf2', 'left');
-  text('BODMAS Canyon Rush', 52, 122, '800 28px ' + FONT, '#ffd76a', 'left');
-  text('Lay steel before the 18-wheeler reaches the canyon. Brackets first. × and ÷ left to right. + and − left to right.', 52, 158, '600 16px ' + FONT, '#fff4e8', 'left');
+  const secondaryPick = G.difficulty === 'indices' || G.difficulty === 'fractions';
+  const gradeLine = G.difficulty === 'fractions'
+    ? 'SINGAPORE SECONDARY 1–2  ·  INDICES, NEGATIVES & FRACTIONS'
+    : G.difficulty === 'indices'
+      ? 'SINGAPORE SECONDARY 1  ·  INDICES AND NEGATIVE NUMBERS'
+      : 'SINGAPORE PRIMARY 5  ·  ORDER OF OPERATIONS';
+  const lead = G.difficulty === 'fractions'
+    ? 'Fractions join exponents and negative numbers. Simplify the deck, and flip the fraction you divide by.'
+    : G.difficulty === 'indices'
+      ? 'Secondary spans add exponents and negative numbers. −2² means −(2²), not (−2)².'
+      : 'Lay steel before the 18-wheeler reaches the canyon. Brackets first. × and ÷ left to right. + and − left to right.';
+  text(gradeLine, 48, 26, '800 13px ' + FONT, '#fff4d2', 'left');
+  text('CONVOY BRIDGE', 48, 58, '800 46px ' + FONT, '#fffaf2', 'left');
+  const rush = G.difficulty === 'fractions' ? 'Fraction Canyon Rush' : G.difficulty === 'indices' ? 'Indices Canyon Rush' : 'BODMAS Canyon Rush';
+  text(rush, 52, 92, '800 22px ' + FONT, '#ffd76a', 'left');
+  text(lead, 52, 118, '600 15px ' + FONT, '#fff4e8', 'left');
 
-  text('ENGINEERS', 52, 196, '800 12px ' + FONT, '#ffd76a', 'left');
+  text('ENGINEERS', 52, 146, '800 12px ' + FONT, '#ffd76a', 'left');
   for (let i = 1; i <= 3; i++) {
-    titleButton('players-' + i, 52 + (i - 1) * 250, 210, 238, 58, i + (i === 1 ? ' PLAYER' : ' PLAYERS'), i === 1 ? 'Solo record run' : 'Co-op or duel', G.playersN === i, false);
+    titleButton('players-' + i, 52 + (i - 1) * 250, 158, 238, 50, i + (i === 1 ? ' PLAYER' : ' PLAYERS'), i === 1 ? 'Solo record run' : 'Co-op or duel', G.playersN === i, false);
   }
-  text('DIFFICULTY', 52, 286, '800 12px ' + FONT, '#ffd76a', 'left');
-  const diffs = ['easy', 'medium', 'hard', 'extreme'];
-  diffs.forEach(function (id, i) {
+  text('PRIMARY', 52, 224, '800 12px ' + FONT, '#ffd76a', 'left');
+  const primaryDiffs = ['easy', 'medium', 'hard', 'extreme'];
+  const primaryGap = 12;
+  const primaryW = (1176 - primaryGap * 3) / 4;
+  primaryDiffs.forEach(function (id, i) {
     const meta = DIFF_META[id];
-    titleButton('diff-' + id, 52 + i * 300, 300, 288, 86, meta.name, meta.role, G.difficulty === id, false);
+    titleButton('diff-' + id, 52 + i * (primaryW + primaryGap), 236, primaryW, 62, meta.name, meta.role, G.difficulty === id, false);
   });
-  text('MODE', 52, 406, '800 12px ' + FONT, '#ffd76a', 'left');
-  titleButton('mode-solo', 52, 420, 380, 72, 'SOLO', 'Distance record, 3 hearts', G.mode === 'solo', G.playersN !== 1);
-  titleButton('mode-coop', 448, 420, 380, 72, 'TEAM CO-OP', 'One score, shared hearts', G.mode === 'coop', G.playersN < 2);
-  titleButton('mode-duel', 844, 420, 380, 72, 'CONVOY DUEL', 'Lanes, own questions', G.mode === 'duel', G.playersN < 2);
+  text('SECONDARY', 52, 312, '800 12px ' + FONT, '#ffd76a', 'left');
+  const secondaryDiffs = ['indices', 'fractions'];
+  const secondaryW = (1176 - primaryGap) / 2;
+  secondaryDiffs.forEach(function (id, i) {
+    const meta = DIFF_META[id];
+    titleButton('diff-' + id, 52 + i * (secondaryW + primaryGap), 324, secondaryW, 64, meta.name, meta.role, G.difficulty === id, false);
+  });
+  text('MODE', 52, 404, '800 12px ' + FONT, '#ffd76a', 'left');
+  titleButton('mode-solo', 52, 416, 380, 58, 'SOLO', 'Distance record, 3 hearts', G.mode === 'solo', G.playersN !== 1);
+  titleButton('mode-coop', 448, 416, 380, 58, 'TEAM CO-OP', 'One score, shared hearts', G.mode === 'coop', G.playersN < 2);
+  titleButton('mode-duel', 844, 416, 380, 58, 'CONVOY DUEL', 'Lanes, own questions', G.mode === 'duel', G.playersN < 2);
 
   const blurb = DIFF_META[G.difficulty].blurb + ' ' + MODE_META[G.mode];
-  fillRound(52, 508, 1176, 78, 14, 'rgba(12,18,28,0.72)', 'rgba(255,255,255,0.12)', 1);
+  fillRound(52, 488, 1176, 78, 14, 'rgba(12,18,28,0.72)', 'rgba(255,255,255,0.12)', 1);
   ctx.font = '600 15px ' + FONT;
   wrapText(blurb, 1140).slice(0, 3).forEach(function (line, i) {
-    text(line, 68, 532 + i * 18, '600 15px ' + FONT, '#f4f7fb', 'left');
+    text(line, 68, 508 + i * 18, '600 15px ' + FONT, '#f4f7fb', 'left');
   });
 
   let controls = 'Mouse, keys 1 2 3 4, arrows + Enter, or gamepad A.';
@@ -2318,19 +3324,19 @@ function drawTitle() {
     if (G.mode === 'coop') controls += '   Turns alternate. No individual scores.';
     if (G.mode === 'duel') controls += '   Each lane gets a different expression.';
   }
-  text(controls, 52, 612, '700 15px ' + FONT, '#fff4d2', 'left');
+  text(controls, 52, 586, '700 15px ' + FONT, '#fff4d2', 'left');
 
-  fillRound(52, 636, 1176, 70, 16, '#ffd76a', '#c4841a', 0);
+  fillRound(52, 606, 1176, 64, 16, '#ffd76a', '#c4841a', 0);
   ctx.fillStyle = '#c4841a';
-  ctx.fillRect(52, 698, 1176, 6);
-  text('ROLL THE CONVOY', 640, 666, '800 28px ' + FONT, '#1c1408', 'center');
-  text('ENTER', 1180, 666, '800 14px ' + FONT, '#5c4316', 'right');
-  G.hits.push({ id: 'start', x: 52, y: 636, w: 1176, h: 76 });
+  ctx.fillRect(52, 662, 1176, 6);
+  text('ROLL THE CONVOY', 640, 634, '800 26px ' + FONT, '#1c1408', 'center');
+  text('ENTER', 1180, 634, '800 14px ' + FONT, '#5c4316', 'right');
+  G.hits.push({ id: 'start', x: 52, y: 606, w: 1176, h: 68 });
 
   const bucket = G.mode === 'coop' ? G.best.coop : G.best.solo;
   const bestLabel = (G.mode === 'coop' ? 'TEAM BEST  ' : 'CANYON BEST  ') + commas(bucket[G.difficulty] || 0);
-  text(bestLabel, 52, 742, '800 16px ' + FONT, '#fffaf2', 'left');
-  text('M toggles mute. A wrong deck or a late gap costs one heart.', 52, 768, '600 14px ' + FONT, '#ffe7d0', 'left');
+  text(bestLabel, 52, 708, '800 16px ' + FONT, '#fffaf2', 'left');
+  text('M toggles mute. Arrows change difficulty. A wrong deck or a late gap costs one heart.', 52, 736, '600 14px ' + FONT, '#ffe7d0', 'left');
 
   fillRound(VW - 120, 18, 92, 34, 17, 'rgba(12,18,28,0.78)', 'rgba(255,255,255,0.2)', 1);
   text(G.muted ? 'UNMUTE' : 'MUTE', VW - 74, 35, '800 13px ' + FONT, '#fff', 'center');
@@ -2379,7 +3385,7 @@ function drawResults() {
     text('BEST ' + commas(bucket[G.difficulty] || 0), 640, 340, '800 18px ' + FONT, '#fff', 'center');
     if (lane) {
       text('SPANS ' + lane.spans + '    LAID ' + lane.correct + '    MISSES ' + lane.wrong, 640, 390, '700 18px ' + FONT, '#d5e4f5', 'center');
-      if (G.difficulty === 'extreme') text('BEST STREAK ' + lane.bestCombo, 640, 424, '700 16px ' + FONT, '#ffd76a', 'center');
+      if (streakOn()) text('BEST STREAK ' + lane.bestCombo, 640, 424, '700 16px ' + FONT, '#ffd76a', 'center');
       if (lane.question) {
         ctx.font = '700 16px ' + FONT;
         const lines = wrapText(lane.question.text + ' = ' + lane.question.answer + '.  ' + lane.question.steps, 820).slice(0, 3);
@@ -2421,9 +3427,8 @@ function setPlayers(n) {
   else if (G.mode === 'solo') G.mode = 'coop';
 }
 function cycleDiff(dir) {
-  const order = ['easy', 'medium', 'hard', 'extreme'];
-  const i = order.indexOf(G.difficulty);
-  G.difficulty = order[(i + dir + order.length) % order.length];
+  const i = Math.max(0, DIFF_ORDER.indexOf(G.difficulty));
+  G.difficulty = DIFF_ORDER[(i + dir + DIFF_ORDER.length) % DIFF_ORDER.length];
 }
 
 function onTitleHit(id) {
