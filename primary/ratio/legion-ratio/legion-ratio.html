@@ -1,0 +1,2610 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<meta name="grade" content="P6" />
+<meta name="description" content="Legion Ratio: War-Room Manpower Command. Singapore Primary 6 ratio heuristics — unitary bars, repeated identity, constant total, one quantity unchanged, and both quantities changed." />
+<title>Legion Ratio: War-Room Manpower Command</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230c1830'/%3E%3Cpath d='M32 8l18 8v14c0 14-8 22-18 26C22 52 14 44 14 30V16z' fill='%23f0c56a'/%3E%3Cpath d='M32 18v28M22 28h20' stroke='%230c1830' stroke-width='3'/%3E%3C/svg%3E" />
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: #070d18;
+    color: #e8f1ff;
+    font-family: "Avenir Next", "Trebuchet MS", "Segoe UI", sans-serif;
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+  }
+  body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  canvas {
+    display: block;
+    background: #07101c;
+    outline: none;
+    touch-action: none;
+  }
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  noscript { padding: 24px; display: block; }
+</style>
+</head>
+<body>
+<canvas id="game" tabindex="0" aria-label="Legion Ratio war room"></canvas>
+<p id="live" class="sr" aria-live="polite"></p>
+<noscript>Legion Ratio needs JavaScript to run the war-room campaign.</noscript>
+<script>
+'use strict';
+
+var VW = 1280;
+var VH = 720;
+var BEST_KEY = 'legion-ratio-war-room-best';
+var CORPS = [
+  { name: 'Crimson Infantry', short: 'Infantry', color: '#ff4d5e' },
+  { name: 'Cobalt Armored', short: 'Armored', color: '#4da3ff' },
+  { name: 'Amber Air Corps', short: 'Air Corps', color: '#ffc14a' },
+  { name: 'Violet Cyber Recon', short: 'Cyber Recon', color: '#c084fc' },
+  { name: 'Emerald Artillery', short: 'Artillery', color: '#3ddc97' }
+];
+var P_NAME = ['P1 CRIMSON', 'P2 AZURE', 'P3 EMERALD'];
+var P_COLOR = ['#ff4d5e', '#4da3ff', '#3ddc97'];
+var KEYCAP = [
+  ['1', 'Q', 'U'],
+  ['2', 'W', 'I'],
+  ['3', 'E', 'O'],
+  ['4', 'R', 'P']
+];
+var PLAN = {
+  easy: ['direct2', 'direct2', 'direct3', 'direct3', 'perimeter', 'perimeter', 'fraction', 'fraction'],
+  medium: ['direct3', 'perimeter', 'repeated', 'grouped', 'overlap', 'equalize', 'equalize', 'repeated'],
+  hard: ['repeated', 'grouped', 'equalize', 'constant', 'constant', 'unchanged', 'unchanged', 'constant'],
+  extreme: ['perimeter', 'repeated', 'overlap', 'grouped', 'equalize', 'constant', 'unchanged', 'both']
+};
+var TIME_MAX = { easy: 100, medium: 82, hard: 68, extreme: 46 };
+var TIER_NAME = { easy: 'EASY', medium: 'MEDIUM', hard: 'HARD', extreme: 'PSLE' };
+var TITLE_GRID = [
+  ['p1', 'p2', 'p3'],
+  ['easy', 'medium', 'hard', 'extreme'],
+  ['solo', 'coop', 'duel'],
+  ['start', 'mute']
+];
+
+var game = {
+  screen: 'title',
+  players: 1,
+  mode: 'solo',
+  tier: 'easy',
+  wave: 0,
+  score: 0,
+  shields: 3,
+  streak: 0,
+  cleared: 0,
+  wrongs: 0,
+  puzzle: null,
+  cards1: [],
+  cards2: [],
+  step: 1,
+  phase: 'play',
+  phaseT: 0,
+  tip: '',
+  tipMode: '',
+  timeLeft: 0,
+  timeMax: 0,
+  cursor: [0, 0, 0],
+  hover: -1,
+  hoverRow: -1,
+  duelStep: [1, 1, 1],
+  duelLives: [3, 3, 3],
+  duelStun: [0, 0, 0],
+  duelStars: [0, 0, 0],
+  duelScore: [0, 0, 0],
+  duelStreak: [0, 0, 0],
+  roundWinner: -1,
+  fx: [],
+  floaters: [],
+  transports: [],
+  shake: 0,
+  clock: 0,
+  focus: { r: 3, c: 0 },
+  resultFocus: 0,
+  won: false,
+  audit: '',
+  lastAward: null,
+  padOn: [false, false, false]
+};
+var memory = { sigs: [], best: 0, muted: false };
+var audio = { ctx: null, master: null, music: null, nextNote: 0, step: 0, noise: null };
+var padMem = [
+  { left: false, right: false, up: false, down: false, a: false },
+  { left: false, right: false, up: false, down: false, a: false },
+  { left: false, right: false, up: false, down: false, a: false }
+];
+var canvas, ctx, viewScale = 1;
+
+function randInt(a, b) { return a + Math.floor(Math.random() * (b - a + 1)); }
+function shuffle(list) {
+  var a = list.slice();
+  for (var i = a.length - 1; i > 0; i--) {
+    var j = Math.floor(Math.random() * (i + 1));
+    var t = a[i];
+    a[i] = a[j];
+    a[j] = t;
+  }
+  return a;
+}
+function gcd(a, b) {
+  var x = Math.abs(a);
+  var y = Math.abs(b);
+  while (y) {
+    var t = x % y;
+    x = y;
+    y = t;
+  }
+  return x || 1;
+}
+function lcm(a, b) { return (Math.abs(a) / gcd(a, b)) * Math.abs(b); }
+function simplify(nums) {
+  var g = nums.reduce(function (acc, n) { return gcd(acc, n); }, 0);
+  return nums.map(function (n) { return n / g; });
+}
+function pickCorps(n) { return shuffle(CORPS).slice(0, n); }
+function money(n) { return '$' + n; }
+function troops(n) { return n + ' troops'; }
+function ratioText(nums) { return nums.join(' : '); }
+function unitSpan(tier) {
+  if (tier === 'easy') return [3, 9];
+  if (tier === 'medium') return [4, 12];
+  if (tier === 'hard') return [4, 16];
+  return [5, 18];
+}
+function replaceLastNumber(text, value) {
+  var s = String(text);
+  var matches = s.match(/\d+/g);
+  if (!matches) return s;
+  var last = matches[matches.length - 1];
+  var i = s.lastIndexOf(last);
+  return s.slice(0, i) + String(value) + s.slice(i + last.length);
+}
+
+function unlockAudio() {
+  var AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  if (!audio.ctx) {
+    audio.ctx = new AC();
+    audio.master = audio.ctx.createGain();
+    audio.master.gain.value = 0.85;
+    audio.master.connect(audio.ctx.destination);
+    audio.music = audio.ctx.createGain();
+    audio.music.gain.value = 0.2;
+    audio.music.connect(audio.master);
+    var frames = Math.floor(audio.ctx.sampleRate * 0.4);
+    audio.noise = audio.ctx.createBuffer(1, frames, audio.ctx.sampleRate);
+    var data = audio.noise.getChannelData(0);
+    for (var i = 0; i < frames; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / frames);
+  }
+  if (audio.ctx.state === 'suspended') audio.ctx.resume();
+}
+function beep(freq, when, dur, type, gain, dest) {
+  if (!audio.ctx) return;
+  var osc = audio.ctx.createOscillator();
+  var amp = audio.ctx.createGain();
+  osc.type = type || 'square';
+  osc.frequency.setValueAtTime(freq, when);
+  amp.gain.setValueAtTime(Math.max(0.0001, gain), when);
+  amp.gain.exponentialRampToValueAtTime(0.0001, when + dur);
+  osc.connect(amp);
+  amp.connect(dest || audio.master);
+  osc.start(when);
+  osc.stop(when + dur + 0.02);
+}
+function sfxOn() { return audio.ctx && !memory.muted; }
+function sfxPing() {
+  if (!sfxOn()) return;
+  beep(740, audio.ctx.currentTime, 0.07, 'sine', 0.05);
+  beep(1180, audio.ctx.currentTime + 0.06, 0.1, 'sine', 0.04);
+}
+function sfxLock() {
+  if (!sfxOn()) return;
+  var t = audio.ctx.currentTime;
+  beep(620, t, 0.08, 'square', 0.07);
+  beep(980, t + 0.07, 0.14, 'square', 0.07);
+}
+function sfxRadio() {
+  if (!sfxOn()) return;
+  var t = audio.ctx.currentTime;
+  var src = audio.ctx.createBufferSource();
+  src.buffer = audio.noise;
+  var filter = audio.ctx.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.frequency.value = 1400;
+  var amp = audio.ctx.createGain();
+  amp.gain.setValueAtTime(0.18, t);
+  amp.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
+  src.connect(filter);
+  filter.connect(amp);
+  amp.connect(audio.master);
+  src.start(t);
+  src.stop(t + 0.22);
+  beep(520, t + 0.08, 0.12, 'square', 0.06);
+  beep(780, t + 0.18, 0.16, 'square', 0.05);
+}
+function sfxBuzz() {
+  if (!sfxOn()) return;
+  var t = audio.ctx.currentTime;
+  var src = audio.ctx.createBufferSource();
+  src.buffer = audio.noise;
+  var filter = audio.ctx.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.value = 700;
+  var amp = audio.ctx.createGain();
+  amp.gain.setValueAtTime(0.32, t);
+  amp.gain.exponentialRampToValueAtTime(0.0001, t + 0.28);
+  src.connect(filter);
+  filter.connect(amp);
+  amp.connect(audio.master);
+  src.start(t);
+  beep(96, t, 0.24, 'sawtooth', 0.06);
+}
+function sfxWin() {
+  if (!sfxOn()) return;
+  var notes = [523, 659, 784, 1047];
+  for (var i = 0; i < notes.length; i++) beep(notes[i], audio.ctx.currentTime + i * 0.12, 0.22, 'square', 0.07);
+}
+function pumpMusic() {
+  if (!audio.ctx || memory.muted) {
+    audio.nextNote = 0;
+    return;
+  }
+  var melody = [220, 220, 330, 277, 247, 220, 330, 392, 330, 277, 247, 220, 196, 247, 330, 220];
+  var now = audio.ctx.currentTime;
+  if (!audio.nextNote || audio.nextNote < now - 0.2) audio.nextNote = now + 0.05;
+  var guard = 0;
+  while (audio.nextNote < now + 0.32 && guard < 6) {
+    var f = melody[audio.step % melody.length];
+    beep(f, audio.nextNote, 0.15, 'square', 0.045, audio.music);
+    if (audio.step % 2 === 0) beep(110, audio.nextNote, 0.18, 'triangle', 0.03, audio.music);
+    audio.step++;
+    audio.nextNote += (audio.step % 8 === 0) ? 0.28 : 0.19;
+    guard++;
+  }
+}
+function toggleMute() {
+  unlockAudio();
+  memory.muted = !memory.muted;
+  if (audio.master) audio.master.gain.value = memory.muted ? 0 : 0.85;
+}
+
+function packCards(correct, traps) {
+  var text = String(correct).replace(/\s+/g, ' ').trim();
+  if (!text || text.length > 34) return null;
+  var cards = [{ text: text, correct: true, tip: '' }];
+  var seen = {};
+  seen[text] = 1;
+  for (var i = 0; i < traps.length && cards.length < 4; i++) {
+    var trap = traps[i];
+    if (!trap || !trap.tip) continue;
+    var label = String(trap.text).replace(/\s+/g, ' ').trim();
+    if (!label || label.length > 34 || seen[label]) continue;
+    seen[label] = 1;
+    cards.push({ text: label, correct: false, tip: trap.tip });
+  }
+  return cards.length === 4 ? cards : null;
+}
+function withFillers(correct, traps, worked) {
+  var extras = traps.slice();
+  var matches = String(correct).match(/\d+/g);
+  if (matches) {
+    var n = Number(matches[matches.length - 1]);
+    var alts = [n + 1, Math.max(1, n - 1), n * 2, n + 2, Math.max(1, n - 2), n + 3, n + 5, n * 3];
+    for (var i = 0; i < alts.length; i++) {
+      if (alts[i] === n || alts[i] <= 0) continue;
+      extras.push({ text: replaceLastNumber(correct, alts[i]), tip: worked });
+    }
+  }
+  return packCards(correct, extras);
+}
+function validPuzzle(q) {
+  if (!q || !q.prompt || !q.worked || !q.groups || !q.table) return false;
+  function column(cards) {
+    if (!cards || cards.length !== 4) return false;
+    var seen = {};
+    var correct = 0;
+    for (var i = 0; i < 4; i++) {
+      if (!cards[i].text || seen[cards[i].text]) return false;
+      seen[cards[i].text] = 1;
+      if (cards[i].correct) correct++;
+      else if (!cards[i].tip) return false;
+    }
+    return correct === 1;
+  }
+  return column(q.step1) && column(q.step2);
+}
+function bar(corps, units) {
+  return { name: corps.short, color: corps.color, units: units };
+}
+function sector(corps) { return { name: corps.short, color: corps.color }; }
+function makePuzzle(spec) {
+  if (spec.check && spec.check()) return null;
+  var step1 = withFillers(spec.a1, spec.t1, spec.worked);
+  var step2 = withFillers(spec.a2, spec.t2, spec.worked);
+  if (!step1 || !step2) return null;
+  var q = {
+    sig: spec.kind + '|' + spec.a1 + '|' + spec.a2 + '|' + spec.prompt,
+    kind: spec.kind,
+    badge: spec.badge,
+    prompt: spec.prompt,
+    worked: spec.worked,
+    stamp: spec.a1,
+    step1: step1,
+    step2: step2,
+    groups: spec.groups,
+    unified: spec.unified || null,
+    table: spec.table,
+    tableAfter: spec.tableAfter || null,
+    sectors: spec.sectors
+  };
+  return validPuzzle(q) ? q : null;
+}
+
+function buildDirect2(tier) {
+  for (var attempt = 0; attempt < 24; attempt++) {
+    var corps = pickCorps(2);
+    var a = randInt(1, 7);
+    var b = randInt(1, 8);
+    var g = gcd(a, b);
+    a /= g;
+    b /= g;
+    if (a === b) continue;
+    var span = unitSpan(tier);
+    var k = randInt(span[0], span[1]);
+    var made = makeDirect2(corps[0], corps[1], a, b, k, randInt(0, 2));
+    if (made) return made;
+  }
+  return makeDirect2(CORPS[0], CORPS[1], 5, 3, 10, 0);
+}
+function makeDirect2(A, B, a, b, k, variant) {
+  var Av = a * k;
+  var Bv = b * k;
+  var total = Av + Bv;
+  var diff = Math.abs(Av - Bv);
+  var bigger = Av > Bv ? A : B;
+  var prompt, a1, a2, t1, t2, table, groups, unified;
+  if (variant === 0) {
+    prompt = A.short + ' and ' + B.short + ' share a war chest of ' + money(total) + '. ' + A.short + ' holds ' + money(Av) + '. Lock the simplest ratio ' + A.short + ' : ' + B.short + ', then dispatch ' + B.short + "'s share.";
+    a1 = ratioText([a, b]);
+    a2 = money(Bv);
+    t1 = [
+      { text: ratioText([b, a]), tip: 'Keep the order of the question. ' + money(Av) + ' : ' + money(Bv) + ' simplifies to ' + a + ' : ' + b + '.' },
+      { text: ratioText([Av, Bv]), tip: 'Divide both amounts by their HCF ' + k + '. ' + Av + ' : ' + Bv + ' = ' + a + ' : ' + b + '.' },
+      { text: ratioText([a, a + b]), tip: (a + b) + ' is the total number of units, not ' + B.short + '. ' + B.short + ' is ' + b + ' units.' }
+    ];
+    t2 = [
+      { text: money(Av), tip: money(Av) + ' is ' + A.short + ', already given. ' + B.short + ' = ' + money(total) + ' − ' + money(Av) + ' = ' + money(Bv) + '.' },
+      { text: money(total), tip: money(total) + ' is the whole chest. Subtract ' + A.short + ' to get ' + B.short + '.' },
+      { text: money(diff), tip: 'That is the difference of the shares, not ' + B.short + "'s amount." }
+    ];
+    groups = [{ title: 'WAR CHEST — RATIO NOT LOCKED', bars: [
+      { name: A.short, color: A.color, units: Math.max(Av, 1), label: money(Av) },
+      { name: B.short, color: B.color, units: Math.max(Av, 1), label: '?' }
+    ] }];
+    unified = [{ title: 'SIMPLEST RATIO ' + a1, bars: [bar(A, a), bar(B, b)] }];
+    table = { headers: ['Fact', 'Value'], rows: [
+      { cells: ['Total', money(total)] },
+      { cells: [A.short, money(Av)] },
+      { cells: [B.short, '?'] }
+    ] };
+  } else if (variant === 1) {
+    prompt = A.short + ' fields ' + troops(Av) + ' and ' + B.short + ' fields ' + troops(Bv) + '. Lock the simplest ratio ' + A.short + ' : ' + B.short + ', then dispatch how many more troops ' + bigger.short + ' has.';
+    a1 = ratioText([a, b]);
+    a2 = troops(diff);
+    t1 = [
+      { text: ratioText([b, a]), tip: 'Write ' + A.short + ' first. The simplest ratio is ' + a + ' : ' + b + '.' },
+      { text: ratioText([Av, Bv]), tip: 'Simplify ' + Av + ' : ' + Bv + ' by dividing by ' + k + '.' },
+      { text: ratioText([a + b, b]), tip: 'Do not put the total into the ratio. Compare the two corps only.' }
+    ];
+    t2 = [
+      { text: troops(total), tip: total + ' is both corps together. The gap is ' + Av + ' − ' + Bv + ' = ' + diff + '.' },
+      { text: troops(Av), tip: 'That is one whole corps, not the difference.' },
+      { text: troops(Bv), tip: 'That is the other corps, not how many more ' + bigger.short + ' has.' }
+    ];
+    groups = [{ title: 'FIELD STRENGTH — SIMPLIFY THE BAR', bars: [
+      { name: A.short, color: A.color, units: Av, label: String(Av) },
+      { name: B.short, color: B.color, units: Bv, label: String(Bv) }
+    ] }];
+    table = { headers: ['Corps', 'Troops'], rows: [
+      { cells: [A.short, String(Av)] },
+      { cells: [B.short, String(Bv)] },
+      { cells: ['Gap', '?'] }
+    ] };
+  } else {
+    prompt = A.short + ' : ' + B.short + ' = ' + a + ' : ' + b + '. Together they field ' + troops(total) + '. Lock 1 unit, then deploy ' + A.short + '.';
+    a1 = '1 unit = ' + k;
+    a2 = troops(Av);
+    t1 = [
+      { text: '1 unit = ' + total, tip: total + ' is ' + (a + b) + ' units together. Divide: ' + total + ' ÷ ' + (a + b) + ' = ' + k + '.' },
+      { text: '1 unit = ' + (a + b), tip: (a + b) + ' is how many units there are, not the troop value of 1 unit.' },
+      { text: '1 unit = ' + Av, tip: Av + ' is all of ' + A.short + ' (' + a + ' units), not 1 unit.' }
+    ];
+    t2 = [
+      { text: troops(Bv), tip: Bv + ' is ' + B.short + ' (' + b + ' × ' + k + '). ' + A.short + ' is ' + a + ' × ' + k + '.' },
+      { text: troops(total), tip: 'That is both corps. ' + A.short + ' is ' + a + ' units.' },
+      { text: troops(diff), tip: 'That is the gap between the corps, not ' + A.short + "'s strength." }
+    ];
+    groups = [{ title: 'GIVEN RATIO ' + a + ' : ' + b, bars: [bar(A, a), bar(B, b)] }];
+    table = { headers: ['Fact', 'Value'], rows: [
+      { cells: ['Ratio', a + ' : ' + b] },
+      { cells: ['Total', troops(total)] },
+      { cells: ['1 unit', '?'] }
+    ] };
+  }
+  var worked = variant === 2
+    ? (a + b) + ' units = ' + total + ' troops, so 1 unit = ' + k + '. ' + A.short + ' = ' + a + ' × ' + k + ' = ' + Av + '.'
+    : Av + ' : ' + Bv + ' = ' + a + ' : ' + b + ' after dividing by ' + k + '. ' + (variant === 0 ? B.short + ' holds ' + money(Bv) + '.' : 'The difference is ' + diff + ' troops.');
+  return makePuzzle({
+    kind: 'direct2',
+    badge: 'DIRECT RATIO',
+    prompt: prompt,
+    worked: worked,
+    a1: a1,
+    a2: a2,
+    t1: t1,
+    t2: t2,
+    groups: groups,
+    unified: unified || null,
+    table: table,
+    sectors: [sector(A), sector(B)],
+    check: function () {
+      if (gcd(a, b) !== 1 || a === b || k < 2) return 'direct2 params';
+      if (Av !== a * k || Bv !== b * k) return 'direct2 scale';
+      return '';
+    }
+  });
+}
+
+function buildDirect3(tier) {
+  for (var attempt = 0; attempt < 30; attempt++) {
+    var corps = pickCorps(3);
+    var parts = [randInt(1, 6), randInt(1, 7), randInt(2, 8)];
+    var g = gcd(gcd(parts[0], parts[1]), parts[2]);
+    parts = parts.map(function (n) { return n / g; });
+    var span = unitSpan(tier);
+    var k = randInt(span[0], Math.min(span[1], 12));
+    var made = makeDirect3(corps, parts, k, randInt(0, 1));
+    if (made) return made;
+  }
+  return makeDirect3([CORPS[0], CORPS[1], CORPS[2]], [4, 5, 8], 6, 0);
+}
+function makeDirect3(corps, parts, k, variant) {
+  var A = corps[0], B = corps[1], C = corps[2];
+  var a = parts[0], b = parts[1], c = parts[2];
+  var given, ask, askUnits, prompt, a1, tipGap;
+  if (variant === 1 && Math.abs(a - c) >= 2) {
+    var hi = a > c ? A : C;
+    var lo = a > c ? C : A;
+    var gapUnits = Math.abs(a - c);
+    var gap = gapUnits * k;
+    if (b === gapUnits) return null;
+    ask = B;
+    askUnits = b;
+    given = gap;
+    prompt = A.short + ' : ' + B.short + ' : ' + C.short + ' = ' + a + ' : ' + b + ' : ' + c + '. ' + hi.short + ' has ' + gap + ' more troops than ' + lo.short + '. Lock 1 unit, then deploy ' + B.short + '.';
+    a1 = '1 unit = ' + k;
+    tipGap = 'The gap is ' + gapUnits + ' units, not 1 unit. ' + gap + ' ÷ ' + gapUnits + ' = ' + k + '.';
+  } else {
+    ask = A;
+    askUnits = a;
+    given = c * k;
+    prompt = A.short + ' : ' + B.short + ' : ' + C.short + ' = ' + a + ' : ' + b + ' : ' + c + '. ' + C.short + ' fields ' + troops(given) + '. Lock 1 unit, then deploy ' + A.short + '.';
+    a1 = '1 unit = ' + k;
+    tipGap = given + ' troops is ' + c + ' units. Divide by ' + c + ': 1 unit = ' + k + '.';
+    if (c === 1 || a === c) return null;
+  }
+  var answer = askUnits * k;
+  var worked = variant === 1 && Math.abs(a - c) >= 2
+    ? 'Difference = ' + Math.abs(a - c) + ' units = ' + Math.abs(a - c) * k + ', so 1 unit = ' + k + '. ' + B.short + ' = ' + b + ' × ' + k + ' = ' + answer + '.'
+    : C.short + ' = ' + c + ' units = ' + (c * k) + ', so 1 unit = ' + k + '. ' + A.short + ' = ' + a + ' × ' + k + ' = ' + answer + '.';
+  return makePuzzle({
+    kind: 'direct3',
+    badge: 'DIRECT RATIO',
+    prompt: prompt,
+    worked: worked,
+    a1: a1,
+    a2: troops(answer),
+    t1: [
+      { text: '1 unit = ' + given, tip: tipGap },
+      { text: '1 unit = ' + (b * k), tip: (b * k) + ' is a whole corps (' + b + ' units), not the value of 1 unit.' },
+      { text: '1 unit = ' + ((a + b + c) * k), tip: 'That multiplies every unit. Divide the known amount by its own unit count first.' }
+    ],
+    t2: [
+      { text: troops(b * k === answer ? a * k + k : b * k), tip: 'Use ' + ask.short + "'s own units: " + askUnits + ' × ' + k + ' = ' + answer + '.' },
+      { text: troops(c * k), tip: c * k + ' belongs to ' + C.short + '. ' + ask.short + ' has ' + askUnits + ' units.' },
+      { text: troops((a + b + c) * k), tip: 'That is all three corps. Dispatch only ' + ask.short + '.' }
+    ],
+    groups: [{ title: 'THREE-PART RATIO', bars: [bar(A, a), bar(B, b), bar(C, c)] }],
+    table: { headers: ['Corps', 'Units', 'Troops'], rows: [
+      { cells: [A.short, a + 'u', '?'] },
+      { cells: [B.short, b + 'u', '?'] },
+      { cells: [C.short, c + 'u', variant === 1 && Math.abs(a - c) >= 2 ? '?' : String(given)] }
+    ] },
+    sectors: [sector(A), sector(B), sector(C)],
+    check: function () {
+      if (gcd(gcd(a, b), c) !== 1) return 'direct3 gcd';
+      if (answer !== askUnits * k) return 'direct3 answer';
+      if (variant !== 1 && given !== c * k) return 'direct3 given';
+      return '';
+    }
+  });
+}
+
+function buildPerimeter(tier) {
+  for (var attempt = 0; attempt < 24; attempt++) {
+    var a = randInt(2, 6);
+    var b = randInt(1, a - 1);
+    var g = gcd(a, b);
+    a /= g;
+    b /= g;
+    var span = unitSpan(tier);
+    var k = randInt(Math.max(3, span[0]), Math.min(span[1], 14));
+    var made = makePerimeter(a, b, k);
+    if (made) return made;
+  }
+  return makePerimeter(4, 1, 8);
+}
+function makePerimeter(a, b, k) {
+  var sum = a + b;
+  var half = sum * k;
+  var per = half * 2;
+  var length = a * k;
+  var breadth = b * k;
+  var area = length * breadth;
+  if (area > 2800 || area < 16) return null;
+  var wrongArea = (a * 2 * k) * (b * 2 * k);
+  var worked = 'Perimeter = 2 × (Length + Breadth). Half of ' + per + ' cm is ' + half + ' cm. ' + sum + ' units = ' + half + ' cm, so 1 unit = ' + k + ' cm. Length = ' + length + ' cm, breadth = ' + breadth + ' cm, area = ' + area + ' cm².';
+  return makePuzzle({
+    kind: 'perimeter',
+    badge: 'PERIMETER RATIO',
+    prompt: 'The command bunker is a rectangle. Perimeter = ' + per + ' cm. Length : Breadth = ' + a + ' : ' + b + '. Lock 1 unit from half the perimeter, then deploy the floor area.',
+    worked: worked,
+    a1: '1 unit = ' + k + ' cm',
+    a2: area + ' cm²',
+    t1: [
+      { text: '1 unit = ' + (2 * k) + ' cm', tip: 'Perimeter = 2 × (Length + Breadth)! Half the perimeter first: ' + per + ' ÷ 2 = ' + half + ' cm, so ' + a + 'u + ' + b + 'u = ' + sum + 'u = ' + half + ' cm (1u = ' + k + ' cm).' },
+      { text: '1 unit = ' + half + ' cm', tip: half + ' cm is Length + Breadth, which is ' + sum + ' units. Divide by ' + sum + '.' },
+      { text: '1 unit = ' + per + ' cm', tip: per + ' cm is the whole perimeter. Halve it before you share the units.' }
+    ],
+    t2: [
+      { text: wrongArea + ' cm²', tip: 'That area used 1 unit = ' + (2 * k) + ' cm. Halve the perimeter first. Area = ' + length + ' × ' + breadth + '.' },
+      { text: per + ' cm²', tip: 'Perimeter is the distance around the bunker, not the floor. Multiply length by breadth.' },
+      { text: half + ' cm²', tip: half + ' cm is Length + Breadth. Area = ' + length + ' × ' + breadth + ' = ' + area + '.' }
+    ],
+    groups: [{ title: 'LENGTH : BREADTH = ' + a + ' : ' + b, bars: [
+      { name: 'Length', color: '#ffc14a', units: a },
+      { name: 'Breadth', color: '#4da3ff', units: b }
+    ] }],
+    table: { headers: ['Fact', 'Value'], rows: [
+      { cells: ['Perimeter', per + ' cm'] },
+      { cells: ['Half perimeter', '?'] },
+      { cells: ['Ratio L : B', a + ' : ' + b] }
+    ] },
+    tableAfter: { headers: ['Fact', 'Value'], rows: [
+      { cells: ['Half perimeter', half + ' cm'] },
+      { cells: ['1 unit', k + ' cm'] },
+      { cells: ['Length × breadth', '?'] }
+    ] },
+    sectors: [
+      { name: 'Length', color: '#ffc14a' },
+      { name: 'Breadth', color: '#4da3ff' }
+    ],
+    check: function () {
+      if (per !== 2 * (length + breadth)) return 'perimeter double';
+      if (length / breadth !== a / b) return 'perimeter ratio';
+      if (area !== length * breadth) return 'area';
+      return '';
+    }
+  });
+}
+
+function buildFraction(tier) {
+  for (var attempt = 0; attempt < 20; attempt++) {
+    var corps = pickCorps(2);
+    var p = randInt(1, 4);
+    var q = randInt(p + 1, 8);
+    var g = gcd(p, q);
+    p /= g;
+    q /= g;
+    var span = unitSpan(tier);
+    var k = randInt(span[0], span[1]);
+    var made = makeFraction(corps[0], corps[1], p, q, k);
+    if (made) return made;
+  }
+  return makeFraction(CORPS[2], CORPS[1], 2, 5, 10);
+}
+function makeFraction(A, B, p, q, k) {
+  var Av = p * k;
+  var Bv = q * k;
+  var worked = A.short + ' is ' + p + '/' + q + ' of ' + B.short + ', so ' + A.short + ' : ' + B.short + ' = ' + p + ' : ' + q + '. ' + B.short + ' = ' + q + ' × ' + k + ' = ' + Bv + ', so ' + A.short + ' = ' + Av + '.';
+  return makePuzzle({
+    kind: 'fraction',
+    badge: 'DIRECT RATIO',
+    prompt: A.short + ' is ' + p + '/' + q + ' of ' + B.short + '. ' + B.short + ' fields ' + troops(Bv) + '. Lock the ratio ' + A.short + ' : ' + B.short + ', then deploy ' + A.short + '.',
+    worked: worked,
+    a1: ratioText([p, q]),
+    a2: troops(Av),
+    t1: [
+      { text: ratioText([p, q - p]), tip: 'If A is ' + p + '/' + q + ' of B, B is the whole ' + q + ' units. The ratio is ' + p + ' : ' + q + ', not ' + p + ' : ' + (q - p) + '.' },
+      { text: ratioText([q, p]), tip: 'The first term is the fraction\'s numerator. ' + A.short + ' : ' + B.short + ' = ' + p + ' : ' + q + '.' },
+      { text: ratioText([p, p + q]), tip: 'Do not add the parts into the second term. ' + B.short + ' is already ' + q + ' units.' }
+    ],
+    t2: [
+      { text: troops(Bv), tip: Bv + ' is ' + B.short + ', which was given. ' + A.short + ' is ' + p + ' units.' },
+      { text: troops((q - p) * k), tip: 'That remainder is not a corps in this order. ' + A.short + ' = ' + p + ' × ' + k + '.' },
+      { text: troops(Bv + Av), tip: 'That is both corps together. Dispatch only ' + A.short + '.' }
+    ],
+    groups: [{ title: 'FRACTION NOT YET A RATIO', bars: [bar(B, q)] }],
+    unified: [{ title: A.short.toUpperCase() + ' : ' + B.short.toUpperCase() + ' = ' + p + ' : ' + q, bars: [bar(A, p), bar(B, q)] }],
+    table: { headers: ['Fact', 'Value'], rows: [
+      { cells: [A.short, p + '/' + q + ' of ' + B.short] },
+      { cells: [B.short, troops(Bv)] },
+      { cells: [A.short + ' : ' + B.short, '?'] }
+    ] },
+    sectors: [sector(A), sector(B)],
+    check: function () {
+      if (Av * q !== Bv * p) return 'fraction link';
+      if (gcd(p, q) !== 1 || p >= q) return 'fraction form';
+      return '';
+    }
+  });
+}
+
+function buildRepeated(tier) {
+  for (var attempt = 0; attempt < 40; attempt++) {
+    var corps = pickCorps(3);
+    var p = randInt(1, 5), q = randInt(1, 7);
+    var g = gcd(p, q); p /= g; q /= g;
+    var r = randInt(1, 5), s = randInt(1, 7);
+    g = gcd(r, s); r /= g; s /= g;
+    if (p === r) continue;
+    var L = lcm(p, r);
+    if (L > 18) continue;
+    var k = randInt(2, tier === 'extreme' ? 8 : 6);
+    var made = makeRepeated(corps[0], corps[1], corps[2], p, q, r, s, k);
+    if (made) return made;
+  }
+  return makeRepeated(CORPS[0], CORPS[1], CORPS[2], 2, 3, 3, 4, 5);
+}
+function makeRepeated(A, B, C, p, q, r, s, k) {
+  if (p === r) return null;
+  var L = lcm(p, r);
+  var bU = q * (L / p);
+  var cU = s * (L / r);
+  if (bU > 36 || cU > 36 || L > 24) return null;
+  var aTroops = L * k;
+  var cTroops = cU * k;
+  if (cTroops > 340) return null;
+  var unified = ratioText([L, bU, cU]);
+  var naive = ratioText([p, q, s]);
+  var worked = A.short + ' is ' + p + ' units in one ratio and ' + r + ' in the other. LCM of ' + p + ' and ' + r + ' is ' + L + '. Scale to ' + L + ' : ' + bU + ' and ' + L + ' : ' + cU + '. ' + C.short + ' = ' + cU + ' × ' + k + ' = ' + cTroops + '.';
+  return makePuzzle({
+    kind: 'repeated',
+    badge: 'REPEATED IDENTITY',
+    prompt: A.short + ' : ' + B.short + ' = ' + p + ' : ' + q + '. ' + A.short + ' : ' + C.short + ' = ' + r + ' : ' + s + '. ' + A.short + ' fields ' + troops(aTroops) + '. Lock ' + A.short + ' : ' + B.short + ' : ' + C.short + ', then deploy ' + C.short + '.',
+    worked: worked,
+    a1: unified,
+    a2: troops(cTroops),
+    t1: [
+      { text: naive, tip: A.short + ' appears in BOTH ratios (' + p + 'u vs ' + r + 'u)! Find the LCM of ' + p + ' and ' + r + ' (' + L + ' units) to scale both ratios: ' + L + ' : ' + bU + ' and ' + L + ' : ' + cU + '.' },
+      { text: ratioText([p * r, q, s]), tip: 'Multiplying the two first terms is not the same as matching ' + A.short + '. Use the LCM, ' + L + '.' },
+      { text: ratioText([cU, bU, L]), tip: 'Keep the order ' + A.short + ', then ' + B.short + ', then ' + C.short + ': ' + unified + '.' }
+    ],
+    t2: [
+      { text: troops(bU * k), tip: 'That is ' + B.short + ' (' + bU + ' units). ' + C.short + ' has ' + cU + ' units.' },
+      { text: troops(aTroops), tip: 'That is ' + A.short + ', already given. Multiply ' + C.short + "'s units by " + k + '.' },
+      { text: troops(s * k), tip: 'Those are the units before ' + C.short + ' was aligned to the common ' + A.short + '. Use ' + cU + ' units.' }
+    ],
+    groups: [
+      { title: A.short.toUpperCase() + ' : ' + B.short.toUpperCase() + ' = ' + p + ' : ' + q, bars: [bar(A, p), bar(B, q)] },
+      { title: A.short.toUpperCase() + ' : ' + C.short.toUpperCase() + ' = ' + r + ' : ' + s, bars: [bar(A, r), bar(C, s)] }
+    ],
+    unified: [{ title: 'UNIFIED ' + unified, bars: [bar(A, L), bar(B, bU), bar(C, cU)] }],
+    table: { headers: ['Link', A.short, 'Other'], rows: [
+      { cells: [B.short, p + 'u', q + 'u'] },
+      { cells: [C.short, r + 'u', s + 'u'] },
+      { cells: ['Align ' + A.short, 'LCM ' + p + ',' + r, '?'] }
+    ] },
+    sectors: [sector(A), sector(B), sector(C)],
+    check: function () {
+      if ((L / p) * p !== L || bU / q !== L / p) return 'repeated scale B';
+      if (cU / s !== L / r) return 'repeated scale C';
+      if (cTroops !== cU * (aTroops / L)) return 'repeated troops';
+      return '';
+    }
+  });
+}
+
+function buildGrouped(tier) {
+  for (var attempt = 0; attempt < 40; attempt++) {
+    var corps = pickCorps(3);
+    var p = randInt(1, 6), q = randInt(1, 6);
+    var g = gcd(p, q); p /= g; q /= g;
+    var r = randInt(1, 4), s = randInt(2, 8);
+    g = gcd(r, s); r /= g; s /= g;
+    if (s === p + q) continue;
+    var k = randInt(2, tier === 'easy' ? 5 : 7);
+    var made = makeGrouped(corps[0], corps[1], corps[2], p, q, r, s, k);
+    if (made) return made;
+  }
+  return makeGrouped(CORPS[2], CORPS[0], CORPS[1], 5, 2, 1, 4, 3);
+}
+function makeGrouped(A, B, C, p, q, r, s, k) {
+  var sum = p + q;
+  if (s === sum) return null;
+  var L = lcm(sum, s);
+  if (L > 40) return null;
+  var Au = r * (L / s);
+  var Bu = p * (L / sum);
+  var Cu = q * (L / sum);
+  if (Au > 42 || Bu > 42 || Cu > 42) return null;
+  if (Au === r && Bu === p && Cu === q) return null;
+  var bc = L * k;
+  var aTroops = Au * k;
+  if (aTroops > 360) return null;
+  var unified = ratioText([Au, Bu, Cu]);
+  var worked = B.short + ' + ' + C.short + ' is ' + sum + ' units in one ratio and ' + s + ' in the other. LCM is ' + L + '. ' + unified + '. 1 unit = ' + k + ', so ' + A.short + ' = ' + aTroops + '.';
+  return makePuzzle({
+    kind: 'grouped',
+    badge: 'REPEATED IDENTITY',
+    prompt: B.short + ' : ' + C.short + ' = ' + p + ' : ' + q + '. ' + A.short + ' : (' + B.short + ' + ' + C.short + ') = ' + r + ' : ' + s + '. Together ' + B.short + ' and ' + C.short + ' field ' + troops(bc) + '. Lock ' + A.short + ' : ' + B.short + ' : ' + C.short + ', then deploy ' + A.short + '.',
+    worked: worked,
+    a1: unified,
+    a2: troops(aTroops),
+    t1: [
+      { text: ratioText([r, p, q]), tip: 'You cannot paste the ratios together. ' + B.short + ' + ' + C.short + ' is ' + sum + ' units in one statement and ' + s + ' in the other. Match them at LCM ' + L + '.' },
+      { text: ratioText([Au, Cu, Bu]), tip: 'Keep ' + B.short + ' before ' + C.short + '. The aligned ratio is ' + unified + '.' },
+      { text: ratioText([r, s, sum]), tip: 'Those are the two separate statements, not one three-part ratio.' }
+    ],
+    t2: [
+      { text: troops(Bu * k), tip: 'That is ' + B.short + '. ' + A.short + ' has ' + Au + ' aligned units.' },
+      { text: troops(bc), tip: 'That is ' + B.short + ' and ' + C.short + ' together, already given.' },
+      { text: troops(Cu * k), tip: 'That is ' + C.short + '. Multiply ' + A.short + "'s " + Au + ' units by ' + k + '.' }
+    ],
+    groups: [
+      { title: B.short.toUpperCase() + ' : ' + C.short.toUpperCase() + ' = ' + p + ' : ' + q, bars: [bar(B, p), bar(C, q)] },
+      { title: A.short.toUpperCase() + ' : (SUM) = ' + r + ' : ' + s, bars: [bar(A, r), { name: 'B + C', color: '#9fb0c9', units: s }] }
+    ],
+    unified: [{ title: 'UNIFIED ' + unified, bars: [bar(A, Au), bar(B, Bu), bar(C, Cu)] }],
+    table: { headers: ['Statement', 'Left', 'Right'], rows: [
+      { cells: [B.short + ' : ' + C.short, p + 'u', q + 'u'] },
+      { cells: [A.short + ' : total', r + 'u', s + 'u'] },
+      { cells: ['Shared total', sum + 'u vs ' + s + 'u', 'LCM ?'] }
+    ] },
+    sectors: [sector(A), sector(B), sector(C)],
+    check: function () {
+      if (Bu + Cu !== L) return 'grouped sum';
+      if (Au / r !== L / s) return 'grouped A';
+      if (aTroops / Au !== bc / L) return 'grouped k';
+      return '';
+    }
+  });
+}
+
+function buildOverlap() {
+  var names = [
+    { name: 'Rampart', color: '#ff4d5e' },
+    { name: 'Hangar', color: '#4da3ff' }
+  ];
+  for (var attempt = 0; attempt < 50; attempt++) {
+    var s1 = randInt(1, 4);
+    var w1 = randInt(s1 + 2, 10);
+    var s2 = randInt(1, 5);
+    var w2 = randInt(s2 + 2, 12);
+    var g = gcd(s1, w1); s1 /= g; w1 /= g;
+    g = gcd(s2, w2); s2 /= g; w2 /= g;
+    if (s1 === s2 && w1 === w2) continue;
+    var made = makeOverlap(names[0], names[1], s1, w1, s2, w2);
+    if (made) return made;
+  }
+  return makeOverlap(names[0], names[1], 1, 5, 2, 7);
+}
+function makeOverlap(N1, N2, s1, w1, s2, w2) {
+  var L = lcm(s1, s2);
+  if (L > 12) return null;
+  var whole1 = w1 * (L / s1);
+  var whole2 = w2 * (L / s2);
+  if (whole1 <= L || whole2 <= L) return null;
+  var un1 = whole1 - L;
+  var un2 = whole2 - L;
+  if (un1 > 36 || un2 > 36) return null;
+  var simple = simplify([un1, un2]);
+  var naive = simplify([w1 - s1, w2 - s2]);
+  var answer = ratioText(simple);
+  var givenRatios = [ratioText([s1, w1]), ratioText([s2, w2]), ratioText([w1, s1]), ratioText([w2, s2]), ratioText(naive)];
+  if (givenRatios.indexOf(answer) !== -1) return null;
+  var worked = 'Match the shaded identity. LCM of ' + s1 + ' and ' + s2 + ' is ' + L + '. ' + N1.name + ' becomes ' + whole1 + ' and ' + N2.name + ' becomes ' + whole2 + '. Unshaded ' + un1 + ' : ' + un2 + ' = ' + answer + '.';
+  return makePuzzle({
+    kind: 'overlap',
+    badge: 'REPEATED IDENTITY',
+    prompt: 'Shaded : ' + N1.name + ' = ' + s1 + ' : ' + w1 + '. Shaded : ' + N2.name + ' = ' + s2 + ' : ' + w2 + '. Lock the unified shaded units, then deploy the simplest unshaded ratio ' + N1.name + ' : ' + N2.name + '.',
+    worked: worked,
+    a1: 'Shaded = ' + L + (L === 1 ? ' unit' : ' units'),
+    a2: answer,
+    t1: [
+      { text: 'Shaded = ' + (s1 + s2) + (s1 + s2 === 1 ? ' unit' : ' units'), tip: 'Do not add the shaded parts. ' + s1 + ' and ' + s2 + ' name the same shaded region. Use their LCM, ' + L + '.' },
+      { text: 'Shaded = ' + s1 + (s1 === 1 ? ' unit' : ' units'), tip: 'That keeps only the first ratio. The second shaded count is ' + s2 + '. Align both to ' + L + '.' },
+      { text: 'Shaded = ' + (s1 * s2) + (s1 * s2 === 1 ? ' unit' : ' units'), tip: 'The common shaded amount is the LCM of ' + s1 + ' and ' + s2 + ', which is ' + L + '.' }
+    ],
+    t2: [
+      { text: ratioText(naive), tip: 'Subtracting inside each ratio before aligning the shaded part gives the wrong unshaded ratio. Unify the shaded region to ' + L + ' units first.' },
+      { text: ratioText([whole1, whole2]), tip: 'Those are the whole sectors, including the shaded part. Unshaded means whole minus shaded.' },
+      { text: ratioText([simple[1], simple[0]]), tip: 'Keep ' + N1.name + ' first. The unshaded ratio is ' + answer + '.' }
+    ],
+    groups: [
+      { title: 'SHADED : ' + N1.name.toUpperCase() + ' = ' + s1 + ' : ' + w1, bars: [
+        { name: 'Shaded', color: '#f0c56a', units: s1 },
+        { name: N1.name, color: N1.color, units: w1 }
+      ] },
+      { title: 'SHADED : ' + N2.name.toUpperCase() + ' = ' + s2 + ' : ' + w2, bars: [
+        { name: 'Shaded', color: '#f0c56a', units: s2 },
+        { name: N2.name, color: N2.color, units: w2 }
+      ] }
+    ],
+    table: { headers: ['Compare', 'Shaded', 'Whole'], rows: [
+      { cells: [N1.name, s1 + 'u', w1 + 'u'] },
+      { cells: [N2.name, s2 + 'u', w2 + 'u'] },
+      { cells: ['Unshaded', '?', '?'] }
+    ] },
+    sectors: [N1, N2, { name: 'Shaded', color: '#f0c56a' }],
+    check: function () {
+      if (un1 !== whole1 - L || un2 !== whole2 - L) return 'overlap unshaded';
+      if (simple[0] / simple[1] !== un1 / un2) return 'overlap simple';
+      return '';
+    }
+  });
+}
+
+function buildEqualize(tier) {
+  for (var attempt = 0; attempt < 30; attempt++) {
+    var corps = pickCorps(2);
+    var a = randInt(3, 8);
+    var b = randInt(1, a - 1);
+    var g = gcd(a, b); a /= g; b /= g;
+    if (a - b < 2) continue;
+    var k = randInt(4, tier === 'easy' ? 12 : 18);
+    if (((a - b) * k) % 2 !== 0) k += 1;
+    var made = makeEqualize(corps[0], corps[1], a, b, k, Math.random() < 0.55);
+    if (made) return made;
+  }
+  return makeEqualize(CORPS[0], CORPS[1], 5, 2, 24, true);
+}
+function makeEqualize(A, B, a, b, k, askTotal) {
+  if (a <= b) return null;
+  if (((a - b) * k) % 2 !== 0) return null;
+  var transfer = ((a - b) * k) / 2;
+  var total = (a + b) * k;
+  var each = total / 2;
+  if (!transfer || transfer < 4 || total > 420) return null;
+  var answer = askTotal ? total : each;
+  var answerLabel = askTotal ? 'the total manpower' : 'each equal strength';
+  var wrongGap = 'When ' + A.short + ' gives ' + transfer + ' to ' + B.short + ', ' + A.short + ' loses ' + transfer + ' AND ' + B.short + ' gains ' + transfer + ' — closing a gap of 2 × ' + transfer + ' = ' + (2 * transfer) + '! So ' + (a - b) + ' units = ' + (2 * transfer) + ' (1 unit = ' + k + ').';
+  var worked = A.short + ' : ' + B.short + ' = ' + a + ' : ' + b + '. Gap = ' + (a - b) + ' units = ' + (2 * transfer) + ' troops, so 1 unit = ' + k + '. Total = ' + total + '. Each ends on ' + each + '.';
+  return makePuzzle({
+    kind: 'equalize',
+    badge: 'CONSTANT TOTAL',
+    prompt: A.short + ' : ' + B.short + ' = ' + a + ' : ' + b + '. ' + A.short + ' transfers ' + transfer + ' troops to ' + B.short + ' so both are equal. Lock 1 unit, then dispatch ' + answerLabel + '.',
+    worked: worked,
+    a1: '1 unit = ' + k,
+    a2: troops(answer),
+    t1: [
+      { text: (a - b) + ' units = ' + transfer, tip: wrongGap },
+      { text: '1 unit = ' + (k / 2), tip: wrongGap },
+      { text: '1 unit = ' + transfer, tip: wrongGap }
+    ],
+    t2: [
+      { text: troops(askTotal ? each : total), tip: askTotal ? 'Each equal corps has ' + each + '. The total is both of them: ' + total + '.' : 'That is both corps together. Each equal strength is half: ' + each + '.' },
+      { text: troops(a * k), tip: a * k + ' is ' + A.short + ' before the transfer, not the final dispatch.' },
+      { text: troops(transfer), tip: transfer + ' is only the transfer. Use 1 unit = ' + k + ' across ' + (askTotal ? (a + b) : (a + b) / 2) + ' units.' }
+    ],
+    groups: [{ title: 'BEFORE ' + a + ' : ' + b + '  ·  TOTAL STAYS CONSTANT', bars: [bar(A, a), bar(B, b)] }],
+    table: { headers: ['Stage', A.short, B.short], rows: [
+      { cells: ['Before', a + 'u', b + 'u'] },
+      { cells: ['Transfer', '−' + transfer, '+' + transfer] },
+      { cells: ['After', 'equal', 'equal'] }
+    ] },
+    sectors: [sector(A), sector(B)],
+    check: function () {
+      if ((a * k - transfer) !== (b * k + transfer)) return 'equalize ends';
+      if (a * k - transfer !== each) return 'equalize half';
+      return '';
+    }
+  });
+}
+
+function buildConstant(tier) {
+  for (var attempt = 0; attempt < 50; attempt++) {
+    var corps = pickCorps(2);
+    var a = randInt(1, 6), b = randInt(1, 7);
+    var g = gcd(a, b); a /= g; b /= g;
+    if (a === b) continue;
+    var c = randInt(1, 5), d = randInt(2, 7);
+    g = gcd(c, d); c /= g; d /= g;
+    var m = randInt(tier === 'extreme' ? 4 : 3, tier === 'extreme' ? 12 : 9);
+    var made = makeConstant(corps[0], corps[1], a, b, c, d, m);
+    if (made) return made;
+  }
+  return makeConstant(CORPS[0], CORPS[1], 3, 5, 1, 2, 12);
+}
+function makeConstant(A, B, a, b, c, d, m) {
+  var beforeUnits = a + b;
+  var afterUnits = c + d;
+  if (beforeUnits === afterUnits) return null;
+  var L = lcm(beforeUnits, afterUnits);
+  if (L > 48 || L < 6) return null;
+  var sb = L / beforeUnits;
+  var sa = L / afterUnits;
+  var beforeA = a * sb;
+  var beforeB = b * sb;
+  var afterA = c * sa;
+  var afterB = d * sa;
+  var gap = beforeA - afterA;
+  if (gap <= 0 || afterB - beforeB !== gap) return null;
+  var transfer = gap * m;
+  var origA = beforeA * m;
+  var origB = beforeB * m;
+  var total = L * m;
+  if (transfer < 4 || origA > 420 || total > 520) return null;
+  var aligned = beforeA + ' : ' + beforeB + ' → ' + afterA + ' : ' + afterB;
+  var unscaled = a + ' : ' + b + ' → ' + c + ' : ' + d;
+  var worked = 'Internal transfers do NOT change the TOTAL! Scale ' + beforeUnits + ' units and ' + afterUnits + ' units to their LCM (' + L + ' units): ' + aligned + ', so 1 unit = ' + m + '. ' + A.short + ' started with ' + origA + '.';
+  return makePuzzle({
+    kind: 'constant',
+    badge: 'CONSTANT TOTAL',
+    prompt: A.short + ' : ' + B.short + ' = ' + a + ' : ' + b + '. ' + A.short + ' gives ' + B.short + ' ' + transfer + ' troops. The ratio becomes ' + c + ' : ' + d + ' and the total stays the same. Lock the aligned units, then ' + A.short + "'s original troops.",
+    worked: worked,
+    a1: aligned,
+    a2: troops(origA),
+    t1: [
+      { text: unscaled, tip: worked },
+      { text: beforeA + ' : ' + beforeB + ' → ' + c + ' : ' + d, tip: 'Scale BOTH ratios so the totals match. ' + afterUnits + ' units must also become ' + L + ' units: ' + afterA + ' : ' + afterB + '.' },
+      { text: afterA + ' : ' + afterB + ' → ' + beforeA + ' : ' + beforeB, tip: 'Keep before on the left and after on the right. The transfer is the drop in ' + A.short + "'s units." }
+    ],
+    t2: [
+      { text: troops(origA - transfer), tip: 'That is ' + A.short + ' after the gift. The original strength is ' + beforeA + ' aligned units × ' + m + '.' },
+      { text: troops(origB), tip: 'That is ' + B.short + ' at the start (' + beforeB + ' units). ' + A.short + ' had ' + beforeA + ' units.' },
+      { text: troops(a * transfer), tip: 'The transfer is ' + gap + ' aligned units, not 1 of the original ' + a + ' : ' + b + ' units. 1 aligned unit = ' + m + '.' }
+    ],
+    groups: [
+      { title: 'BEFORE ' + a + ' : ' + b, bars: [bar(A, a), bar(B, b)] },
+      { title: 'AFTER ' + c + ' : ' + d, bars: [bar(A, c), bar(B, d)] }
+    ],
+    unified: [
+      { title: 'ALIGNED BEFORE ' + beforeA + ' : ' + beforeB, bars: [bar(A, beforeA), bar(B, beforeB)] },
+      { title: 'ALIGNED AFTER ' + afterA + ' : ' + afterB, bars: [bar(A, afterA), bar(B, afterB)] }
+    ],
+    table: { headers: ['Stage', A.short, B.short], rows: [
+      { cells: ['Before', a + 'u', b + 'u'] },
+      { cells: ['After', c + 'u', d + 'u'] },
+      { cells: ['Total', beforeUnits + 'u', afterUnits + 'u'] }
+    ] },
+    tableAfter: { headers: ['Aligned', A.short, B.short], rows: [
+      { cells: ['Before', beforeA + 'u', beforeB + 'u'] },
+      { cells: ['After', afterA + 'u', afterB + 'u'] },
+      { cells: ['Total', L + 'u', L + 'u'] }
+    ] },
+    sectors: [sector(A), sector(B)],
+    check: function () {
+      if (beforeA + beforeB !== afterA + afterB) return 'constant total';
+      if ((beforeA - afterA) * m !== transfer) return 'constant gift';
+      if (origA + origB !== total) return 'constant sum';
+      return '';
+    }
+  });
+}
+
+function buildUnchanged(tier) {
+  for (var attempt = 0; attempt < 40; attempt++) {
+    var corps = pickCorps(2);
+    var Ub = randInt(2, 6), Cb = randInt(2, 8);
+    var g = gcd(Ub, Cb); Ub /= g; Cb /= g;
+    var Ua = randInt(1, 6), Ca = randInt(1, 8);
+    g = gcd(Ua, Ca); Ua /= g; Ca /= g;
+    var k = randInt(unitSpan(tier)[0], Math.min(unitSpan(tier)[1], 12));
+    var made = makeUnchanged(corps[0], corps[1], Ub, Cb, Ua, Ca, k);
+    if (made) return made;
+  }
+  return makeUnchanged(CORPS[1], CORPS[2], 4, 5, 4, 3, 10);
+}
+function makeUnchanged(C, U, Ub, Cb, Ua, Ca, k) {
+  var L = lcm(Ub, Ua);
+  if (L > 18) return null;
+  var cBefore = Cb * (L / Ub);
+  var cAfter = Ca * (L / Ua);
+  var delta = cBefore - cAfter;
+  if (Math.abs(delta) < 2) return null;
+  var moved = Math.abs(delta) * k;
+  var uCount = L * k;
+  var cCount = cBefore * k;
+  if (uCount > 360 || cCount > 360 || moved > 240 || uCount === moved) return null;
+  var leaving = delta > 0;
+  var motion = leaving
+    ? (moved + ' ' + C.short + ' troops leave')
+    : (moved + ' ' + C.short + ' troops arrive');
+  var worked = U.short + ' does not change. Align ' + U.short + ' from ' + Ub + ' and ' + Ua + ' to LCM ' + L + '. ' + C.short + ' moves from ' + cBefore + ' to ' + cAfter + ' units. The gap of ' + Math.abs(delta) + ' units is ' + moved + ' troops, so 1 unit = ' + k + '. ' + U.short + ' = ' + uCount + '.';
+  return makePuzzle({
+    kind: 'unchanged',
+    badge: 'ONE UNCHANGED',
+    prompt: C.short + ' : ' + U.short + ' = ' + Cb + ' : ' + Ub + '. ' + motion + '. ' + U.short + ' stays the same, and the ratio becomes ' + Ca + ' : ' + Ua + '. Lock 1 unit, then deploy ' + U.short + '.',
+    worked: worked,
+    a1: '1 unit = ' + k,
+    a2: troops(uCount),
+    t1: [
+      { text: '1 unit = ' + moved, tip: 'The troop movement is ' + Math.abs(delta) + ' aligned units, not 1 unit. ' + moved + ' ÷ ' + Math.abs(delta) + ' = ' + k + '.' },
+      { text: '1 unit = ' + uCount, tip: uCount + ' is all of ' + U.short + ' after the units are aligned (' + L + ' units).' },
+      { text: '1 unit = ' + (moved / Math.max(Cb, 1)), tip: 'Divide the movement by the aligned gap (' + Math.abs(delta) + ' units), not by the first ratio part.' }
+    ],
+    t2: [
+      { text: troops(cCount), tip: 'That is ' + C.short + ' at the start. ' + U.short + ' is the unchanged side: ' + L + ' × ' + k + '.' },
+      { text: troops(moved), tip: moved + ' is only the transfer. ' + U.short + ' never gave those troops away.' },
+      { text: troops(Math.abs(cAfter * k)), tip: 'That counts ' + C.short + ' after the change. The question asks for ' + U.short + '.' }
+    ],
+    groups: [
+      { title: 'BEFORE ' + Cb + ' : ' + Ub, bars: [bar(C, Cb), bar(U, Ub)] },
+      { title: 'AFTER ' + Ca + ' : ' + Ua + '  ·  ' + U.short.toUpperCase() + ' FIXED', bars: [bar(C, Ca), bar(U, Ua)] }
+    ],
+    unified: [
+      { title: 'ALIGNED — ' + U.short.toUpperCase() + ' STAYS ' + L + ' UNITS', bars: [bar(C, cBefore), bar(U, L)] },
+      { title: 'AFTER THE CHANGE', bars: [bar(C, cAfter), bar(U, L)] }
+    ],
+    table: { headers: ['Stage', C.short, U.short], rows: [
+      { cells: ['Before', Cb + 'u', Ub + 'u'] },
+      { cells: ['Change', leaving ? '−' + moved : '+' + moved, 'unchanged'] },
+      { cells: ['After', Ca + 'u', Ua + 'u'] }
+    ] },
+    sectors: [sector(C), sector(U)],
+    check: function () {
+      if (cBefore * k - (leaving ? moved : -moved) !== cAfter * k) return 'unchanged gap';
+      if (uCount !== L * k) return 'unchanged side';
+      return '';
+    }
+  });
+}
+
+function buildBoth(tier) {
+  for (var attempt = 0; attempt < 60; attempt++) {
+    var corps = pickCorps(2);
+    var a = randInt(2, 8), b = randInt(1, 6);
+    var g = gcd(a, b); a /= g; b /= g;
+    var u = randInt(tier === 'extreme' ? 3 : 2, tier === 'extreme' ? 10 : 8);
+    var changeA = randInt(1, 8);
+    var changeB = -randInt(1, 8);
+    if (Math.random() < 0.5) {
+      changeA = -randInt(1, 6);
+      changeB = randInt(1, 8);
+    }
+    var made = makeBoth(corps[0], corps[1], a, b, u, changeA, changeB);
+    if (made) return made;
+  }
+  return makeBoth(CORPS[0], CORPS[1], 5, 3, 4, 4, -4);
+}
+function signedTerm(units, change) {
+  if (change > 0) return units + 'u + ' + change;
+  if (change < 0) return units + 'u − ' + (-change);
+  return units + 'u';
+}
+function movePhrase(change, name) {
+  if (change > 0) return change + ' ' + name + ' troops arrive';
+  return (-change) + ' ' + name + ' troops leave';
+}
+function makeBoth(A, B, a, b, u, changeA, changeB) {
+  if (!changeA || !changeB || (changeA > 0 && changeB > 0) || (changeA < 0 && changeB < 0)) return null;
+  var beforeA = a * u;
+  var beforeB = b * u;
+  var afterA = beforeA + changeA;
+  var afterB = beforeB + changeB;
+  if (afterA <= 0 || afterB <= 0 || beforeA + beforeB > 400) return null;
+  var g = gcd(afterA, afterB);
+  var c = afterA / g;
+  var d = afterB / g;
+  if (c > 14 || d > 14 || (c === a && d === b)) return null;
+  var coef = d * a - c * b;
+  var rhs = c * changeB - d * changeA;
+  if (!coef || rhs % coef !== 0 || rhs / coef !== u) return null;
+  var total = beforeA + beforeB;
+  var worked = 'Both sides change. (' + signedTerm(a, changeA) + ') / (' + signedTerm(b, changeB) + ') = ' + c + '/' + d + '. Cross-multiply: ' + d + '(' + signedTerm(a, changeA) + ') = ' + c + '(' + signedTerm(b, changeB) + '). Then 1 unit = ' + u + '. Total at first = ' + total + '.';
+  var traps2 = [
+    { text: troops(beforeA), tip: beforeA + ' is only ' + A.short + '. Add ' + B.short + ' (' + beforeB + ') for the first total.' },
+    { text: troops(beforeB), tip: beforeB + ' is only ' + B.short + '. The first total is ' + beforeA + ' + ' + beforeB + '.' },
+    { text: troops(afterA), tip: afterA + ' is ' + A.short + ' after the change, not the starting total.' }
+  ];
+  if (afterA + afterB !== total) {
+    traps2.push({ text: troops(afterA + afterB), tip: 'That is the total after both changes. The question asks for the total at first.' });
+  }
+  return makePuzzle({
+    kind: 'both',
+    badge: 'BOTH CHANGED',
+    prompt: A.short + ' : ' + B.short + ' = ' + a + ' : ' + b + '. ' + movePhrase(changeA, A.short) + ' and ' + movePhrase(changeB, B.short) + '. The ratio becomes ' + c + ' : ' + d + '. Lock 1 unit, then deploy the total at first.',
+    worked: worked,
+    a1: '1 unit = ' + u,
+    a2: troops(total),
+    t1: [
+      { text: '1 unit = ' + (Math.abs(changeA) + Math.abs(changeB)), tip: worked },
+      { text: '1 unit = ' + Math.abs(changeA - changeB), tip: 'Adding or subtracting the changes skips the ratio equation. Cross-multiply to find the unit.' },
+      { text: '1 unit = ' + (u + Math.abs(changeA)), tip: worked }
+    ],
+    t2: traps2,
+    groups: [{ title: 'BEFORE ' + a + ' : ' + b, bars: [bar(A, a), bar(B, b)] }],
+    table: { headers: ['Stage', A.short, B.short], rows: [
+      { cells: ['Before', a + 'u', b + 'u'] },
+      { cells: ['Change', (changeA > 0 ? '+' : '−') + Math.abs(changeA), (changeB > 0 ? '+' : '−') + Math.abs(changeB)] },
+      { cells: ['After', c + (c === 1 ? ' part' : ' parts'), d + (d === 1 ? ' part' : ' parts')] }
+    ] },
+    sectors: [sector(A), sector(B)],
+    check: function () {
+      if (afterA / afterB !== c / d) return 'both ratio';
+      if ((a + b) * u !== total) return 'both total';
+      return '';
+    }
+  });
+}
+
+function buildGive(tier) {
+  for (var attempt = 0; attempt < 30; attempt++) {
+    var corps = pickCorps(2);
+    var f = [2, 3, 4, 5][randInt(0, 3)];
+    var other = randInt(1, 8);
+    var k = randInt(unitSpan(tier)[0], Math.min(12, unitSpan(tier)[1]));
+    var made = makeGive(corps[0], corps[1], f, other, k);
+    if (made) return made;
+  }
+  return makeGive(CORPS[2], CORPS[3], 4, 5, 8);
+}
+function makeGive(A, B, f, other, k) {
+  if (f < 2 || other < 1) return null;
+  var g = gcd(f, other);
+  var showA = f / g;
+  var showB = other / g;
+  if (showA === showB) return null;
+  var give = k * g;
+  var beforeA = f * k;
+  var beforeB = other * k;
+  if (give * f / g !== beforeA) return null;
+  var afterA = beforeA - give;
+  var afterB = beforeB + give;
+  if (afterA <= 0 || afterB === beforeA) return null;
+  var g2 = gcd(afterA, afterB);
+  var left = afterA / g2;
+  var right = afterB / g2;
+  if (left > 18 || right > 24) return null;
+  if (left === showA && right === showB) return null;
+  var worked = A.short + ' has ' + f + ' internal units and gives 1/' + f + ' of them (' + give + ' troops). ' + A.short + ' keeps ' + (beforeA - give) + ' and ' + B.short + ' becomes ' + afterB + '. Simplest after ratio = ' + left + ' : ' + right + '.';
+  return makePuzzle({
+    kind: 'give',
+    badge: 'BOTH CHANGED',
+    prompt: A.short + ' : ' + B.short + ' = ' + showA + ' : ' + showB + '. ' + A.short + ' transfers 1/' + f + ' of its troops to ' + B.short + '. ' + A.short + ' started with ' + troops(beforeA) + '. Lock the simplest after ratio ' + A.short + ' : ' + B.short + ', then deploy ' + B.short + "'s new strength.",
+    worked: worked,
+    a1: ratioText([left, right]),
+    a2: troops(afterB),
+    t1: [
+      { text: ratioText([showA, showB]), tip: 'The ratio changes because troops move. ' + A.short + ' keeps ' + (f - 1) + '/' + f + ' of its troops, and ' + B.short + ' receives the gift.' },
+      { text: ratioText([Math.max(1, showA - 1), showB]), tip: 'Giving 1/' + f + ' is not the same as subtracting 1 from the ratio part unless the part is exactly ' + f + ' and you also add that gift to ' + B.short + '.' },
+      { text: ratioText([afterA / gcd(afterA, afterB) === left ? afterA : left, afterB]), tip: 'Write the simplest after ratio. Divide ' + afterA + ' : ' + afterB + ' by ' + g2 + '.' }
+    ],
+    t2: [
+      { text: troops(beforeB), tip: beforeB + ' is ' + B.short + ' before the gift. Add the ' + give + ' troops received.' },
+      { text: troops(afterA), tip: afterA + ' is ' + A.short + ' after giving troops away. ' + B.short + ' now has ' + afterB + '.' },
+      { text: troops(beforeA), tip: 'That is ' + A.short + "'s starting strength, which was given." }
+    ],
+    groups: [{ title: 'BEFORE ' + showA + ' : ' + showB, bars: [bar(A, showA), bar(B, showB)] }],
+    unified: [{ title: 'AFTER ' + left + ' : ' + right, bars: [bar(A, left), bar(B, right)] }],
+    table: { headers: ['Stage', A.short, B.short], rows: [
+      { cells: ['Before', showA + 'u', showB + 'u'] },
+      { cells: ['Transfer', 'gives 1/' + f, 'receives it'] },
+      { cells: ['After', '?', '?'] }
+    ] },
+    sectors: [sector(A), sector(B)],
+    check: function () {
+      if (give * f !== beforeA * (f / showA) / (f / showA)) return '';
+      if (afterA + afterB !== beforeA + beforeB) return 'give total';
+      if (afterB - beforeB !== give) return 'give gift';
+      if (left / right !== afterA / afterB) return 'give ratio';
+      return '';
+    }
+  });
+}
+
+var BUILD = {
+  direct2: buildDirect2,
+  direct3: buildDirect3,
+  perimeter: buildPerimeter,
+  fraction: buildFraction,
+  repeated: buildRepeated,
+  grouped: buildGrouped,
+  overlap: function () { return buildOverlap(); },
+  equalize: buildEqualize,
+  constant: buildConstant,
+  unchanged: buildUnchanged,
+  both: buildBoth,
+  give: buildGive
+};
+
+function kindFor(tier, wave) {
+  if (tier === 'extreme' && wave === 6 && Math.random() < 0.5) return 'give';
+  return PLAN[tier][wave];
+}
+function makeMission(tier, wave) {
+  var kind = kindFor(tier, wave);
+  var last = null;
+  for (var i = 0; i < 28; i++) {
+    var q = BUILD[kind](tier);
+    if (!q || !validPuzzle(q)) continue;
+    last = q;
+    if (memory.sigs.indexOf(q.sig) !== -1) continue;
+    memory.sigs.push(q.sig);
+    if (memory.sigs.length > 8) memory.sigs.shift();
+    return q;
+  }
+  if (last) {
+    memory.sigs.push(last.sig);
+    if (memory.sigs.length > 8) memory.sigs.shift();
+    return last;
+  }
+  return buildDirect2(tier);
+}
+function copyCard(card) {
+  return { text: card.text, correct: !!card.correct, tip: card.tip, state: 'idle' };
+}
+function announce(text) {
+  var el = document.getElementById('live');
+  if (el) el.textContent = text;
+}
+function coopActor() {
+  var n = game.players;
+  if (n < 2) return 0;
+  if (n === 2) return game.step === 1 ? (game.wave % 2) : ((game.wave + 1) % 2);
+  var lead = game.wave % 3;
+  return game.step === 1 ? lead : (lead + 1) % 3;
+}
+function canControl(i) {
+  if (game.screen !== 'play' || game.phase !== 'play') return false;
+  if (game.mode === 'solo') return i === 0;
+  if (game.mode === 'coop') return i === coopActor();
+  return i < game.players && game.duelLives[i] > 0 && game.duelStun[i] <= 0;
+}
+function aliveCount() {
+  var n = 0;
+  for (var i = 0; i < game.players; i++) if (game.duelLives[i] > 0) n++;
+  return n;
+}
+function award(step, streak) {
+  var speed = Math.max(0, Math.round((Math.max(0, game.timeLeft) / game.timeMax) * (step === 2 ? 200 : 80)));
+  var base = step === 2 ? 400 : 200;
+  var mult = 1;
+  if (game.tier === 'extreme') {
+    if (streak >= 4) mult = 3;
+    else if (streak >= 2) mult = 2;
+  }
+  return { base: base, speed: speed, mult: mult, total: (base + speed) * mult };
+}
+function awardLabel(pay) {
+  var label = '+' + pay.base;
+  if (pay.speed) label += ' +' + pay.speed;
+  if (pay.mult > 1) label += ' ×' + pay.mult;
+  return label;
+}
+function burst(x, y, color) {
+  for (var i = 0; i < 16; i++) {
+    var ang = Math.random() * Math.PI * 2;
+    var sp = 30 + Math.random() * 150;
+    game.fx.push({ x: x, y: y, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, life: 0.45 + Math.random() * 0.25, color: color, r: 2 + Math.random() * 2 });
+  }
+}
+function floatText(label, x, y, color) {
+  game.floaters.push({ text: label, x: x, y: y, vy: -32, life: 1.15, color: color });
+}
+function cardAnchor(step, index) {
+  var rects = cardRects();
+  var row = game.mode === 'duel' ? step - 1 : 0;
+  for (var i = 0; i < rects.length; i++) {
+    if (rects[i].row === row && rects[i].i === index) return rects[i];
+  }
+  return { x: 640, y: 560, w: 40, h: 20 };
+}
+function present(q) {
+  game.puzzle = q;
+  game.cards1 = shuffle(q.step1.map(copyCard));
+  game.cards2 = shuffle(q.step2.map(copyCard));
+  game.step = 1;
+  game.phase = 'play';
+  game.phaseT = 0;
+  game.tip = '';
+  game.tipMode = '';
+  game.timeMax = TIME_MAX[game.tier];
+  game.timeLeft = game.timeMax;
+  game.cursor = [0, 0, 0];
+  game.duelStep = [1, 1, 1];
+  game.duelStun = [0, 0, 0];
+  game.roundWinner = -1;
+  game.transports = [];
+  game.lastAward = null;
+  sfxPing();
+  var who = game.mode === 'coop' ? P_NAME[coopActor()] + '. ' : '';
+  announce('Wave ' + (game.wave + 1) + ' of 8. ' + q.badge + '. ' + who + q.prompt);
+}
+function startGame() {
+  unlockAudio();
+  if (game.mode === 'solo') game.players = 1;
+  if (game.mode !== 'solo' && game.players < 2) game.players = 2;
+  game.screen = 'play';
+  game.wave = 0;
+  game.score = 0;
+  game.shields = 3;
+  game.streak = 0;
+  game.cleared = 0;
+  game.wrongs = 0;
+  game.won = false;
+  game.duelLives = [3, 3, 3];
+  game.duelStars = [0, 0, 0];
+  game.duelScore = [0, 0, 0];
+  game.duelStreak = [0, 0, 0];
+  game.fx = [];
+  game.floaters = [];
+  present(makeMission(game.tier, 0));
+  if (canvas) canvas.focus();
+}
+function endGame() {
+  game.screen = 'results';
+  game.phase = 'end';
+  game.won = game.mode === 'duel' ? game.wave >= 8 && aliveCount() > 0 : (game.wave >= 8 && game.shields > 0);
+  if (game.mode === 'solo' && game.score > memory.best) {
+    memory.best = game.score;
+    try { localStorage.setItem(BEST_KEY, String(memory.best)); } catch (err) { /* storage may be blocked */ }
+  }
+  if (game.won && game.cleared === 8) sfxWin();
+  else sfxRadio();
+  announce(game.won ? 'Campaign complete. Score ' + (game.mode === 'duel' ? 'by stars.' : game.score) : 'Campaign ended.');
+}
+function finishTip() {
+  if (game.tipMode === 'dead' || (game.mode !== 'duel' && game.shields <= 0 && game.tipMode !== 'retry')) {
+    endGame();
+    return;
+  }
+  if (game.tipMode === 'timeout') {
+    game.wave += 1;
+    if (game.wave >= 8 || (game.mode === 'duel' && aliveCount() === 0)) {
+      endGame();
+      return;
+    }
+    present(makeMission(game.tier, game.wave));
+    return;
+  }
+  game.phase = 'play';
+  game.tip = '';
+  game.tipMode = '';
+}
+function finishAdvance() {
+  game.step = 2;
+  game.phase = 'play';
+  game.cursor = [0, 0, 0];
+  announce('Step 2. Deploy the allocation. ' + (game.mode === 'coop' ? P_NAME[coopActor()] + ' has command.' : ''));
+}
+function finishDeploy() {
+  game.wave += 1;
+  if (game.wave >= 8 || (game.mode === 'duel' && aliveCount() === 0)) {
+    endGame();
+    return;
+  }
+  present(makeMission(game.tier, game.wave));
+}
+function onTimeout() {
+  if (!game.puzzle || game.phase !== 'play') return;
+  game.streak = 0;
+  game.tip = 'Window closed. ' + game.puzzle.worked;
+  game.phase = 'tip';
+  game.tipMode = 'timeout';
+  game.phaseT = game.mode === 'duel' ? 2.3 : 3.3;
+  if (game.mode !== 'duel') {
+    game.shields = Math.max(0, game.shields - 1);
+    if (game.shields <= 0) game.tipMode = 'timeout';
+  }
+  var cards = game.step === 1 ? game.cards1 : game.cards2;
+  cards.forEach(function (card) { if (card.correct) card.state = 'good'; });
+  sfxBuzz();
+  announce(game.tip);
+}
+function onCorrect(player, card, step, index) {
+  if (game.mode !== 'duel') card.state = 'good';
+  var streak = game.mode === 'duel' ? (game.duelStreak[player] += 1) : (game.streak += 1);
+  var pay = award(step, streak);
+  game.lastAward = pay;
+  var rect = cardAnchor(step, index);
+  floatText(awardLabel(pay), rect.x + rect.w / 2, rect.y + 28, '#f0c56a');
+  burst(rect.x + rect.w / 2, rect.y + rect.h / 2, P_COLOR[player]);
+  if (game.mode === 'duel') {
+    game.duelScore[player] += pay.total;
+    if (step === 1) {
+      game.duelStep[player] = 2;
+      game.tip = P_NAME[player] + ' locked the unit model. Race the dispatch.';
+      game.tipT = 1.3;
+      sfxLock();
+      return;
+    }
+    game.duelStars[player] += 1;
+    game.roundWinner = player;
+    game.phase = 'deploy';
+    game.phaseT = 1.5;
+    game.tip = P_NAME[player] + ' secures the sector. ' + game.puzzle.worked;
+    spawnTransports();
+    sfxRadio();
+    return;
+  }
+  game.score += pay.total;
+  if (step === 1) {
+    game.phase = 'advance';
+    game.phaseT = 0.62;
+    game.tip = 'Unit model locked. ' + card.text;
+    sfxLock();
+    return;
+  }
+  game.cleared += 1;
+  game.phase = 'deploy';
+  game.phaseT = 1.5;
+  game.tip = game.puzzle.worked;
+  spawnTransports();
+  sfxRadio();
+}
+function onWrong(player, card) {
+  game.shake = 0.34;
+  game.wrongs += 1;
+  sfxBuzz();
+  if (game.mode === 'duel') {
+    game.duelStreak[player] = 0;
+    game.duelLives[player] = Math.max(0, game.duelLives[player] - 1);
+    game.duelStun[player] = 1.5;
+    game.tip = P_NAME[player] + ' jammed. ' + card.tip;
+    game.tipT = 2.5;
+    announce(game.tip);
+    if (aliveCount() === 0) {
+      game.phase = 'tip';
+      game.tipMode = 'dead';
+      game.phaseT = 2.1;
+    }
+    return;
+  }
+  game.streak = 0;
+  game.shields = Math.max(0, game.shields - 1);
+  card.state = 'bad';
+  game.tip = card.tip;
+  game.phase = 'tip';
+  game.tipMode = game.shields <= 0 ? 'dead' : 'retry';
+  game.phaseT = 2.8;
+  announce(card.tip);
+}
+function submit(player, index) {
+  if (!canControl(player)) return;
+  if (index < 0 || index > 3) return;
+  var step = game.mode === 'duel' ? game.duelStep[player] : game.step;
+  var cards = step === 1 ? game.cards1 : game.cards2;
+  var card = cards[index];
+  if (!card || card.state === 'bad' || card.state === 'good') return;
+  game.cursor[player] = index;
+  if (card.correct) onCorrect(player, card, step, index);
+  else onWrong(player, card);
+}
+function spawnTransports() {
+  var sectors = game.puzzle.sectors;
+  game.transports = [];
+  for (var i = 0; i < sectors.length; i++) {
+    game.transports.push({ color: sectors[i].color, delay: i * 0.12 });
+  }
+}
+function moveCursor(player, dir) {
+  if (!canControl(player)) return;
+  game.cursor[player] = (game.cursor[player] + dir + 4) % 4;
+}
+function setPlayers(n) {
+  game.players = n;
+  if (n === 1) game.mode = 'solo';
+  else if (game.mode === 'solo') game.mode = 'coop';
+}
+function setTier(tier) { game.tier = tier; }
+function setMode(mode) {
+  game.mode = mode;
+  if (mode === 'solo') game.players = 1;
+  else if (game.players < 2) game.players = 2;
+}
+function activateTitle(id) {
+  unlockAudio();
+  if (id === 'p1') setPlayers(1);
+  else if (id === 'p2') setPlayers(2);
+  else if (id === 'p3') setPlayers(3);
+  else if (id === 'easy' || id === 'medium' || id === 'hard' || id === 'extreme') setTier(id);
+  else if (id === 'solo' || id === 'coop' || id === 'duel') setMode(id);
+  else if (id === 'start') startGame();
+  else if (id === 'mute') toggleMute();
+  if (id !== 'start') sfxPing();
+}
+function titleMove(dRow, dCol) {
+  if (dRow) {
+    game.focus.r = (game.focus.r + dRow + TITLE_GRID.length) % TITLE_GRID.length;
+    game.focus.c = Math.min(game.focus.c, TITLE_GRID[game.focus.r].length - 1);
+  }
+  if (dCol) {
+    var row = TITLE_GRID[game.focus.r];
+    game.focus.c = (game.focus.c + dCol + row.length) % row.length;
+  }
+}
+function titleActivate() {
+  activateTitle(TITLE_GRID[game.focus.r][game.focus.c]);
+}
+
+function metrics() {
+  if (game.mode === 'duel') {
+    return {
+      hud: { x: 12, y: 8, w: 1256, h: 48 },
+      brief: { x: 12, y: 62, w: 1256, h: 86 },
+      stage: { x: 12, y: 154, w: 1256, h: 176 },
+      cardH: 168,
+      rows: 2,
+      y0: 338,
+      gapY: 10
+    };
+  }
+  return {
+    hud: { x: 12, y: 8, w: 1256, h: 48 },
+    brief: { x: 12, y: 62, w: 1256, h: 112 },
+    stage: { x: 12, y: 182, w: 1256, h: 286 },
+    cardH: 214,
+    rows: 1,
+    y0: 478,
+    gapY: 10
+  };
+}
+function cardRects() {
+  var m = metrics();
+  var gap = 12;
+  var x0 = 16;
+  var w = (VW - 32 - 3 * gap) / 4;
+  var rects = [];
+  for (var row = 0; row < m.rows; row++) {
+    for (var i = 0; i < 4; i++) {
+      rects.push({
+        row: row,
+        i: i,
+        x: x0 + i * (w + gap),
+        y: m.y0 + row * (m.cardH + m.gapY),
+        w: w,
+        h: m.cardH
+      });
+    }
+  }
+  return rects;
+}
+function titleRects() {
+  var rects = [];
+  for (var i = 0; i < 3; i++) rects.push({ id: 'p' + (i + 1), x: 36 + i * 408, y: 128, w: 388, h: 58 });
+  var tiers = ['easy', 'medium', 'hard', 'extreme'];
+  for (var t = 0; t < 4; t++) rects.push({ id: tiers[t], x: 36 + t * 308, y: 214, w: 294, h: 86 });
+  var modes = ['solo', 'coop', 'duel'];
+  for (var m = 0; m < 3; m++) rects.push({ id: modes[m], x: 36 + m * 408, y: 328, w: 388, h: 62 });
+  rects.push({ id: 'start', x: 36, y: 408, w: 760, h: 62 });
+  rects.push({ id: 'mute', x: 1148, y: 16, w: 116, h: 36 });
+  return rects;
+}
+function resultRects() {
+  return [
+    { id: 'again', x: 340, y: 628, w: 280, h: 64 },
+    { id: 'title', x: 660, y: 628, w: 280, h: 64 },
+    { id: 'mute', x: 1148, y: 16, w: 116, h: 36 }
+  ];
+}
+function muteRect() { return { x: 1148, y: 16, w: 116, h: 36 }; }
+function hit(r, p) { return !!r && p.x >= r.x && p.y >= r.y && p.x <= r.x + r.w && p.y <= r.y + r.h; }
+function toVirtual(e) {
+  var rect = canvas.getBoundingClientRect();
+  return { x: (e.clientX - rect.left) * VW / rect.width, y: (e.clientY - rect.top) * VH / rect.height };
+}
+function pointerDown(p) {
+  unlockAudio();
+  if (hit(muteRect(), p) && game.screen !== 'title' && game.screen !== 'results') {
+    toggleMute();
+    return;
+  }
+  if (game.screen === 'title') {
+    var titles = titleRects();
+    for (var i = 0; i < titles.length; i++) if (hit(titles[i], p)) { activateTitle(titles[i].id); return; }
+    return;
+  }
+  if (game.screen === 'results') {
+    var results = resultRects();
+    for (var j = 0; j < results.length; j++) {
+      if (!hit(results[j], p)) continue;
+      if (results[j].id === 'again') startGame();
+      else if (results[j].id === 'title') game.screen = 'title';
+      else toggleMute();
+      return;
+    }
+    return;
+  }
+  var rects = cardRects();
+  for (var c = 0; c < rects.length; c++) {
+    if (!hit(rects[c], p)) continue;
+    if (game.mode === 'duel' && game.duelStep[0] !== rects[c].row + 1) return;
+    submit(0, rects[c].i);
+    return;
+  }
+}
+function pointerMove(p) {
+  game.hover = -1;
+  game.hoverRow = -1;
+  if (game.screen !== 'play') return;
+  var rects = cardRects();
+  for (var i = 0; i < rects.length; i++) {
+    if (hit(rects[i], p)) {
+      game.hover = rects[i].i;
+      game.hoverRow = rects[i].row;
+    }
+  }
+}
+function onKey(e) {
+  var code = e.code;
+  var map = ['Space', 'Enter', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Numpad1', 'Numpad2', 'Numpad3', 'Numpad4', 'KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyU', 'KeyI', 'KeyO', 'KeyP', 'KeyM'];
+  if (map.indexOf(code) !== -1) e.preventDefault();
+  if (e.repeat && code !== 'ArrowLeft' && code !== 'ArrowRight' && code !== 'ArrowUp' && code !== 'ArrowDown') return;
+  unlockAudio();
+  if (code === 'KeyM') { toggleMute(); return; }
+  if (game.screen === 'title') {
+    if (code === 'ArrowUp') titleMove(-1, 0);
+    else if (code === 'ArrowDown') titleMove(1, 0);
+    else if (code === 'ArrowLeft') titleMove(0, -1);
+    else if (code === 'ArrowRight') titleMove(0, 1);
+    else if (code === 'Enter' || code === 'Space') titleActivate();
+    return;
+  }
+  if (game.screen === 'results') {
+    if (code === 'ArrowLeft' || code === 'ArrowRight') game.resultFocus = game.resultFocus ? 0 : 1;
+    else if (code === 'Enter' || code === 'Space') {
+      if (game.resultFocus === 0) startGame();
+      else game.screen = 'title';
+    }
+    return;
+  }
+  var padsKeys = [
+    { Digit1: 0, Numpad1: 0, Digit2: 1, Numpad2: 1, Digit3: 2, Numpad3: 2, Digit4: 3, Numpad4: 3 },
+    { KeyQ: 0, KeyW: 1, KeyE: 2, KeyR: 3 },
+    { KeyU: 0, KeyI: 1, KeyO: 2, KeyP: 3 }
+  ];
+  for (var p = 0; p < 3; p++) {
+    if (padsKeys[p][code] !== undefined) submit(p, padsKeys[p][code]);
+  }
+  if (code === 'ArrowLeft') moveCursor(0, -1);
+  else if (code === 'ArrowRight') moveCursor(0, 1);
+  else if ((code === 'Enter' || code === 'Space') && canControl(0)) submit(0, game.cursor[0]);
+}
+function pollPads() {
+  var list = [];
+  try { list = navigator.getGamepads ? navigator.getGamepads() : []; } catch (err) { list = []; }
+  for (var i = 0; i < 3; i++) {
+    var gp = list && list[i];
+    game.padOn[i] = !!(gp && gp.connected);
+    if (!gp) continue;
+    var ax = gp.axes && gp.axes[0] ? gp.axes[0] : 0;
+    var ay = gp.axes && gp.axes[1] ? gp.axes[1] : 0;
+    var left = (gp.buttons[14] && gp.buttons[14].pressed) || ax < -0.55;
+    var right = (gp.buttons[15] && gp.buttons[15].pressed) || ax > 0.55;
+    var up = (gp.buttons[12] && gp.buttons[12].pressed) || ay < -0.55;
+    var down = (gp.buttons[13] && gp.buttons[13].pressed) || ay > 0.55;
+    var a = gp.buttons[0] && gp.buttons[0].pressed;
+    var mem = padMem[i];
+    if (a && !mem.a) {
+      unlockAudio();
+      if (game.screen === 'title' && i === 0) titleActivate();
+      else if (game.screen === 'results' && i === 0) {
+        if (game.resultFocus === 0) startGame();
+        else game.screen = 'title';
+      } else submit(i, game.cursor[i]);
+    }
+    if (left && !mem.left) {
+      if (game.screen === 'title' && i === 0) titleMove(0, -1);
+      else if (game.screen === 'results' && i === 0) game.resultFocus = 0;
+      else moveCursor(i, -1);
+    }
+    if (right && !mem.right) {
+      if (game.screen === 'title' && i === 0) titleMove(0, 1);
+      else if (game.screen === 'results' && i === 0) game.resultFocus = 1;
+      else moveCursor(i, 1);
+    }
+    if (up && !mem.up && game.screen === 'title' && i === 0) titleMove(-1, 0);
+    if (down && !mem.down && game.screen === 'title' && i === 0) titleMove(1, 0);
+    mem.left = left;
+    mem.right = right;
+    mem.up = up;
+    mem.down = down;
+    mem.a = a;
+  }
+}
+function update(dt) {
+  game.clock += dt;
+  pumpMusic();
+  pollPads();
+  if (game.shake > 0) game.shake = Math.max(0, game.shake - dt);
+  for (var i = 0; i < game.duelStun.length; i++) {
+    if (game.duelStun[i] > 0) game.duelStun[i] = Math.max(0, game.duelStun[i] - dt);
+  }
+  if (game.tipT > 0) {
+    game.tipT -= dt;
+    if (game.tipT <= 0 && game.phase === 'play') game.tip = '';
+  }
+  game.fx = game.fx.filter(function (p) {
+    p.life -= dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vy += 20 * dt;
+    return p.life > 0;
+  });
+  game.floaters = game.floaters.filter(function (f) {
+    f.life -= dt;
+    f.y += f.vy * dt;
+    return f.life > 0;
+  });
+  if (game.screen !== 'play') return;
+  if (game.phase === 'play') {
+    game.timeLeft -= dt;
+    if (game.timeLeft <= 0) {
+      game.timeLeft = 0;
+      onTimeout();
+    }
+  } else if (game.phase === 'advance') {
+    game.phaseT -= dt;
+    if (game.phaseT <= 0) finishAdvance();
+  } else if (game.phase === 'tip') {
+    game.phaseT -= dt;
+    if (game.phaseT <= 0) finishTip();
+  } else if (game.phase === 'deploy') {
+    game.phaseT -= dt;
+    if (game.phaseT <= 0) finishDeploy();
+  }
+}
+
+function roundRect(x, y, w, h, r) {
+  var rr = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+function panel(x, y, w, h, fill, stroke) {
+  roundRect(x, y, w, h, 14);
+  ctx.fillStyle = fill || 'rgba(10, 22, 40, 0.94)';
+  ctx.fill();
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = stroke || 'rgba(126, 231, 255, 0.38)';
+  ctx.stroke();
+}
+function wrapLines(str, maxWidth) {
+  var words = String(str).split(' ');
+  var lines = [];
+  var line = '';
+  for (var i = 0; i < words.length; i++) {
+    var trial = line ? line + ' ' + words[i] : words[i];
+    if (ctx.measureText(trial).width > maxWidth && line) {
+      lines.push(line);
+      line = words[i];
+    } else line = trial;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+function drawLines(lines, x, y, size, color, align, leading) {
+  ctx.fillStyle = color;
+  ctx.textAlign = align || 'left';
+  ctx.textBaseline = 'middle';
+  ctx.font = '700 ' + size + 'px "Avenir Next", "Trebuchet MS", sans-serif';
+  for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], x, y + i * (leading || size + 6));
+}
+function drawBackdrop() {
+  var g = ctx.createLinearGradient(0, 0, 0, VH);
+  g.addColorStop(0, '#10243d');
+  g.addColorStop(0.55, '#0b172b');
+  g.addColorStop(1, '#070d18');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, VW, VH);
+  ctx.save();
+  ctx.strokeStyle = 'rgba(126, 231, 255, 0.045)';
+  ctx.lineWidth = 1;
+  for (var x = 0; x <= VW; x += 40) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, VH);
+    ctx.stroke();
+  }
+  for (var y = 0; y <= VH; y += 40) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(VW, y);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+function chip(x, y, w, h, label, accent) {
+  roundRect(x, y, w, h, 10);
+  ctx.fillStyle = '#0d1b2e';
+  ctx.fill();
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = accent || 'rgba(240, 197, 106, 0.7)';
+  ctx.stroke();
+  ctx.font = '800 13px "Avenir Next", "Trebuchet MS", sans-serif';
+  ctx.fillStyle = '#f4f7ff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, x + w / 2, y + h / 2);
+}
+function drawShield(x, y, on) {
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + 16, y);
+  ctx.lineTo(x + 16, y + 10);
+  ctx.quadraticCurveTo(x + 8, y + 22, x, y + 10);
+  ctx.closePath();
+  ctx.fillStyle = on ? '#ff5d6c' : '#243246';
+  ctx.fill();
+  ctx.strokeStyle = on ? '#ffd0d6' : '#415068';
+  ctx.stroke();
+}
+function drawStar(x, y, on) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.beginPath();
+  for (var i = 0; i < 5; i++) {
+    var ang = -Math.PI / 2 + i * Math.PI * 2 / 5;
+    var rad = i % 2 === 0 ? 7 : 3.2;
+    ctx.lineTo(Math.cos(ang) * rad, Math.sin(ang) * rad);
+  }
+  ctx.closePath();
+  ctx.fillStyle = on ? '#f0c56a' : '#314158';
+  ctx.fill();
+  ctx.restore();
+}
+function drawMute(rect) {
+  chip(rect.x, rect.y, rect.w, rect.h, memory.muted ? 'MUTED' : 'SOUND', memory.muted ? '#ff5d6c' : '#7ee7ff');
+}
+function drawHud() {
+  var m = metrics();
+  panel(m.hud.x, m.hud.y, m.hud.w, m.hud.h, 'rgba(8, 16, 30, 0.94)', 'rgba(240, 197, 106, 0.45)');
+  var y = m.hud.y + 6;
+  var h = 36;
+  var modeLabel = game.mode === 'solo' ? 'SOLO' : game.mode === 'coop' ? 'CO-OP' : 'DUEL';
+  chip(24, y, 84, h, modeLabel, P_COLOR[0]);
+  chip(116, y, 92, h, TIER_NAME[game.tier], '#f0c56a');
+  chip(216, y, 118, h, 'WAVE ' + Math.min(8, game.wave + 1) + '/8', '#7ee7ff');
+  if (game.mode === 'duel') {
+    var x = 346;
+    for (var p = 0; p < game.players; p++) {
+      roundRect(x, y, 200, h, 10);
+      ctx.fillStyle = '#0d1b2e';
+      ctx.fill();
+      ctx.strokeStyle = P_COLOR[p];
+      ctx.stroke();
+      ctx.font = '800 12px "Avenir Next", "Trebuchet MS", sans-serif';
+      ctx.fillStyle = P_COLOR[p];
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('P' + (p + 1), x + 8, y + 18);
+      drawStar(x + 46, y + 18, game.duelStars[p] > 0);
+      ctx.fillStyle = '#f4f7ff';
+      ctx.fillText(String(game.duelStars[p]), x + 58, y + 18);
+      for (var heart = 0; heart < 3; heart++) drawShield(x + 86 + heart * 20, y + 8, heart < game.duelLives[p]);
+      if (game.tier === 'extreme' && game.duelStreak[p] >= 2) {
+        ctx.fillStyle = '#f0c56a';
+        ctx.fillText(game.duelStreak[p] >= 4 ? '3×' : '2×', x + 168, y + 18);
+      }
+      if (game.duelStun[p] > 0) {
+        ctx.fillStyle = 'rgba(255, 80, 90, 0.22)';
+        roundRect(x, y, 200, h, 10);
+        ctx.fill();
+      }
+      x += 208;
+    }
+  } else {
+    var scoreLabel = (game.mode === 'coop' ? 'TEAM ' : 'SCORE ') + game.score;
+    if (game.tier === 'extreme' && game.streak >= 2) scoreLabel += game.streak >= 4 ? '  3×' : '  2×';
+    chip(346, y, 188, h, scoreLabel, '#f0c56a');
+    roundRect(544, y, 132, h, 10);
+    ctx.fillStyle = '#0d1b2e';
+    ctx.fill();
+    ctx.strokeStyle = '#ff5d6c';
+    ctx.stroke();
+    ctx.font = '800 11px "Avenir Next", "Trebuchet MS", sans-serif';
+    ctx.fillStyle = '#ffd0d6';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(game.mode === 'coop' ? 'TEAM' : 'SHIELDS', 552, y + 18);
+    for (var s = 0; s < 3; s++) drawShield(602 + s * 22, y + 8, s < game.shields);
+  }
+  var frac = game.timeMax ? Math.max(0, game.timeLeft / game.timeMax) : 0;
+  roundRect(980, y, 156, h, 10);
+  ctx.fillStyle = '#0d1b2e';
+  ctx.fill();
+  ctx.strokeStyle = frac < 0.2 ? '#ff5d6c' : '#7ee7ff';
+  ctx.stroke();
+  ctx.fillStyle = frac < 0.2 ? '#ff8b98' : '#d8fbff';
+  ctx.font = '800 16px "Avenir Next", "Trebuchet MS", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(Math.ceil(game.timeLeft) + 's', 1058, y + 15);
+  roundRect(992, y + 26, 132, 5, 2);
+  ctx.fillStyle = '#1c3048';
+  ctx.fill();
+  roundRect(992, y + 26, Math.max(4, 132 * frac), 5, 2);
+  ctx.fillStyle = frac < 0.2 ? '#ff5d6c' : '#7ee7ff';
+  ctx.fill();
+  drawMute(muteRect());
+}
+function modelRevealed() {
+  if (!game.puzzle) return false;
+  if (game.mode === 'duel') return game.phase === 'deploy';
+  return game.step === 2 || game.phase === 'advance' || game.phase === 'deploy';
+}
+function drawBrief() {
+  var m = metrics();
+  var q = game.puzzle;
+  panel(m.brief.x, m.brief.y, m.brief.w, m.brief.h);
+  ctx.font = '800 12px "Avenir Next", "Trebuchet MS", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#07101c';
+  roundRect(28, m.brief.y + 10, Math.min(250, 14 + q.badge.length * 8), 22, 8);
+  ctx.fillStyle = '#f0c56a';
+  ctx.fill();
+  ctx.fillStyle = '#07101c';
+  ctx.fillText(q.badge, 36, m.brief.y + 21);
+  var stepLabel;
+  if (game.mode === 'duel') stepLabel = 'RACE BOTH STEPS';
+  else stepLabel = game.step === 1 ? 'STEP 1 OF 2  ·  ALIGN UNITS & FIND 1 UNIT' : 'STEP 2 OF 2  ·  DEPLOY FORCES';
+  ctx.fillStyle = '#7ee7ff';
+  ctx.font = '800 13px "Avenir Next", "Trebuchet MS", sans-serif';
+  ctx.fillText(stepLabel, 300, m.brief.y + 21);
+  var role = '';
+  if (game.mode === 'coop') role = P_NAME[coopActor()];
+  else if (game.mode === 'duel') {
+    var bits = [];
+    for (var i = 0; i < game.players; i++) {
+      bits.push('P' + (i + 1) + (game.duelStep[i] === 1 ? ' MODEL' : ' DEPLOY') + (game.duelStun[i] > 0 ? ' JAM' : ''));
+    }
+    role = bits.join('   ');
+  }
+  ctx.fillStyle = game.mode === 'coop' ? P_COLOR[coopActor()] : '#d5e4f7';
+  ctx.textAlign = 'right';
+  ctx.fillText(role, 1248, m.brief.y + 21);
+  ctx.font = '700 16px "Avenir Next", "Trebuchet MS", sans-serif';
+  ctx.textAlign = 'left';
+  var lines = wrapLines(q.prompt, m.brief.w - 40);
+  var maxLines = game.mode === 'duel' ? 2 : 3;
+  drawLines(lines.slice(0, maxLines), 28, m.brief.y + 48, 16, '#f4f7ff', 'left', 22);
+}
+function drawSoldier(x, y, r, color, seed) {
+  var bob = Math.sin(game.clock * 2.6 + seed) * Math.min(1.3, r * 0.35);
+  var py = y + bob;
+  ctx.beginPath();
+  ctx.arc(x, py, r + 2.2, 0, Math.PI * 2);
+  ctx.fillStyle = color;
+  ctx.globalAlpha = 0.22;
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.beginPath();
+  ctx.arc(x, py, r, 0, Math.PI * 2);
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(x - r * 0.28, py - r * 0.32, Math.max(0.8, r * 0.34), 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(255,255,255,0.78)';
+  ctx.fill();
+}
+function drawDotRow(x, y, w, h, units, maxUnits, color, seed) {
+  var fit = Math.max(1, Math.floor(w / 9));
+  var scale = maxUnits > fit ? fit / maxUnits : 1;
+  var span = Math.max(1, Math.round(Math.max(maxUnits, 1) * scale));
+  var count = Math.max(0, Math.round(units * scale));
+  var gap = w / span;
+  var r = Math.max(2.2, Math.min(5.8, h * 0.36, gap * 0.34));
+  var cy = y + h / 2;
+  for (var i = 0; i < count; i++) {
+    drawSoldier(x + gap * (i + 0.5), cy, r, color, seed + i * 0.7);
+  }
+}
+function displayedGroups() {
+  if (!game.puzzle) return [];
+  if (modelRevealed() && game.puzzle.unified) return game.puzzle.unified;
+  return game.puzzle.groups || [];
+}
+function unitsNamed(name) {
+  var n = 0;
+  var groups = displayedGroups();
+  for (var g = 0; g < groups.length; g++) {
+    var bars = groups[g].bars || [];
+    for (var i = 0; i < bars.length; i++) {
+      if (bars[i].name === name) n = Math.max(n, bars[i].units);
+    }
+  }
+  return n;
+}
+function drawFormation(x, y, w, h, count, color, seed) {
+  var n = Math.max(1, Math.min(count || 1, 16));
+  var cols = Math.max(2, Math.min(n, Math.round(Math.sqrt(n * (w / Math.max(h, 1))))));
+  var rows = Math.ceil(n / cols);
+  var gapX = w / (cols + 0.4);
+  var gapY = h / (rows + 0.4);
+  var r = Math.max(2.2, Math.min(5.4, gapX * 0.28, gapY * 0.28));
+  var drawn = 0;
+  for (var row = 0; row < rows; row++) {
+    var inRow = Math.min(cols, n - drawn);
+    var rowW = inRow * gapX;
+    var x0 = x + (w - rowW) / 2 + gapX / 2;
+    for (var col = 0; col < inRow; col++) {
+      drawSoldier(x0 + col * gapX, y + gapY * (row + 0.7), r, color, seed + drawn);
+      drawn++;
+    }
+  }
+}
+function drawBars(area, groups) {
+  var count = groups.length;
+  var gap = 8;
+  var each = (area.h - gap * (count - 1)) / count;
+  for (var g = 0; g < count; g++) {
+    var group = groups[g];
+    var y = area.y + g * (each + gap);
+    ctx.font = '800 11px "Avenir Next", "Trebuchet MS", sans-serif';
+    ctx.fillStyle = '#9fb4cc';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(group.title, area.x, y + 10);
+    var maxU = 1;
+    for (var b = 0; b < group.bars.length; b++) maxU = Math.max(maxU, group.bars[b].units);
+    var rowH = Math.min(30, (each - 22) / group.bars.length);
+    for (var i = 0; i < group.bars.length; i++) {
+      var item = group.bars[i];
+      var by = y + 22 + i * rowH;
+      ctx.fillStyle = '#d5e4f7';
+      ctx.font = '700 12px "Avenir Next", "Trebuchet MS", sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(item.name, area.x, by + rowH * 0.45);
+      var xBar = area.x + 110;
+      var wMax = Math.max(40, area.w - 176);
+      var laneH = Math.max(10, rowH - 6);
+      var laneY = by + (rowH - laneH) / 2;
+      roundRect(xBar, laneY, wMax, laneH, laneH / 2);
+      ctx.fillStyle = 'rgba(126, 231, 255, 0.07)';
+      ctx.fill();
+      ctx.save();
+      ctx.beginPath();
+      roundRect(xBar, laneY, wMax, laneH, laneH / 2);
+      ctx.clip();
+      drawDotRow(xBar, laneY, wMax, laneH, item.units, maxU, item.color, g * 20 + i * 5);
+      ctx.restore();
+      ctx.fillStyle = '#f4f7ff';
+      ctx.textAlign = 'left';
+      ctx.fillText(item.label || (item.units + 'u'), xBar + wMax + 8, by + rowH * 0.45);
+    }
+  }
+}
+function drawTable(x, y, w, h, table) {
+  if (!table) return;
+  var cols = table.headers.length;
+  var rows = table.rows.length + 1;
+  var rh = Math.min(32, h / rows);
+  var cw = w / cols;
+  for (var r = 0; r < rows; r++) {
+    for (var c = 0; c < cols; c++) {
+      var label = r === 0 ? table.headers[c] : table.rows[r - 1].cells[c];
+      roundRect(x + c * cw + 2, y + r * rh + 2, cw - 4, rh - 4, 6);
+      ctx.fillStyle = r === 0 ? 'rgba(240, 197, 106, 0.16)' : 'rgba(8, 18, 32, 0.65)';
+      ctx.fill();
+      ctx.font = (r === 0 ? '800 ' : '700 ') + '12px "Avenir Next", "Trebuchet MS", sans-serif';
+      ctx.fillStyle = r === 0 ? '#f0c56a' : '#f4f7ff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(label), x + c * cw + cw / 2, y + r * rh + rh / 2);
+    }
+  }
+}
+function drawMap(area) {
+  panel(area.x, area.y, area.w, area.h, 'rgba(6, 16, 28, 0.92)', 'rgba(126, 231, 255, 0.45)');
+  ctx.save();
+  ctx.beginPath();
+  roundRect(area.x, area.y, area.w, area.h, 14);
+  ctx.clip();
+  ctx.strokeStyle = 'rgba(126, 231, 255, 0.08)';
+  for (var x = area.x; x < area.x + area.w; x += 18) {
+    ctx.beginPath();
+    ctx.moveTo(x, area.y);
+    ctx.lineTo(x, area.y + area.h);
+    ctx.stroke();
+  }
+  var scanY = area.y + ((game.clock * 36) % area.h);
+  ctx.fillStyle = 'rgba(126, 231, 255, 0.08)';
+  ctx.fillRect(area.x, scanY, area.w, 8);
+  ctx.restore();
+  ctx.font = '800 12px "Avenir Next", "Trebuchet MS", sans-serif';
+  ctx.fillStyle = '#7ee7ff';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('SECTOR MAP', area.x + 12, area.y + 16);
+  var sectors = game.puzzle.sectors;
+  var innerW = (area.w - 24) / sectors.length;
+  var raw = [];
+  var peak = 1;
+  for (var s = 0; s < sectors.length; s++) {
+    raw[s] = Math.max(1, unitsNamed(sectors[s].name) || 6);
+    if (raw[s] > peak) peak = raw[s];
+  }
+  var scale = peak > 12 ? 12 / peak : 1;
+  var banner = game.phase === 'deploy' ? 22 : 0;
+  for (var i = 0; i < sectors.length; i++) {
+    var sx = area.x + 12 + i * innerW;
+    var box = { x: sx + 4, y: area.y + 32, w: innerW - 12, h: area.h - 58 - banner };
+    roundRect(box.x, box.y, box.w, box.h, 10);
+    ctx.strokeStyle = sectors[i].color;
+    ctx.globalAlpha = 0.85;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#d5e4f7';
+    ctx.font = '800 11px "Avenir Next", "Trebuchet MS", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(sectors[i].name, box.x + box.w / 2, box.y + 12);
+    drawFormation(box.x + 6, box.y + 22, box.w - 12, box.h - 30, Math.max(1, Math.round(raw[i] * scale)), sectors[i].color, i * 9);
+  }
+  if (game.phase === 'deploy') {
+    var progress = 1 - Math.max(0, game.phaseT) / 1.5;
+    var laneTop = area.y + 58;
+    var laneBot = area.y + area.h - 36 - banner;
+    for (var t = 0; t < game.transports.length; t++) {
+      var tr = game.transports[t];
+      var dest = area.x + 12 + (t + 0.5) * innerW;
+      for (var s = 0; s < 5; s++) {
+        var local = Math.max(0, Math.min(1, (progress - tr.delay - s * 0.05) / 0.7));
+        if (local <= 0 || local >= 1) continue;
+        var px = area.x + 28 + (dest - area.x - 28) * local;
+        var py = laneTop + ((laneBot - laneTop) * (s + 0.5)) / 5;
+        drawSoldier(px, py, 3.6, tr.color, t * 8 + s);
+      }
+    }
+    ctx.fillStyle = '#f0c56a';
+    ctx.font = '800 13px "Avenir Next", "Trebuchet MS", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText(game.roundWinner >= 0 ? P_NAME[game.roundWinner] + ' SECURES' : 'SECTOR SECURE', area.x + area.w / 2, area.y + area.h - 8);
+  }
+}
+function drawStage() {
+  var m = metrics();
+  panel(m.stage.x, m.stage.y, m.stage.w, m.stage.h);
+  var mapW = Math.min(390, m.stage.w * 0.32);
+  var map = { x: m.stage.x + m.stage.w - mapW - 10, y: m.stage.y + 10, w: mapW, h: m.stage.h - 20 };
+  var leftW = map.x - m.stage.x - 24;
+  var revealed = modelRevealed();
+  var groups = revealed && game.puzzle.unified ? game.puzzle.unified : game.puzzle.groups;
+  var table = revealed && game.puzzle.tableAfter ? game.puzzle.tableAfter : game.puzzle.table;
+  var tipOn = !!(game.tip && (game.phase === 'tip' || game.phase === 'deploy' || game.mode === 'duel'));
+  var tipH = tipOn ? (game.mode === 'duel' ? 44 : 84) : 0;
+  var contentBottom = m.stage.y + m.stage.h - (tipH ? tipH + 10 : 8);
+  var contentH = contentBottom - (m.stage.y + 8);
+  var split = !tipOn && leftW > 560 && groups.length === 1;
+  if (split) {
+    drawBars({ x: m.stage.x + 16, y: m.stage.y + 12, w: leftW * 0.56, h: contentH - 8 }, groups);
+    drawTable(m.stage.x + 24 + leftW * 0.56, m.stage.y + 18, leftW * 0.42, contentH - 16, table);
+  } else if (contentH > 150) {
+    var barH = Math.min(groups.length * 74 + 8, Math.max(72, contentH * 0.56));
+    drawBars({ x: m.stage.x + 16, y: m.stage.y + 8, w: leftW, h: barH }, groups);
+    var tableY = m.stage.y + 12 + barH;
+    var tableH = contentBottom - tableY;
+    if (tableH > 52) drawTable(m.stage.x + 16, tableY, leftW, tableH, table);
+  } else {
+    drawBars({ x: m.stage.x + 16, y: m.stage.y + 8, w: leftW, h: Math.max(56, contentH) }, groups);
+  }
+  drawMap(map);
+  if (revealed && game.phase !== 'deploy') {
+    var stamp = game.puzzle.stamp;
+    roundRect(map.x + 10, map.y + map.h - 32, map.w - 20, 22, 8);
+    ctx.fillStyle = '#f0c56a';
+    ctx.fill();
+    ctx.font = '800 12px "Avenir Next", "Trebuchet MS", sans-serif';
+    ctx.fillStyle = '#07101c';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(stamp, map.x + map.w / 2, map.y + map.h - 21);
+  }
+  if (tipOn) {
+    var th = tipH;
+    var ty = m.stage.y + m.stage.h - th - 6;
+    roundRect(m.stage.x + 12, ty, leftW, th, 10);
+    ctx.fillStyle = 'rgba(48, 16, 24, 0.94)';
+    ctx.fill();
+    ctx.strokeStyle = '#ff5d6c';
+    ctx.stroke();
+    ctx.font = '800 12px "Avenir Next", "Trebuchet MS", sans-serif';
+    ctx.fillStyle = '#ffd0d6';
+    ctx.textAlign = 'left';
+    ctx.fillText('CHIEF OF STAFF', m.stage.x + 22, ty + 14);
+    ctx.font = '700 14px "Avenir Next", "Trebuchet MS", sans-serif';
+    var tipLines = wrapLines(game.tip, leftW - 36).slice(0, game.mode === 'duel' ? 1 : 3);
+    drawLines(tipLines, m.stage.x + 22, game.mode === 'duel' ? ty + 30 : ty + 34, 14, '#fff1f3', 'left', 16);
+  }
+}
+function keyLegend(index) {
+  if (game.mode === 'duel') return 'P1 ' + KEYCAP[index][0] + '   P2 ' + KEYCAP[index][1] + '   P3 ' + KEYCAP[index][2];
+  if (game.mode === 'coop') {
+    var actor = coopActor();
+    return P_NAME[actor] + '  [' + KEYCAP[index][actor] + ']';
+  }
+  return 'KEY ' + KEYCAP[index][0];
+}
+function drawCards() {
+  var rects = cardRects();
+  var activeRow = game.mode === 'duel' ? -1 : 0;
+  for (var n = 0; n < rects.length; n++) {
+    var rect = rects[n];
+    var cards = rect.row === 1 ? game.cards2 : (game.mode === 'duel' ? game.cards1 : (game.step === 1 ? game.cards1 : game.cards2));
+    var card = cards[rect.i];
+    var hot = game.hover === rect.i && game.hoverRow === rect.row;
+    var selected = false;
+    if (game.mode === 'duel') {
+      for (var p = 0; p < game.players; p++) {
+        if (game.duelStep[p] === rect.row + 1 && game.cursor[p] === rect.i) selected = true;
+      }
+    } else if (canControl(0) && game.cursor[0] === rect.i && rect.row === activeRow) selected = true;
+    var fill = '#101b2e';
+    var stroke = 'rgba(232, 241, 255, 0.28)';
+    if (card.state === 'good') { fill = '#123226'; stroke = '#3ddc97'; }
+    else if (card.state === 'bad') { fill = '#3a1822'; stroke = '#ff5d6c'; }
+    else if (hot || selected) { fill = '#1a2c48'; stroke = '#f0c56a'; }
+    roundRect(rect.x, rect.y, rect.w, rect.h, 16);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = stroke;
+    ctx.stroke();
+    if (game.mode === 'duel') {
+      ctx.font = '800 11px "Avenir Next", "Trebuchet MS", sans-serif';
+      ctx.fillStyle = rect.row === 0 ? '#7ee7ff' : '#f0c56a';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(rect.row === 0 ? 'STEP 1 · UNIT MODEL' : 'STEP 2 · DEPLOY', rect.x + 12, rect.y + 16);
+    }
+    ctx.font = '800 12px "Avenir Next", "Trebuchet MS", sans-serif';
+    ctx.fillStyle = '#9fb4cc';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(keyLegend(rect.i), rect.x + 12, rect.y + (game.mode === 'duel' ? 34 : 22));
+    ctx.font = '800 24px "Avenir Next", "Trebuchet MS", sans-serif';
+    var lines = wrapLines(card.text, rect.w - 28);
+    if (lines.length > 3) {
+      ctx.font = '800 18px "Avenir Next", "Trebuchet MS", sans-serif';
+      lines = wrapLines(card.text, rect.w - 28).slice(0, 4);
+    }
+    var block = lines.length * 28;
+    var top = rect.y + (rect.h - block) / 2 + 10;
+    ctx.fillStyle = card.state === 'bad' ? '#ffd0d6' : '#f7fbff';
+    ctx.textAlign = 'center';
+    for (var li = 0; li < lines.length; li++) ctx.fillText(lines[li], rect.x + rect.w / 2, top + li * 28);
+    if (card.state === 'bad') {
+      ctx.strokeStyle = '#ff5d6c';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(rect.x + 18, rect.y + 18);
+      ctx.lineTo(rect.x + rect.w - 18, rect.y + rect.h - 18);
+      ctx.stroke();
+    }
+  }
+}
+function drawFx() {
+  for (var i = 0; i < game.fx.length; i++) {
+    var p = game.fx[i];
+    ctx.globalAlpha = Math.max(0, p.life * 2);
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  for (var f = 0; f < game.floaters.length; f++) {
+    var item = game.floaters[f];
+    ctx.globalAlpha = Math.max(0, item.life);
+    ctx.font = '800 18px "Avenir Next", "Trebuchet MS", sans-serif';
+    ctx.fillStyle = item.color;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(item.text, item.x, item.y);
+  }
+  ctx.globalAlpha = 1;
+}
+function drawPlay() {
+  drawHud();
+  drawBrief();
+  drawStage();
+  drawCards();
+  drawFx();
+}
+function blurb() {
+  var tierText = {
+    easy: 'Cadet track: two-part and three-part ratios, rectangle perimeter, and fraction-to-ratio.',
+    medium: 'Major track: repeated identity by LCM, grouped totals, and transfers that equalise two corps.',
+    hard: 'Staff track: constant-total transfers and one department left unchanged.',
+    extreme: 'PSLE gauntlet: all eight waves, both sides changed, fractional transfers, and 2× / 3× combos.'
+  }[game.tier];
+  var modeText = {
+    solo: 'One commander, three shields, and the all-time high score.',
+    coop: 'One team score and shared shields. P1, P2, and P3 rotate each step.',
+    duel: 'First commander to lock both steps takes the star. A miss jams that lane for 1.5s.'
+  }[game.mode];
+  return tierText + ' ' + modeText;
+}
+function drawTitle() {
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#7ee7ff';
+  ctx.font = '800 13px "Avenir Next", "Trebuchet MS", sans-serif';
+  ctx.fillText('SINGAPORE PRIMARY 6  ·  RATIO HEURISTICS', 36, 36);
+  ctx.fillStyle = '#f4f7ff';
+  ctx.font = '800 54px "Avenir Next", "Trebuchet MS", sans-serif';
+  ctx.fillText('LEGION RATIO', 36, 78);
+  ctx.fillStyle = '#f0c56a';
+  ctx.font = '800 22px "Avenir Next", "Trebuchet MS", sans-serif';
+  ctx.fillText('War-Room Manpower Command', 36, 108);
+  drawMute(muteRect());
+  var rects = titleRects();
+  var focusId = TITLE_GRID[game.focus.r][game.focus.c];
+  for (var i = 0; i < rects.length; i++) {
+    var rect = rects[i];
+    if (rect.id === 'mute') continue;
+    var on = false;
+    var title = '';
+    var sub = '';
+    if (rect.id === 'p1') { on = game.players === 1; title = '1 PLAYER'; sub = 'Solo campaign'; }
+    if (rect.id === 'p2') { on = game.players === 2; title = '2 PLAYERS'; sub = 'Co-op or duel'; }
+    if (rect.id === 'p3') { on = game.players === 3; title = '3 PLAYERS'; sub = 'Co-op or three-way duel'; }
+    if (rect.id === 'easy') { on = game.tier === 'easy'; title = 'EASY'; sub = 'Cadet Commander'; }
+    if (rect.id === 'medium') { on = game.tier === 'medium'; title = 'MEDIUM'; sub = 'Tactical Major'; }
+    if (rect.id === 'hard') { on = game.tier === 'hard'; title = 'HARD'; sub = 'General Staff'; }
+    if (rect.id === 'extreme') { on = game.tier === 'extreme'; title = 'PSLE'; sub = 'Supreme Field Marshal'; }
+    if (rect.id === 'solo') { on = game.mode === 'solo'; title = 'SOLO CAMPAIGN'; sub = '8 waves · 3 shields'; }
+    if (rect.id === 'coop') { on = game.mode === 'coop'; title = 'TEAM CO-OP HQ'; sub = 'Shared score and shields'; }
+    if (rect.id === 'duel') { on = game.mode === 'duel'; title = 'COMMANDER DUEL'; sub = 'Fastest tactician wins'; }
+    if (rect.id === 'start') { title = 'OPEN THE WAR ROOM'; sub = 'Eight escalating missions'; }
+    var focused = rect.id === focusId;
+    roundRect(rect.x, rect.y, rect.w, rect.h, 14);
+    ctx.fillStyle = on ? '#3a2a12' : '#102033';
+    ctx.fill();
+    ctx.lineWidth = focused ? 3 : 1.5;
+    ctx.strokeStyle = on || focused ? '#f0c56a' : 'rgba(126, 231, 255, 0.35)';
+    ctx.stroke();
+    ctx.fillStyle = '#f4f7ff';
+    ctx.font = '800 18px "Avenir Next", "Trebuchet MS", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(title, rect.x + 16, rect.y + (sub ? 24 : rect.h / 2));
+    if (sub) {
+      ctx.fillStyle = '#c5d4e8';
+      ctx.font = '700 13px "Avenir Next", "Trebuchet MS", sans-serif';
+      ctx.fillText(sub, rect.x + 16, rect.y + 46);
+    }
+  }
+  panel(36, 486, 1208, 150);
+  ctx.font = '700 15px "Avenir Next", "Trebuchet MS", sans-serif';
+  var lines = wrapLines(blurb(), 1160).slice(0, 2);
+  drawLines(lines, 52, 508, 15, '#f0c56a', 'left', 20);
+  ctx.font = '700 14px "Avenir Next", "Trebuchet MS", sans-serif';
+  ctx.fillStyle = '#d5e4f7';
+  var help = [
+    'Step 1 locks the unit model. Step 2 deploys the headcount, gap, area, or ratio. A wrong card costs one command shield and opens a Chief of Staff tip.',
+    'P1: mouse, keys 1–4, arrows + enter, gamepad 0.   P2: Q W E R or gamepad 1.   P3: U I O P or gamepad 2.   M mutes.',
+    'High score ' + memory.best + '  ·  Last eight briefings stay out of the next draw.'
+  ];
+  for (var h = 0; h < help.length; h++) ctx.fillText(help[h], 52, 556 + h * 22);
+  var lamps = ['P1 PAD', 'P2 PAD', 'P3 PAD'];
+  for (var lamp = 0; lamp < 3; lamp++) {
+    chip(36 + lamp * 180, 652, 168, 36, lamps[lamp] + (game.padOn[lamp] ? ' READY' : ' OPEN'), game.padOn[lamp] ? '#3ddc97' : '#415068');
+  }
+  if (game.audit && game.audit !== 'OK') {
+    ctx.fillStyle = '#ff8b98';
+    ctx.font = '700 12px "Avenir Next", "Trebuchet MS", sans-serif';
+    ctx.fillText(game.audit.slice(0, 180), 620, 670);
+  }
+}
+function drawResults() {
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#f0c56a';
+  ctx.font = '800 16px "Avenir Next", "Trebuchet MS", sans-serif';
+  ctx.fillText(game.won ? 'SECTOR SECURED' : 'COMMAND BREAKS', 48, 48);
+  ctx.fillStyle = '#f4f7ff';
+  ctx.font = '800 42px "Avenir Next", "Trebuchet MS", sans-serif';
+  ctx.fillText(game.mode === 'duel' ? 'Duel report' : (game.mode === 'coop' ? 'Team report' : 'Campaign report'), 48, 96);
+  drawMute(muteRect());
+  if (game.mode === 'duel') {
+    var best = -1;
+    var winner = -1;
+    for (var p = 0; p < game.players; p++) {
+      var rank = game.duelStars[p] * 100000 + game.duelScore[p];
+      if (rank > best) { best = rank; winner = p; }
+    }
+    for (var i = 0; i < game.players; i++) {
+      var x = 48 + i * 400;
+      panel(x, 150, 376, 250, i === winner ? 'rgba(58, 42, 18, 0.95)' : 'rgba(10, 22, 40, 0.94)', i === winner ? '#f0c56a' : 'rgba(126, 231, 255, 0.35)');
+      ctx.fillStyle = P_COLOR[i];
+      ctx.font = '800 16px "Avenir Next", "Trebuchet MS", sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(P_NAME[i], x + 20, 180);
+      ctx.fillStyle = '#f4f7ff';
+      ctx.font = '800 48px "Avenir Next", "Trebuchet MS", sans-serif';
+      ctx.fillText(game.duelStars[i] + ' stars', x + 20, 240);
+      ctx.font = '700 16px "Avenir Next", "Trebuchet MS", sans-serif';
+      ctx.fillStyle = '#d5e4f7';
+      ctx.fillText(game.duelScore[i] + ' command points', x + 20, 290);
+      ctx.fillText(game.duelLives[i] + ' lane lives left', x + 20, 320);
+      if (i === winner) ctx.fillText('Field marshal of the round', x + 20, 360);
+    }
+  } else {
+    panel(48, 150, 520, 280);
+    ctx.fillStyle = '#9fb4cc';
+    ctx.font = '800 14px "Avenir Next", "Trebuchet MS", sans-serif';
+    ctx.fillText(game.mode === 'coop' ? 'TEAM SCORE' : 'COMMAND SCORE', 72, 184);
+    ctx.fillStyle = '#f0c56a';
+    ctx.font = '800 64px "Avenir Next", "Trebuchet MS", sans-serif';
+    ctx.fillText(String(game.score), 72, 250);
+    ctx.fillStyle = '#d5e4f7';
+    ctx.font = '700 18px "Avenir Next", "Trebuchet MS", sans-serif';
+    ctx.fillText('Missions secured ' + game.cleared + ' / 8', 72, 310);
+    ctx.fillText('Shields left ' + game.shields + '   ·   Misses ' + game.wrongs, 72, 342);
+    if (game.mode === 'solo') {
+      ctx.fillText(game.score >= memory.best && game.score > 0 ? 'New all-time high ' + memory.best : 'All-time high ' + memory.best, 72, 374);
+    } else {
+      ctx.fillText('One team record. No individual scores.', 72, 374);
+    }
+  }
+  if (game.puzzle) {
+    panel(48, 450, 1184, 156);
+    ctx.font = '800 13px "Avenir Next", "Trebuchet MS", sans-serif';
+    ctx.fillStyle = '#f0c56a';
+    ctx.textAlign = 'left';
+    ctx.fillText('LAST WORKING  ·  ' + game.puzzle.badge, 68, 474);
+    ctx.font = '700 16px "Avenir Next", "Trebuchet MS", sans-serif';
+    var lines = wrapLines(game.puzzle.worked, 1140).slice(0, 4);
+    drawLines(lines, 68, 504, 16, '#f4f7ff', 'left', 22);
+  }
+  var buttons = resultRects();
+  for (var b = 0; b < 2; b++) {
+    var rect = buttons[b];
+    var focused = game.resultFocus === b;
+    roundRect(rect.x, rect.y, rect.w, rect.h, 14);
+    ctx.fillStyle = focused ? '#f0c56a' : '#102033';
+    ctx.fill();
+    ctx.strokeStyle = '#f0c56a';
+    ctx.stroke();
+    ctx.fillStyle = focused ? '#07101c' : '#f4f7ff';
+    ctx.font = '800 18px "Avenir Next", "Trebuchet MS", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(b === 0 ? 'RUN IT AGAIN' : 'TITLE SCREEN', rect.x + rect.w / 2, rect.y + rect.h / 2);
+  }
+}
+function draw() {
+  ctx.setTransform(viewScale, 0, 0, viewScale, 0, 0);
+  drawBackdrop();
+  ctx.save();
+  if (game.shake > 0) ctx.translate((Math.random() - 0.5) * 10 * game.shake, 0);
+  if (game.screen === 'title') drawTitle();
+  else if (game.screen === 'results') drawResults();
+  else drawPlay();
+  ctx.restore();
+}
+function resize() {
+  var dpr = Math.min(window.devicePixelRatio || 1, 2);
+  var scale = Math.min(window.innerWidth / VW, window.innerHeight / VH);
+  canvas.style.width = Math.floor(VW * scale) + 'px';
+  canvas.style.height = Math.floor(VH * scale) + 'px';
+  canvas.width = Math.floor(VW * dpr);
+  canvas.height = Math.floor(VH * dpr);
+  viewScale = dpr;
+}
+function auditReport() {
+  var problems = [];
+  var kinds = ['direct2', 'direct3', 'perimeter', 'fraction', 'repeated', 'grouped', 'overlap', 'equalize', 'constant', 'unchanged', 'both', 'give'];
+  var tiers = ['easy', 'medium', 'hard', 'extreme'];
+  for (var k = 0; k < kinds.length; k++) {
+    var ok = 0;
+    for (var n = 0; n < 12; n++) {
+      var q = BUILD[kinds[k]](tiers[n % 4]);
+      if (!q || !validPuzzle(q)) {
+        problems.push(kinds[k] + ' failed');
+        continue;
+      }
+      ok++;
+    }
+    if (ok < 12) problems.push(kinds[k] + ' ' + ok + '/12');
+  }
+  var textbooks = [
+    makeDirect2(CORPS[0], CORPS[1], 5, 3, 10, 0),
+    makeDirect3([CORPS[0], CORPS[1], CORPS[2]], [4, 5, 8], 6, 0),
+    makePerimeter(4, 1, 8),
+    makeFraction(CORPS[2], CORPS[1], 2, 5, 10),
+    makeRepeated(CORPS[0], CORPS[1], CORPS[2], 2, 3, 3, 4, 5),
+    makeGrouped(CORPS[2], CORPS[0], CORPS[1], 5, 2, 1, 4, 3),
+    makeOverlap({ name: 'Rampart', color: '#ff4d5e' }, { name: 'Hangar', color: '#4da3ff' }, 1, 5, 2, 7),
+    makeEqualize(CORPS[0], CORPS[1], 5, 2, 24, true),
+    makeConstant(CORPS[0], CORPS[1], 3, 5, 1, 2, 12),
+    makeUnchanged(CORPS[1], CORPS[2], 4, 5, 4, 3, 10),
+    makeBoth(CORPS[0], CORPS[1], 5, 3, 4, 4, -4),
+    makeGive(CORPS[2], CORPS[3], 4, 5, 8)
+  ];
+  for (var t = 0; t < textbooks.length; t++) {
+    if (!textbooks[t] || !validPuzzle(textbooks[t])) problems.push('textbook ' + t);
+  }
+  var savedMode = game.mode;
+  var savedScreen = game.screen;
+  game.screen = 'play';
+  ['solo', 'duel'].forEach(function (mode) {
+    game.mode = mode;
+    var m = metrics();
+    var bands = [
+      [m.hud.y, m.hud.y + m.hud.h],
+      [m.brief.y, m.brief.y + m.brief.h],
+      [m.stage.y, m.stage.y + m.stage.h]
+    ];
+    var y = m.y0;
+    for (var r = 0; r < m.rows; r++) {
+      bands.push([y, y + m.cardH]);
+      y += m.cardH + m.gapY;
+    }
+    bands.sort(function (a, b) { return a[0] - b[0]; });
+    for (var i = 1; i < bands.length; i++) {
+      if (bands[i][0] < bands[i - 1][1] - 0.1) problems.push(mode + ' overlap');
+    }
+    if (bands[bands.length - 1][1] > 716) problems.push(mode + ' overflow');
+  });
+  game.mode = savedMode;
+  game.screen = savedScreen;
+  return problems.length ? problems.slice(0, 6).join(' · ') : 'OK';
+}
+function boot() {
+  canvas = document.getElementById('game');
+  if (!canvas || !canvas.getContext) return;
+  ctx = canvas.getContext('2d');
+  try { memory.best = Number(localStorage.getItem(BEST_KEY)) || 0; } catch (err) { memory.best = 0; }
+  try { game.audit = auditReport(); } catch (err) { game.audit = String(err && err.message ? err.message : err); }
+  if (game.audit !== 'OK') console.warn(game.audit);
+  resize();
+  window.addEventListener('resize', resize);
+  window.addEventListener('keydown', onKey);
+  canvas.addEventListener('pointerdown', function (e) { pointerDown(toVirtual(e)); });
+  canvas.addEventListener('pointermove', function (e) { pointerMove(toVirtual(e)); });
+  canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  var last = performance.now();
+  function frame(now) {
+    var dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    update(dt);
+    draw();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+  canvas.focus();
+}
+boot();
+</script>
+</body>
+</html>
