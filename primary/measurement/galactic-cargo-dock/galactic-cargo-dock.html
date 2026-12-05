@@ -45,8 +45,8 @@
 </head>
 <body>
 <noscript>Galactic Cargo Dock needs JavaScript and a canvas-capable browser.</noscript>
-<canvas id="game" tabindex="0" aria-label="Galactic Cargo Dock: Space-Freighter Loadmaster. Convert length, mass, volume, and time, then launch the freighter."></canvas>
-<p id="about" class="sr">Galactic Cargo Dock: Space-Freighter Loadmaster. A Singapore Primary 3 to 6 game about converting compound units, single units, and decimal units for length, mass, volume, and time. Step 1 picks the conversion factor: times or divide by 1000, 100, or 60. Step 2 loads the exact cargo pod. Solo uses the mouse, keys 1 2 3 4, the arrow keys with Space, or gamepad 1. Co-op shares one team score and one set of hull shields. Players take turns. Duel is a race. Player 1 uses the mouse or keys 1 2 3 4 or gamepad 1. Player 2 uses Q W E R or gamepad 2. Player 3 uses U I O P or gamepad 3. Press M to mute. Press F or the UNITS button to change units. Press Escape to pause.</p>
+<canvas id="game" tabindex="0" aria-label="Galactic Cargo Dock: Space-Freighter Loadmaster. Drive a robotic loader arm, pick up the right cargo, and load it onto the freighter."></canvas>
+<p id="about" class="sr">Galactic Cargo Dock: Space-Freighter Loadmaster. A Singapore Primary 3 to 6 game about converting compound units, single units, and decimal units for length, mass, volume, and time. You drive a robotic loader arm. Step 1 picks up the conversion factor, times or divide by 1000, 100, or 60, and stows it in the freighter. Step 2 picks up the matching cargo and loads it onto the plane. Solo uses the mouse, keys 1 2 3 4, the arrow keys with Space, or gamepad 1. Co-op shares one arm, one team score, and one set of hull shields. Players take turns. Duel supports two or three players. Each player has a loader arm and a freighter. Player 1 uses the mouse or keys 1 2 3 4 or gamepad 1. Player 2 uses Q W E R or gamepad 2. Player 3 uses U I O P or gamepad 3. Press M to mute. Press F or the UNITS button to change units. Press Escape to pause.</p>
 <p id="live" class="sr" aria-live="polite"></p>
 <pre id="audit" class="sr"></pre>
 <script>
@@ -62,6 +62,10 @@ const VH = 720;
 const FONT = '"Avenir Next", "Trebuchet MS", "Segoe UI", sans-serif';
 const STORE_KEY = 'galactic-cargo-dock-v1';
 const SHIP_GOAL = 8;
+const INSTALL_TIME = 0.82;
+const LOAD_TIME = 1.18;
+const FAIL_TIME = 0.46;
+const DUEL_INSTALL = 0.66;
 const HISTORY_MAX = 8;
 const TIME_MAX = { easy: 70, medium: 50, hard: 34, extreme: 20 };
 
@@ -109,9 +113,9 @@ const TIER_META = {
   extreme: { name: 'EXTREME', grade: 'P5–P6', role: 'Fleet Admiral', blurb: 'Convert, then add or subtract. Combo ×2 and ×3 on a launch timer.' }
 };
 const MODE_META = {
-  solo: { name: 'SOLO SHIFT', blurb: 'One loadmaster, five hull shields, and a high score.' },
-  coop: { name: 'TEAM CO-OP DOCK', blurb: 'One team score and shared shields. Take turns on Step 1 and Step 2.' },
-  duel: { name: 'FREIGHTER DUEL', blurb: 'First crew to calibrate and load wins the star. A miss stuns you for 1.5 s.' }
+  solo: { name: 'SOLO SHIFT', blurb: 'Drive the loader arm. Pick up the right cargo and stow it on the freighter.' },
+  coop: { name: 'TEAM CO-OP DOCK', blurb: 'One shared arm and one score. Take turns loading the factor, then the cargo.' },
+  duel: { name: 'FREIGHTER DUEL', blurb: 'Two or three arms, each with a freighter. First correct load wins the star. A miss stuns that arm for 1.5 s.' }
 };
 const UNIT_LABEL = {
   length: 'Length (km ↔ m ↔ cm)',
@@ -249,6 +253,10 @@ const game = {
   duelStun: [0, 0, 0],
   duelStreak: [0, 0, 0],
   cursor: [0, 0, 0],
+  armX: [0, 0, 0],
+  armFail: [0, 0, 0],
+  armJob: [null, null, null],
+  duelFactor: [null, null, null],
   lockedFactor: null,
   winSlot: -1,
   winPlayer: 0,
@@ -385,10 +393,11 @@ function tickMusic() {
     audio.nextAt = audio.ctx.currentTime + 0.08;
     return;
   }
-  const eighth = game.phase === 'blast' ? 0.11 : 0.16;
+  const eighth = 0.16;
   const lead = [72, 75, 79, 82, 79, 75, 70, 74, 77, 82, 79, 74, 67, 70, 75, 79];
   const bass = [36, 41, 43, 39];
   let guard = 0;
+  if (audio.nextAt < audio.ctx.currentTime) audio.nextAt = audio.ctx.currentTime + 0.02;
   while (audio.nextAt < audio.ctx.currentTime + 0.28 && guard < 8) {
     const step = audio.step;
     const t = audio.nextAt;
@@ -1114,9 +1123,11 @@ function mousePlayer() {
 }
 function canControl(i) {
   if (game.screen !== 'play' || game.paused || game.drawer) return false;
-  if (game.mode === 'solo') return i === 0 && game.phase === 'play';
-  if (game.mode === 'coop') return i === coopActor() && game.phase === 'play';
-  return i < game.players && game.duelLives[i] > 0 && game.duelStun[i] <= 0 && game.phase === 'play';
+  if (game.phase !== 'play') return false;
+  if (game.armJob[i]) return false;
+  if (game.mode === 'solo') return i === 0;
+  if (game.mode === 'coop') return i === coopActor();
+  return i < game.players && game.duelLives[i] > 0 && game.duelStun[i] <= 0;
 }
 function aliveCount() {
   let n = 0;
@@ -1169,6 +1180,10 @@ function presentPuzzle(q) {
   game.duelStep = [1, 1, 1];
   game.duelStun = [0, 0, 0];
   game.cursor = [0, 0, 0];
+  game.armX = [0, 0, 0];
+  game.armFail = [0, 0, 0];
+  game.armJob = [null, null, null];
+  game.duelFactor = [null, null, null];
   announce((game.mode === 'duel' ? 'Round ' + game.round + '. ' : 'Ship ' + (game.launched + 1) + '. ') + q.prompt);
 }
 function nextPuzzle() {
@@ -1196,6 +1211,10 @@ function startGame() {
   game.duelStep = [1, 1, 1];
   game.duelStun = [0, 0, 0];
   game.duelStreak = [0, 0, 0];
+  game.armX = [0, 0, 0];
+  game.armFail = [0, 0, 0];
+  game.armJob = [null, null, null];
+  game.duelFactor = [null, null, null];
   game.paused = false;
   game.drawer = false;
   game.fx = [];
@@ -1231,37 +1250,47 @@ function endGame() {
   announce(game.endNote);
 }
 
+function aimArm(player, index) {
+  game.cursor[player] = index;
+  game.armX[player] = index;
+}
 function onFactor(player, index) {
   if (!game.puzzle || game.phase !== 'play') return;
+  if (game.armJob[player]) return;
   const card = game.factorCards[index];
   if (!card) return;
+  const r = crateRectFor(player, index);
   if (game.mode !== 'duel' && game.mode !== 'solo' && player !== coopActor()) return;
   if (game.mode === 'duel') {
     if (player >= game.players || game.duelLives[player] <= 0 || game.duelStun[player] > 0) return;
     if (game.duelStep[player] !== 1) return;
+    aimArm(player, index);
     if (card.correct) {
-      game.duelStep[player] = 2;
+      game.armJob[player] = { type: 'install', slot: index, t: 0, dur: DUEL_INSTALL, label: card.label };
       sfxHum();
       sfxClank();
-      const r = factorRects()[index];
-      burst(r.x + r.w / 2, r.y + r.h / 2, COL.mint, 12);
-      announce(P_NAME[player] + ' calibrated ' + card.label);
+      burst(r.x + r.w / 2, r.y + 28, COL.mint, 12);
+      announce(P_NAME[player] + ' lifts ' + card.label + ' into the hold.');
     } else duelMiss(player, card.tip);
     return;
   }
   if (game.step !== 1) return;
+  aimArm(player, index);
   if (card.correct) {
-    game.step = 2;
     game.lockedFactor = card;
     game.factorCards.forEach(function (c) { c.state = c.correct ? 'right' : 'dim'; });
+    game.phase = 'install';
+    game.phaseT = INSTALL_TIME;
+    game.winSlot = index;
+    game.winPlayer = player;
     sfxHum();
     sfxClank();
-    const r = factorRects()[index];
-    burst(r.x + r.w / 2, r.y + r.h / 2, COL.mint, 16);
-    announce('Factor locked. ' + card.label + '. ' + card.sub + '. Load the cargo pod.');
+    burst(r.x + r.w / 2, r.y + 28, COL.mint, 16);
+    announce('Arm stows ' + card.label + '. ' + card.sub + '. Now pick up the matching cargo.');
   } else {
     card.state = 'wrong';
     game.factorCards.forEach(function (c) { if (c.correct) c.state = 'right'; });
+    game.armFail[player] = FAIL_TIME;
     game.phase = 'tip';
     game.tipMode = 'factor';
     game.tip = card.tip;
@@ -1272,33 +1301,37 @@ function onFactor(player, index) {
 }
 function onValue(player, index) {
   if (!game.puzzle || game.phase !== 'play') return;
+  if (game.armJob[player]) return;
   const card = game.valueCards[index];
   if (!card) return;
   if (game.mode === 'duel') {
     if (player >= game.players || game.duelLives[player] <= 0 || game.duelStun[player] > 0) return;
     if (game.duelStep[player] !== 2) {
-      showFlash(P_NAME[player] + ', calibrate the conversion factor first.', 1.15);
+      showFlash(P_NAME[player] + ', load the conversion factor first.', 1.15);
       sfxBuzz();
       return;
     }
+    aimArm(player, index);
     if (card.correct) duelWin(player, index);
     else duelMiss(player, card.tip);
     return;
   }
   if (player !== (game.mode === 'coop' ? coopActor() : 0)) return;
   if (game.step !== 2) {
-    showFlash('Calibrate the crane before you load a pod.', 1.15);
+    showFlash('Stow the conversion factor before you load cargo.', 1.15);
     sfxBuzz();
     return;
   }
+  aimArm(player, index);
   game.podTries++;
-  if (card.correct) launchSuccess(index);
+  if (card.correct) launchSuccess(player, index);
   else {
     game.wrongs++;
     game.streak = 0;
     game.shields = Math.max(0, game.shields - 1);
     card.state = 'wrong';
     game.valueCards.forEach(function (c) { if (c.correct) c.state = 'right'; });
+    game.armFail[player] = FAIL_TIME;
     game.phase = 'tip';
     game.tipMode = game.shields <= 0 ? 'dead' : 'pod';
     game.tip = card.tip + ' Correct load: ' + game.puzzle.answerText + '. ' + game.puzzle.worked;
@@ -1308,7 +1341,7 @@ function onValue(player, index) {
     announce(game.tip);
   }
 }
-function launchSuccess(index) {
+function launchSuccess(player, index) {
   game.corrects++;
   game.streak++;
   if (game.streak > game.bestStreak) game.bestStreak = game.streak;
@@ -1316,20 +1349,21 @@ function launchSuccess(index) {
   game.score += award.total;
   game.launched++;
   game.winSlot = index;
-  game.winPlayer = 0;
+  game.winPlayer = player;
   game.valueCards[index].state = 'right';
   game.phase = 'hoist';
-  game.phaseT = 0.58;
+  game.phaseT = LOAD_TIME;
   game.lastAward = award;
   game.thrust = 0.55;
-  const r = podRects()[index];
-  burst(r.x + r.w / 2, r.y + 40, COL.gold, 18);
+  const r = crateRectFor(player, index);
+  burst(r.x + r.w / 2, r.y + 36, COL.gold, 18);
   floatText('+' + award.total, r.x + r.w / 2, r.y + 24, COL.gold);
   if (award.mult > 1) floatText('COMBO ×' + award.mult, r.x + r.w / 2, r.y + 58, COL.pink);
   sfxClank();
-  announce('Launched. ' + game.valueCards[index].text + '. Plus ' + award.total + ' points.');
+  announce('Loaded. ' + game.valueCards[index].text + '. Plus ' + award.total + ' points.');
 }
 function duelWin(player, index) {
+  game.armJob = [null, null, null];
   game.duelStars[player]++;
   game.duelStreak[player]++;
   const award = scoreAward(game.duelStreak[player]);
@@ -1339,16 +1373,17 @@ function duelWin(player, index) {
   game.winPlayer = player;
   game.valueCards[index].state = 'right';
   game.phase = 'hoist';
-  game.phaseT = 0.5;
+  game.phaseT = LOAD_TIME;
   game.lastAward = award;
   game.thrust = 0.7;
-  const r = podRects()[index];
-  burst(r.x + r.w / 2, r.y + 30, P_COLOR[player], 18);
-  floatText(P_NAME[player] + ' +' + award.total, r.x + r.w / 2, r.y + 20, P_COLOR[player]);
+  const r = crateRectFor(player, index);
+  burst(r.x + r.w / 2, r.y + 28, P_COLOR[player], 18);
+  floatText(P_NAME[player] + ' +' + award.total, r.x + r.w / 2, r.y + 18, P_COLOR[player]);
   sfxClank();
-  announce(P_NAME[player] + ' launches. ' + game.valueCards[index].text);
+  announce(P_NAME[player] + ' loads ' + game.valueCards[index].text + ' onto the plane.');
 }
 function duelMiss(player, tip) {
+  game.armFail[player] = FAIL_TIME;
   game.duelLives[player] = Math.max(0, game.duelLives[player] - 1);
   game.duelStun[player] = 1.5;
   game.duelStreak[player] = 0;
@@ -1366,6 +1401,7 @@ function duelMiss(player, tip) {
 }
 function onTimeout() {
   if (!game.puzzle || game.phase !== 'play') return;
+  game.armJob = [null, null, null];
   game.streak = 0;
   if (game.mode === 'duel') {
     game.tip = 'Launch window closed. Correct load: ' + game.puzzle.answerText + '.';
@@ -1409,6 +1445,13 @@ function finishTip() {
   if (game.shields <= 0 || game.tipMode === 'dead') { endGame(); return; }
   nextPuzzle();
 }
+function finishInstall() {
+  game.step = 2;
+  game.phase = 'play';
+  game.phaseT = 0;
+  game.winSlot = -1;
+  game.thrust = 0.28;
+}
 function finishHoist() {
   game.phase = 'blast';
   game.phaseT = 0.92;
@@ -1427,6 +1470,7 @@ function finishBlast() {
 }
 
 function submitSlot(player, slot) {
+  if (game.armJob[player]) return;
   if (game.mode === 'solo' && player !== 0) return;
   if (game.mode === 'coop' && player !== coopActor()) return;
   if (game.mode === 'duel' && (player >= game.players || game.duelLives[player] <= 0)) return;
@@ -1435,7 +1479,9 @@ function submitSlot(player, slot) {
   else onValue(player, slot);
 }
 function moveCursor(player, dir) {
-  game.cursor[player] = (game.cursor[player] + dir + 4) % 4;
+  const next = (game.cursor[player] + dir + 4) % 4;
+  if (next !== game.cursor[player]) sfxClack();
+  game.cursor[player] = next;
 }
 function setPlayers(n) {
   game.players = n;
@@ -1483,31 +1529,177 @@ function hit(r, x, y) {
 function pauseRect() { return { x: 968, y: 9, w: 72, h: 34, id: 'pause' }; }
 function unitsRect() { return { x: 1048, y: 9, w: 100, h: 34, id: 'units' }; }
 function muteRect() { return game.screen === 'title' ? { x: 1156, y: 16, w: 100, h: 34, id: 'mute' } : { x: 1156, y: 9, w: 112, h: 34, id: 'mute' }; }
-function factorRects() {
-  const ox = 766;
-  const oy = 224;
-  const bw = 226;
-  const bh = 92;
-  const gap = 12;
-  const rects = [];
-  for (let i = 0; i < 4; i++) {
-    rects.push({
-      x: ox + (i % 2) * (bw + gap),
-      y: oy + Math.floor(i / 2) * (bh + gap),
-      w: bw, h: bh, i: i
-    });
-  }
-  return rects;
+const DOCK_TOP = 164;
+const DOCK_BOTTOM = 708;
+
+function shipHatch(x, y, sc) {
+  return { x: x + 59 * sc, y: y - 25 * sc };
 }
-function podRects() {
-  const y = 474;
-  const h = 226;
-  const w = 298;
+function heroGeom() {
+  const top = DOCK_TOP;
+  const span = DOCK_BOTTOM - DOCK_TOP;
+  const box = { x: 16, y: top, w: 1248, h: span };
+  const plane = { x: 248, y: top + 268, sc: 0.92 };
+  const cw = 168;
+  const ch = 186;
   const gap = 14;
-  const x0 = (VW - (4 * w + 3 * gap)) / 2;
-  const rects = [];
-  for (let i = 0; i < 4; i++) rects.push({ x: x0 + i * (w + gap), y: y, w: w, h: h, i: i });
-  return rects;
+  const x0 = 534;
+  const cy = top + span - ch - 20;
+  const crates = [];
+  for (let i = 0; i < 4; i++) crates.push({ x: x0 + i * (cw + gap), y: cy, w: cw, h: ch, i: i });
+  const who = game.mode === 'coop' ? coopActor() : 0;
+  const railY = top + 116;
+  return {
+    box: box, plane: plane, hatch: shipHatch(plane.x, plane.y, plane.sc), crates: crates,
+    rail: { x: 390, y: railY, w: 850 }, railY: railY, approach: 428,
+    l1: 158, l2: 146, shoulder: 28,
+    armPlayer: who, player: who, duel: false
+  };
+}
+function duelGeom(i, n, y, h) {
+  const compact = n >= 3;
+  const box = { x: 16, y: y, w: 1248, h: h };
+  const sc = compact ? 0.4 : 0.56;
+  const plane = { x: compact ? 102 : 124, y: y + h * 0.6, sc: sc };
+  const topPad = compact ? 32 : 46;
+  const cy = y + topPad;
+  const ch = Math.max(54, h - topPad - 8);
+  const cw = compact ? 176 : 184;
+  const gap = 10;
+  const x0 = compact ? 286 : 328;
+  const crates = [];
+  for (let k = 0; k < 4; k++) crates.push({ x: x0 + k * (cw + gap), y: cy, w: cw, h: ch, i: k });
+  const railY = y + (compact ? 14 : 22);
+  return {
+    box: box, plane: plane, hatch: shipHatch(plane.x, plane.y, sc), crates: crates,
+    rail: { x: 28, y: railY, w: 1216 }, railY: railY,
+    approach: plane.x + (compact ? 112 : 156),
+    l1: compact ? 52 : 90, l2: compact ? 48 : 84, shoulder: compact ? 12 : 18,
+    armPlayer: i, player: i, duel: true
+  };
+}
+function playField() {
+  if (game.mode === 'duel') {
+    const n = game.players;
+    const span = DOCK_BOTTOM - DOCK_TOP;
+    const gap = 8;
+    const h = (span - gap * (n - 1)) / n;
+    const lanes = [];
+    for (let i = 0; i < n; i++) lanes.push(duelGeom(i, n, DOCK_TOP + i * (h + gap), h));
+    return lanes;
+  }
+  return [heroGeom()];
+}
+function laneFor(player) {
+  const lanes = playField();
+  if (game.mode === 'duel') return lanes[Math.max(0, Math.min(player, lanes.length - 1))];
+  return lanes[0];
+}
+function crateRectFor(player, index) {
+  const lane = laneFor(player);
+  return lane.crates[index] || lane.crates[0];
+}
+function slotPoint(crates, slot) {
+  const i = clamp(slot, 0, 2.999);
+  const i0 = Math.floor(i);
+  const i1 = Math.min(3, i0 + 1);
+  const f = i - i0;
+  const a = crates[i0];
+  const b = crates[i1];
+  const grab = function (r) { return r.y + Math.max(18, Math.min(r.h * 0.3, 46)); };
+  return {
+    x: (a.x + a.w / 2) * (1 - f) + (b.x + b.w / 2) * f,
+    y: grab(a) * (1 - f) + grab(b) * f
+  };
+}
+function easeInOut(t) {
+  const x = clamp(t, 0, 1);
+  return x * x * (3 - 2 * x);
+}
+function carryPose(lane, slot, u, label) {
+  const from = slotPoint(lane.crates, slot);
+  const lift = Math.min(34, lane.l1 * 0.34);
+  const home = { x: from.x, y: from.y - lift };
+  const bay = { x: lane.hatch.x, y: lane.hatch.y };
+  if (u < 0.34) {
+    const k = easeInOut(u / 0.34);
+    return {
+      aim: { x: from.x, y: home.y + (from.y + 4 - home.y) * k },
+      pinch: k > 0.62 ? 1 : 0.12,
+      hold: k > 0.74 ? label : null,
+      baseX: from.x
+    };
+  }
+  if (u < 0.82) {
+    const k = easeInOut((u - 0.34) / 0.48);
+    return {
+      aim: { x: home.x + (bay.x - home.x) * k, y: home.y + (bay.y - home.y) * k },
+      pinch: 1,
+      hold: label,
+      baseX: from.x + (lane.approach - from.x) * k
+    };
+  }
+  const k = easeInOut((u - 0.82) / 0.18);
+  return { aim: bay, pinch: 1 - k, hold: k < 0.42 ? label : null, baseX: lane.approach };
+}
+function armPose(lane) {
+  const player = lane.armPlayer;
+  const handle = slotPoint(lane.crates, game.armX[player] || 0);
+  const lift = Math.min(30, lane.l1 * 0.32);
+  let aim = { x: handle.x, y: handle.y - lift };
+  let pinch = 0.1;
+  let hold = null;
+  let baseX = handle.x;
+  if (game.armFail[player] > 0) {
+    const u = 1 - game.armFail[player] / FAIL_TIME;
+    const dip = Math.sin(clamp(u, 0, 1) * Math.PI);
+    aim = { x: handle.x, y: handle.y - lift + dip * (lift + 8) };
+    pinch = dip > 0.4 ? 0.92 : 0.16;
+    baseX = handle.x;
+  }
+  const job = game.armJob[player];
+  if (job && job.type === 'install') {
+    const pose = carryPose(lane, job.slot, clamp(job.t / job.dur, 0, 1), job.label);
+    aim = pose.aim;
+    pinch = pose.pinch;
+    hold = pose.hold;
+    baseX = pose.baseX;
+  }
+  const scripted = (game.phase === 'install' || game.phase === 'hoist') && player === game.winPlayer && game.winSlot >= 0;
+  if (scripted) {
+    const dur = game.phase === 'install' ? INSTALL_TIME : LOAD_TIME;
+    const u = 1 - clamp(game.phaseT / dur, 0, 1);
+    let label = '';
+    if (game.phase === 'install' && game.lockedFactor) label = game.lockedFactor.label;
+    else if (game.valueCards[game.winSlot]) label = game.valueCards[game.winSlot].text;
+    const pose = carryPose(lane, game.winSlot, u, label);
+    aim = pose.aim;
+    pinch = pose.pinch;
+    hold = pose.hold;
+    baseX = pose.baseX;
+  }
+  return { aim: aim, pinch: pinch, hold: hold, baseX: baseX };
+}
+function updateArms(dt) {
+  for (let i = 0; i < 3; i++) {
+    if (game.armFail[i] > 0) game.armFail[i] = Math.max(0, game.armFail[i] - dt);
+    const scripted = (game.phase === 'install' || game.phase === 'hoist') && i === game.winPlayer && game.winSlot >= 0;
+    const job = game.armJob[i];
+    if (scripted) game.armX[i] = game.winSlot;
+    else if (job) {
+      job.t += dt;
+      game.armX[i] = job.slot;
+      if (job.t >= job.dur) {
+        if (job.type === 'install' && game.mode === 'duel') {
+          game.duelStep[i] = 2;
+          game.duelFactor[i] = job.label;
+        }
+        game.armJob[i] = null;
+      }
+    } else if (game.phase === 'play' || game.phase === 'tip') {
+      game.armX[i] += (game.cursor[i] - game.armX[i]) * Math.min(1, dt * 10);
+    }
+  }
 }
 function stripPills() {
   const pills = [];
@@ -1596,8 +1788,8 @@ function handlePointer(p) {
     if (hit(r, p.x, p.y)) { toggleUnit(r.id); used = true; }
   });
   if (used) return;
-  factorRects().forEach(function (r) { if (hit(r, p.x, p.y)) onFactor(mousePlayer(), r.i); });
-  podRects().forEach(function (r) { if (hit(r, p.x, p.y)) onValue(mousePlayer(), r.i); });
+  const lane = laneFor(mousePlayer());
+  lane.crates.forEach(function (r) { if (hit(r, p.x, p.y)) submitSlot(mousePlayer(), r.i); });
 }
 function pollPads() {
   let pads = [];
@@ -1683,9 +1875,11 @@ function gatherInputs() {
     if (!edges.has(code)) return;
     subs.push({ p: KEY_MAP[code][0], card: KEY_MAP[code][1] });
   });
-  if (edges.has('ArrowLeft')) moveCursor(0, -1);
-  if (edges.has('ArrowRight')) moveCursor(0, 1);
-  if (edges.has('Space') || edges.has('Enter')) subs.push({ p: 0, card: game.cursor[0] });
+  if (canControl(0)) {
+    if (edges.has('ArrowLeft')) moveCursor(0, -1);
+    if (edges.has('ArrowRight')) moveCursor(0, 1);
+    if (edges.has('Space') || edges.has('Enter')) subs.push({ p: 0, card: game.cursor[0] });
+  }
   subs.forEach(function (s) { submitSlot(s.p, s.card); });
   pollPads();
 }
@@ -1693,18 +1887,11 @@ function updateHover() {
   game.hover = '';
   if (!pointer.inside || game.screen !== 'play' || game.paused || game.drawer) return;
   const who = mousePlayer();
-  factorRects().forEach(function (r) {
+  if (!canControl(who)) return;
+  laneFor(who).crates.forEach(function (r) {
     if (hit(r, pointer.x, pointer.y)) {
-      game.hover = 'f' + r.i;
-      if (game.mode !== 'duel' && game.step === 1) game.cursor[who] = r.i;
-      if (game.mode === 'duel' && game.duelStep[who] === 1) game.cursor[who] = r.i;
-    }
-  });
-  podRects().forEach(function (r) {
-    if (hit(r, pointer.x, pointer.y)) {
-      game.hover = 'p' + r.i;
-      if (game.mode !== 'duel' && game.step === 2) game.cursor[who] = r.i;
-      if (game.mode === 'duel' && game.duelStep[who] === 2) game.cursor[who] = r.i;
+      game.hover = 'c' + r.i;
+      game.cursor[who] = r.i;
     }
   });
 }
@@ -1727,10 +1914,17 @@ function updatePlay(dt) {
   });
   game.floaters = game.floaters.filter(function (f) { return f.life > 0; });
   if (game.screen !== 'play' || game.paused || game.drawer) return;
+  updateArms(dt);
   for (let i = 0; i < 3; i++) if (game.duelStun[i] > 0) game.duelStun[i] = Math.max(0, game.duelStun[i] - dt);
   if (game.phase === 'tip') {
     game.phaseT -= dt;
     if (game.phaseT <= 0) finishTip();
+    return;
+  }
+  if (game.phase === 'install') {
+    game.phaseT -= dt;
+    game.thrust = 0.32;
+    if (game.phaseT <= 0) finishInstall();
     return;
   }
   if (game.phase === 'hoist') {
@@ -1786,10 +1980,10 @@ function textFit(str, x, y, maxW, size, color, align, weight) {
   const weightN = weight || 800;
   ctx.textAlign = align || 'center';
   ctx.textBaseline = 'middle';
-  while (s > 12) {
-    ctx.font = weightN + ' ' + s + 'px ' + FONT;
-    if (!(ctx.measureText(str).width > maxW)) break;
+  ctx.font = weightN + ' ' + s + 'px ' + FONT;
+  while (s > 10 && ctx.measureText(str).width > maxW) {
     s -= 1;
+    ctx.font = weightN + ' ' + s + 'px ' + FONT;
   }
   ctx.fillStyle = color;
   ctx.fillText(str, x, y);
@@ -2005,6 +2199,7 @@ function drawHUD() {
       drawHeart(x + 112, 26, game.duelLives[i] > 0);
       text(String(game.duelLives[i]), x + 126, 26, 14, COL.cream, 'left', 800);
       if (game.duelStun[i] > 0) text('CLAMP', x + w - 8, 26, 11, COL.bad, 'right', 800);
+      else if (game.armJob[i]) text('ARM', x + w - 8, 26, 11, COL.gold, 'right', 800);
       else text(game.duelStep[i] === 1 ? 'CAL' : 'LOAD', x + w - 8, 26, 11, COL.mint, 'right', 800);
       x += w + gap;
     }
@@ -2034,101 +2229,21 @@ function drawStrip() {
   if (!q) return;
   const prompt = q.prompt;
   textFit(prompt, 640, 114, 1200, 20, COL.cream, 'center', 800);
-  let stepText = game.step === 1 ? 'STEP 1 OF 2  ·  CALIBRATE THE FACTOR' : 'STEP 2 OF 2  ·  LOAD THE POD AND LAUNCH';
-  if (game.mode === 'duel') stepText = 'RACE  ·  CALIBRATE, THEN LOAD. FIRST LAUNCH WINS';
-  if (game.mode === 'coop') {
+  let stepText = game.step === 1 ? 'STEP 1 OF 2  ·  LIFT THE FACTOR INTO THE HOLD' : 'STEP 2 OF 2  ·  PICK UP THE CARGO AND LOAD THE PLANE';
+  if (game.phase === 'blast' && game.puzzle) stepText = game.puzzle.worked;
+  if (game.mode === 'duel' && game.phase !== 'blast') stepText = 'DUEL · EACH ARM LOADS ITS PLANE · FIRST CORRECT CARGO WINS';
+  if (game.mode === 'coop' && game.phase !== 'blast') {
     const actor = coopActor();
-    stepText = P_SUIT[actor] + '  ·  ' + (game.step === 1 ? 'CALIBRATE' : 'LOAD & LAUNCH');
+    stepText = P_SUIT[actor] + '  ·  ' + (game.step === 1 ? 'ARM THE FACTOR' : 'LOAD THE CARGO');
     text(stepText, 28, 142, 14, P_COLOR[actor], 'left', 800);
-  } else text(stepText, 28, 142, 13, COL.mint, 'left', 800);
+  } else textFit(stepText, 28, 142, 800, 13, game.phase === 'blast' ? COL.gold : COL.mint, 'left', 800);
   const tRatio = clamp(game.timeLeft / game.timeMax, 0, 1);
   fillRound(860, 132, 380, 14, 7, '#0c1a2c');
   fillRound(860, 132, Math.max(8, 380 * tRatio), 14, 7, game.timeLeft < 5 ? COL.bad : COL.cyan);
   text(Math.max(0, Math.ceil(game.timeLeft)) + 's', 1048, 139, 11, '#062033', 'center', 800);
 }
-function drawHangar() {
-  ctx.save();
-  roundRect(16, 164, 1248, 292, 16);
-  ctx.clip();
-  const g = ctx.createLinearGradient(16, 164, 16, 456);
-  g.addColorStop(0, '#07111f');
-  g.addColorStop(0.45, '#163a68');
-  g.addColorStop(1, '#081018');
-  ctx.fillStyle = g;
-  ctx.fillRect(16, 164, 1248, 292);
-  drawPlanet(210, 268, 46, true);
-  for (let i = 0; i < 18; i++) {
-    const tw = 0.35 + Math.sin(game.t * 2 + i) * 0.35;
-    ctx.globalAlpha = tw;
-    ctx.fillStyle = i % 3 === 0 ? '#ffe7b0' : '#dff6ff';
-    ctx.fillRect(40 + (i * 97) % 680, 190 + (i * 37) % 90, i % 4 === 0 ? 2 : 1.4, i % 4 === 0 ? 2 : 1.4);
-  }
-  ctx.globalAlpha = 1;
-  for (let i = 0; i < 6; i++) {
-    const x = 48 + i * 108;
-    const pulse = 0.45 + Math.sin(game.t * 3 + i) * 0.35;
-    ctx.globalAlpha = pulse;
-    ctx.fillStyle = '#f4fdff';
-    fillRound(x, 172, 28, 6, 3, '#f4fdff');
-    const beam = ctx.createLinearGradient(x, 178, x, 280);
-    beam.addColorStop(0, 'rgba(180, 240, 255, 0.22)');
-    beam.addColorStop(1, 'rgba(120, 210, 255, 0)');
-    ctx.fillStyle = beam;
-    ctx.beginPath();
-    ctx.moveTo(x, 178);
-    ctx.lineTo(x + 28, 178);
-    ctx.lineTo(x + 52, 280);
-    ctx.lineTo(x - 24, 280);
-    ctx.fill();
-    ctx.globalAlpha = 1;
-  }
-  const floor = ctx.createLinearGradient(28, 388, 28, 448);
-  floor.addColorStop(0, '#12304e');
-  floor.addColorStop(1, '#071018');
-  ctx.fillStyle = floor;
-  ctx.fillRect(28, 388, 700, 60);
-  ctx.strokeStyle = 'rgba(90, 200, 255, 0.22)';
-  ctx.lineWidth = 1;
-  for (let x = 40; x < 710; x += 28) {
-    ctx.beginPath();
-    ctx.moveTo(x, 388);
-    ctx.lineTo(x + 16, 448);
-    ctx.stroke();
-  }
-  ctx.strokeStyle = 'rgba(62, 224, 255, 0.55)';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(48, 418);
-  ctx.lineTo(700, 418);
-  ctx.stroke();
-  ctx.fillStyle = '#ffc857';
-  for (let x = 120; x < 640; x += 70) {
-    ctx.beginPath();
-    ctx.moveTo(x, 410);
-    ctx.lineTo(x + 16, 418);
-    ctx.lineTo(x, 426);
-    ctx.closePath();
-    ctx.fill();
-  }
-  ctx.strokeStyle = 'rgba(126, 255, 236, 0.45)';
-  ctx.strokeRect(28, 388, 700, 60);
-  ctx.restore();
-  strokeRound(16, 164, 1248, 292, 16, 'rgba(160, 230, 255, 0.55)', 2);
-  [[16, 164], [1264, 164], [16, 456], [1264, 456]].forEach(function (c, i) {
-    const dx = i % 2 === 0 ? 1 : -1;
-    const dy = i < 2 ? 1 : -1;
-    ctx.strokeStyle = '#7dfff2';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(c[0] + dx * 8, c[1] + dy * 22);
-    ctx.lineTo(c[0] + dx * 8, c[1] + dy * 8);
-    ctx.lineTo(c[0] + dx * 22, c[1] + dy * 8);
-    ctx.stroke();
-  });
-  fillRound(28, 174, 168, 20, 8, 'rgba(4, 12, 24, 0.72)');
-  text('ORBITAL LAUNCHPAD', 112, 184, 11, COL.mint, 'center', 800);
-}
-function drawStarship(x, y, sc, thrust) {
+function drawStarship(x, y, sc, thrust, bay) {
+  bay = bay || 'open';
   ctx.save();
   ctx.translate(x, y);
   ctx.scale(sc, sc);
@@ -2288,8 +2403,12 @@ function drawStarship(x, y, sc, thrust) {
   ctx.closePath();
   ctx.fillStyle = '#ffc857';
   ctx.fill();
-  fillRound(44, -18, 52, 14, 4, 'rgba(6, 18, 36, 0.5)');
-  text('GCD-7', 70, -11, 10, '#e7f7ff', 'center', 800);
+  const hot = bay === 'ready' || bay === 'cargo' || bay === 'factor';
+  fillRound(16, -42, 86, 34, 6, hot ? 'rgba(6, 36, 34, 0.92)' : 'rgba(6, 18, 36, 0.8)');
+  strokeRound(16, -42, 86, 34, 6, hot ? '#7dfff2' : '#b7d7ea', Math.max(1.4, 2 / sc));
+  const door = bay === 'cargo' ? '#ffc857' : (bay === 'factor' ? '#3ee0ff' : (hot ? '#1f6a62' : '#16324e'));
+  fillRound(22, -36 - (hot ? 12 : 2), 74, 14, 3, door);
+  if (sc > 0.6) text(bay === 'cargo' ? 'LOADED' : 'HOLD', 59, -22, 11, '#e8fff8', 'center', 800);
   function engine(ey, eh) {
     const bell = ctx.createLinearGradient(-190, ey, -154, ey);
     bell.addColorStop(0, '#d7f2ff');
@@ -2334,204 +2453,306 @@ function drawStarship(x, y, sc, thrust) {
   }
   ctx.restore();
 }
-function drawCrane(beamOn) {
-  const mastX = 640;
-  const topY = 198;
-  ctx.lineCap = 'round';
-  ctx.strokeStyle = '#6f93b4';
-  ctx.lineWidth = 14;
-  ctx.beginPath();
-  ctx.moveTo(mastX, 442);
-  ctx.lineTo(mastX, topY);
-  ctx.lineTo(470, topY);
-  ctx.stroke();
-  ctx.strokeStyle = '#e7f6ff';
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.moveTo(mastX, 442);
-  ctx.lineTo(mastX, topY);
-  ctx.lineTo(470, topY);
-  ctx.stroke();
-  ctx.fillStyle = '#ffc857';
-  for (let y = 226; y < 420; y += 26) {
-    fillRound(mastX - 9, y, 18, 8, 2, '#ffc857');
+const armBend = [1, 1, 1];
+function solveIK(sx, sy, tx, ty, l1, l2, bounds, preferSign) {
+  let dx = tx - sx;
+  let dy = ty - sy;
+  let dist = Math.hypot(dx, dy);
+  if (dist < 1) dist = 1;
+  const max = l1 + l2 - 2;
+  const minD = Math.abs(l1 - l2) + 2;
+  if (dist > max) {
+    dx *= max / dist;
+    dy *= max / dist;
+    dist = max;
+  } else if (dist < minD) {
+    dx *= minD / dist;
+    dy *= minD / dist;
+    dist = minD;
   }
-  ctx.beginPath();
-  ctx.arc(mastX, topY, 8, 0, Math.PI * 2);
-  ctx.fillStyle = '#f4fdff';
-  ctx.fill();
-  ctx.strokeStyle = '#9adfff';
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.moveTo(478, topY);
-  ctx.lineTo(478, topY + 22);
-  ctx.stroke();
-  const mag = beamOn ? '#d8fff8' : '#16324e';
-  fillRound(456, topY + 22, 44, 16, 5, mag);
-  strokeRound(456, topY + 22, 44, 16, 5, beamOn ? '#ffffff' : '#5ea4c8', 2);
-  ctx.fillStyle = beamOn ? '#062033' : '#7dfff2';
-  ctx.fillRect(466, topY + 28, 6, 4);
-  ctx.fillRect(484, topY + 28, 6, 4);
-  if (beamOn) {
-    const pulse = 0.65 + Math.sin(game.t * 10) * 0.35;
-    ctx.save();
-    ctx.globalAlpha = pulse;
-    ctx.strokeStyle = 'rgba(80, 255, 236, 0.28)';
-    ctx.lineWidth = 16;
-    ctx.beginPath();
-    ctx.moveTo(478, topY + 40);
-    ctx.lineTo(250, 328);
-    ctx.stroke();
-    ctx.globalAlpha = 1;
-    ctx.strokeStyle = 'rgba(220, 255, 252, 0.95)';
-    ctx.lineWidth = 2.5;
-    ctx.setLineDash([8, 7]);
-    ctx.lineDashOffset = -game.t * 40;
-    ctx.beginPath();
-    ctx.moveTo(478, topY + 40);
-    ctx.lineTo(250, 328);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.restore();
-    ctx.beginPath();
-    ctx.arc(250, 328, 7, 0, Math.PI * 2);
-    ctx.fillStyle = '#e8fffb';
-    ctx.fill();
+  const ang = Math.atan2(dy, dx);
+  const cosA = clamp((l1 * l1 + dist * dist - l2 * l2) / (2 * l1 * dist), -1, 1);
+  const bend = Math.acos(cosA);
+  function elbow(sign) {
+    const sAng = ang + sign * bend;
+    return { ex: sx + Math.cos(sAng) * l1, ey: sy + Math.sin(sAng) * l1 };
   }
+  const a = elbow(1);
+  const b = elbow(-1);
+  function inside(e) {
+    if (!bounds) return true;
+    return e.ex > bounds.x + 12 && e.ex < bounds.x + bounds.w - 12 && e.ey > bounds.y + 8 && e.ey < bounds.y + bounds.h - 8;
+  }
+  const preferred = preferSign < 0 ? b : a;
+  const other = preferred === a ? b : a;
+  const pick = (!inside(preferred) && inside(other)) ? other : preferred;
+  const wx = sx + dx;
+  const wy = sy + dy;
+  return {
+    sx: sx, sy: sy, ex: pick.ex, ey: pick.ey, wx: wx, wy: wy,
+    fAng: Math.atan2(wy - pick.ey, wx - pick.ex),
+    sign: pick === a ? 1 : -1
+  };
 }
-function legendFor(index, row) {
-  if (game.mode === 'duel') {
-    const bits = [];
-    for (let p = 0; p < game.players; p++) bits.push(KEYS[p][index]);
-    return bits.join('  ');
-  }
-  if (game.mode === 'coop') {
-    const actor = coopActor();
-    const active = (row === 'factor' && game.step === 1) || (row === 'pod' && game.step === 2);
-    return active ? (KEYS[actor][index] + '  ' + P_SUIT[actor]) : 'WAIT';
-  }
-  return KEYS[0][index] + '   ·   A';
+function laneStep(lane) {
+  if (game.mode === 'duel') return game.duelStep[lane.player];
+  return game.step;
 }
-function drawFactorCard(card, r, index) {
-  const stepNow = game.mode === 'duel' ? true : game.step === 1;
-  const focused = stepNow && game.cursor[game.mode === 'duel' ? 0 : (game.mode === 'coop' ? coopActor() : 0)] === index && (game.mode !== 'duel');
-  let fill = 'rgba(8, 22, 40, 0.94)';
-  let border = 'rgba(126, 223, 255, 0.4)';
-  if (card.state === 'right') { fill = 'rgba(18, 90, 70, 0.95)'; border = COL.good; }
-  else if (card.state === 'wrong') { fill = 'rgba(110, 24, 40, 0.95)'; border = COL.bad; }
-  else if (card.state === 'dim') { fill = 'rgba(8, 16, 28, 0.8)'; border = 'rgba(80, 100, 120, 0.3)'; }
-  else if (focused || game.hover === 'f' + index) { border = COL.gold; }
-  fillRound(r.x, r.y, r.w, r.h, 12, fill);
-  gloss(r.x, r.y, r.w, r.h, 12, card.state === 'right' ? 0.2 : 0.1);
-  strokeRound(r.x, r.y, r.w, r.h, 12, border, focused ? 4 : 2);
-  ctx.strokeStyle = border;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(r.x + 10, r.y + 14);
-  ctx.lineTo(r.x + 10, r.y + 8);
-  ctx.lineTo(r.x + 18, r.y + 8);
-  ctx.moveTo(r.x + r.w - 18, r.y + 8);
-  ctx.lineTo(r.x + r.w - 10, r.y + 8);
-  ctx.lineTo(r.x + r.w - 10, r.y + 14);
-  ctx.stroke();
-  const color = card.state === 'dim' ? COL.dim : COL.cream;
-  text(card.label, r.x + r.w / 2, r.y + 34, 32, card.correct && card.state === 'right' ? COL.mint : color, 'center', 800);
-  textFit(card.sub || '', r.x + r.w / 2, r.y + 64, r.w - 16, 13, COL.gold, 'center', 700);
-  text(legendFor(index, 'factor'), r.x + r.w / 2, r.y + r.h - 12, 11, COL.dim, 'center', 700);
-  if (game.mode === 'duel') {
-    for (let p = 0; p < game.players; p++) {
-      if (game.duelStep[p] === 1 && game.cursor[p] === index && game.duelLives[p] > 0) {
-        ctx.fillStyle = P_COLOR[p];
-        ctx.fillRect(r.x + 8 + p * 14, r.y + 8, 10, 10);
-      }
-    }
-  }
+function laneCards(lane) {
+  return laneStep(lane) === 1 ? game.factorCards : game.valueCards;
 }
-function drawPod(card, r, index, sealed) {
-  const activeStep = game.mode === 'duel' ? false : game.step === 2;
-  const who = game.mode === 'coop' ? coopActor() : 0;
-  const focused = game.mode !== 'duel' && activeStep && game.cursor[who] === index;
+function bayMode(lane) {
+  const mine = game.mode !== 'duel' || lane.player === game.winPlayer;
+  if ((game.phase === 'blast' || game.phase === 'hoist') && mine) return 'cargo';
+  if (game.phase === 'install' && mine) return 'factor';
+  if (game.mode === 'duel') return game.duelStep[lane.player] === 2 ? 'ready' : 'open';
+  return game.step === 2 ? 'ready' : 'open';
+}
+function crateHeld(lane, index) {
+  const p = lane.armPlayer;
+  if ((game.phase === 'hoist' || game.phase === 'install') && game.winPlayer === p && game.winSlot === index) return true;
+  const job = game.armJob[p];
+  return !!(job && job.slot === index && job.t > job.dur * 0.26);
+}
+function drawCrate(card, r, index, player, held) {
+  const focused = game.cursor[player] === index && (game.phase === 'play' || game.phase === 'tip');
+  let top = '#2a4664';
   let fill = '#18283a';
-  let border = '#d5e8f6';
-  if (card && card.state === 'right') { fill = '#0e6a48'; border = COL.good; }
-  else if (card && card.state === 'wrong') { fill = '#8d2438'; border = '#ffd0d8'; }
-  else if (focused || game.hover === 'p' + index) border = COL.gold;
-  const podGrad = ctx.createLinearGradient(r.x, r.y, r.x, r.y + r.h);
-  podGrad.addColorStop(0, card && card.state === 'right' ? '#14966a' : (card && card.state === 'wrong' ? '#c43a52' : '#24384e'));
-  podGrad.addColorStop(1, fill);
-  fillRound(r.x, r.y, r.w, r.h, 16, podGrad);
-  gloss(r.x, r.y, r.w, r.h, 16, 0.16);
-  strokeRound(r.x, r.y, r.w, r.h, 16, border, focused ? 5 : 3);
+  let border = focused ? P_COLOR[player] : '#d5e8f6';
+  if (card && card.state === 'right') { top = '#1db67a'; fill = '#0e6a48'; border = COL.good; }
+  else if (card && card.state === 'wrong') { top = '#e25b73'; fill = '#8d2438'; border = '#ffd0d8'; }
+  else if (card && card.state === 'dim') { top = '#243244'; fill = '#121c2a'; border = 'rgba(120,140,160,0.35)'; }
   ctx.save();
-  roundRect(r.x, r.y, r.w, r.h, 16);
+  ctx.globalAlpha = held ? 0.28 : 1;
+  const grad = ctx.createLinearGradient(r.x, r.y, r.x, r.y + r.h);
+  grad.addColorStop(0, top);
+  grad.addColorStop(1, fill);
+  fillRound(r.x, r.y, r.w, r.h, 14, grad);
+  gloss(r.x, r.y, r.w, r.h, 14, 0.16);
+  strokeRound(r.x, r.y, r.w, r.h, 14, border, focused ? 4 : 2.5);
+  ctx.save();
+  roundRect(r.x, r.y, r.w, r.h, 14);
   ctx.clip();
-  for (let i = 0; i < 7; i++) {
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255, 200, 80, 0.9)' : 'rgba(8, 20, 36, 0.85)';
-    ctx.fillRect(r.x + i * 16, r.y, 16, 8);
+  const stripe = game.puzzle ? (CAT_COLOR[game.puzzle.pair.cat] || COL.gold) : COL.gold;
+  for (let i = 0; i < 8; i++) {
+    ctx.fillStyle = i % 2 === 0 ? stripe : 'rgba(8, 16, 28, 0.85)';
+    ctx.fillRect(r.x + i * 14, r.y, 14, r.h > 90 ? 8 : 5);
   }
   ctx.restore();
-  [[14, 22], [r.w - 22, 22], [14, r.h - 54], [r.w - 22, r.h - 54]].forEach(function (p) {
-    ctx.beginPath();
-    ctx.arc(r.x + p[0], r.y + p[1], 3, 0, Math.PI * 2);
-    ctx.fillStyle = '#9fd4ee';
-    ctx.fill();
-  });
-  if (sealed) {
-    text('SEALED POD', r.x + r.w / 2, r.y + r.h / 2 - 12, 22, COL.dim, 'center', 800);
-    text('CALIBRATE FIRST', r.x + r.w / 2, r.y + r.h / 2 + 18, 13, COL.cyan, 'center', 700);
-  } else if (card) {
-    text('CARGO POD', r.x + r.w / 2, r.y + 42, 12, COL.gold, 'center', 800);
-    textFit(card.text, r.x + r.w / 2, r.y + 108, r.w - 24, 32, '#ffffff', 'center', 800);
+  const hy = r.y + Math.max(18, Math.min(r.h * 0.3, 46));
+  fillRound(r.x + r.w / 2 - 16, hy - 5, 32, 10, 3, '#e7f7ff');
+  strokeRound(r.x + r.w / 2 - 16, hy - 5, 32, 10, 3, '#062033', 1.5);
+  if (card) {
+    ctx.save();
+    roundRect(r.x + 6, r.y + 12, r.w - 12, r.h - 20, 8);
+    ctx.clip();
+    const main = card.label || card.text || '';
+    const sub = card.label ? (card.sub || '') : 'CARGO';
+    const tall = r.h > 140;
+    const mainSize = tall ? 28 : (r.h > 80 ? 18 : 15);
+    textFit(main, r.x + r.w / 2, r.y + r.h * (tall ? 0.48 : 0.58), r.w - 22, mainSize, '#ffffff', 'center', 800);
+    if (r.h > 78 && sub) textFit(sub, r.x + r.w / 2, r.y + r.h * (tall ? 0.66 : 0.76), r.w - 22, 12, COL.gold, 'center', 700);
+    ctx.restore();
   }
-  fillRound(r.x + 16, r.y + r.h - 42, r.w - 32, 26, 8, 'rgba(0,0,0,0.28)');
-  text(legendFor(index, 'pod'), r.x + r.w / 2, r.y + r.h - 29, 13, COL.cream, 'center', 800);
-  if (game.mode === 'duel') {
-    for (let p = 0; p < game.players; p++) {
-      if (game.duelStep[p] === 2 && game.cursor[p] === index && game.duelLives[p] > 0) {
-        ctx.fillStyle = P_COLOR[p];
-        ctx.fillRect(r.x + 12 + p * 16, r.y + 16, 12, 12);
-      }
-    }
+  if (r.h > 70) {
+    fillRound(r.x + 10, r.y + r.h - 28, r.w - 20, 20, 7, 'rgba(0,0,0,0.28)');
+    let legend = KEYS[0][index] + '  ·  SPACE';
+    if (game.mode === 'duel') legend = KEYS[player][index];
+    else if (game.mode === 'coop') legend = KEYS[coopActor()][index] + '  ' + P_SUIT[coopActor()];
+    text(legend, r.x + r.w / 2, r.y + r.h - 18, 12, COL.cream, 'center', 800);
   }
+  ctx.restore();
 }
-function drawStage() {
-  drawHangar();
-  const flying = game.phase === 'blast';
-  const sx = 300 + (flying ? game.shipShift : 0);
-  const sy = 318 - (flying ? game.shipShift * 0.28 : 0);
-  if (sx < 1100) drawStarship(sx, sy, 1, game.thrust);
-  const beam = (game.mode !== 'duel' && game.step === 2) || game.phase === 'hoist' || game.phase === 'blast';
-  if (!flying) drawCrane(beam);
-  panel(748, 176, 500, 268, 14);
-  text('CONVERSION CONSOLE', 998, 196, 14, COL.cyan, 'center', 800);
-  if (game.mode !== 'duel' && game.step === 2 && game.lockedFactor) {
-    text('LOCKED  ' + game.lockedFactor.label, 998, 214, 13, COL.mint, 'center', 800);
-  } else text('PICK ×1000  ÷1000  ×100  ÷100  ×60  ÷60', 998, 214, 11, COL.dim, 'center', 700);
-  const rects = factorRects();
-  for (let i = 0; i < game.factorCards.length; i++) drawFactorCard(game.factorCards[i], rects[i], i);
-  if (game.phase === 'hoist' && game.winSlot >= 0) {
-    const from = podRects()[game.winSlot];
-    const t = 1 - clamp(game.phaseT / 0.58, 0, 1);
-    const e = t * t * (3 - 2 * t);
-    const x = from.x + from.w / 2 + (250 - (from.x + from.w / 2)) * e;
-    const y = from.y + (300 - from.y) * e;
-    fillRound(x - 70, y - 22, 140, 44, 10, '#12384a');
-    strokeRound(x - 70, y - 22, 140, 44, 10, COL.mint, 2);
-    textFit(game.valueCards[game.winSlot].text, x, y, 128, 16, '#ffffff', 'center', 800);
+function drawRobotArm(lane, pose, color) {
+  if (lane.duel) drawGantry(lane, pose, color);
+  else drawJointedArm(lane, pose, color);
+}
+function drawHeldPlate(x, y, label, color, wide) {
+  const plateW = wide ? 112 : 88;
+  fillRound(x - plateW / 2, y - 15, plateW, 28, 7, '#0c2238');
+  strokeRound(x - plateW / 2, y - 15, plateW, 28, 7, color, 2);
+  textFit(label, x, y - 1, plateW - 12, 13, '#ffffff', 'center', 800);
+}
+function drawGantry(lane, pose, color) {
+  const x = clamp(pose.aim.x, lane.rail.x + 16, lane.rail.x + lane.rail.w - 16);
+  const top = lane.railY + 6;
+  const tip = Math.max(top + 12, pose.aim.y);
+  const slim = lane.box.h < 210;
+  ctx.save();
+  ctx.lineCap = 'round';
+  fillRound(x - 20, lane.railY - 12, 40, 18, 5, '#10283f');
+  strokeRound(x - 20, lane.railY - 12, 40, 18, 5, color, 2);
+  ctx.strokeStyle = '#d5e6f2';
+  ctx.lineWidth = slim ? 5 : 7;
+  ctx.beginPath();
+  ctx.moveTo(x, top);
+  ctx.lineTo(x, tip);
+  ctx.stroke();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x, top);
+  ctx.lineTo(x, tip);
+  ctx.stroke();
+  const spread = (slim ? 5 : 7) + (1 - pose.pinch) * (slim ? 7 : 11);
+  const len = slim ? 8 : 14;
+  ctx.strokeStyle = '#f7fdff';
+  ctx.lineWidth = slim ? 2.5 : 3.5;
+  ctx.beginPath();
+  ctx.moveTo(x - spread, tip);
+  ctx.lineTo(x - spread * 0.65, tip + len);
+  ctx.moveTo(x + spread, tip);
+  ctx.lineTo(x + spread * 0.65, tip + len);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(x, tip, slim ? 3.5 : 5, 0, Math.PI * 2);
+  ctx.fillStyle = '#f4fbff';
+  ctx.fill();
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = color;
+  ctx.stroke();
+  if (pose.hold) drawHeldPlate(x, tip - 18, pose.hold, color, !slim);
+  ctx.restore();
+}
+function drawJointedArm(lane, pose, color) {
+  const sx = pose.baseX;
+  const sy = lane.railY + lane.shoulder;
+  const who = lane.armPlayer || 0;
+  const ik = solveIK(sx, sy, pose.aim.x, pose.aim.y, lane.l1, lane.l2, lane.box, armBend[who]);
+  armBend[who] = ik.sign;
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  fillRound(sx - 26, lane.railY - 16, 52, 24, 6, '#10283f');
+  strokeRound(sx - 26, lane.railY - 16, 52, 24, 6, color, 2);
+  ctx.strokeStyle = '#c5d7e6';
+  ctx.lineWidth = 14;
+  ctx.beginPath();
+  ctx.moveTo(sx, sy);
+  ctx.lineTo(ik.ex, ik.ey);
+  ctx.lineTo(ik.wx, ik.wy);
+  ctx.stroke();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(sx, sy);
+  ctx.lineTo(ik.ex, ik.ey);
+  ctx.lineTo(ik.wx, ik.wy);
+  ctx.stroke();
+  function joint(jx, jy, rad) {
+    ctx.beginPath();
+    ctx.arc(jx, jy, rad, 0, Math.PI * 2);
+    ctx.fillStyle = '#f4fbff';
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.stroke();
   }
-  if (game.phase === 'blast') {
+  joint(sx, sy, 10);
+  joint(ik.ex, ik.ey, 8);
+  const spread = 7 + (1 - pose.pinch) * 12;
+  const px = Math.cos(ik.fAng);
+  const py = Math.sin(ik.fAng);
+  const nx = -py;
+  const ny = px;
+  ctx.strokeStyle = '#f4fbff';
+  ctx.lineWidth = 4;
+  [-1, 1].forEach(function (side) {
+    ctx.beginPath();
+    ctx.moveTo(ik.wx + nx * spread * side * 0.25, ik.wy + ny * spread * side * 0.25);
+    ctx.lineTo(ik.wx + px * 16 + nx * spread * side, ik.wy + py * 16 + ny * spread * side);
+    ctx.stroke();
+  });
+  joint(ik.wx, ik.wy, 6);
+  if (pose.hold) drawHeldPlate(ik.wx - px * 8, ik.wy - py * 8, pose.hold, color, true);
+  ctx.restore();
+}
+function drawLane(lane) {
+  const box = lane.box;
+  const player = lane.armPlayer;
+  ctx.save();
+  roundRect(box.x, box.y, box.w, box.h, 16);
+  ctx.clip();
+  const sky = ctx.createLinearGradient(box.x, box.y, box.x, box.y + box.h);
+  sky.addColorStop(0, '#07111f');
+  sky.addColorStop(0.55, '#14375f');
+  sky.addColorStop(1, '#070d16');
+  ctx.fillStyle = sky;
+  ctx.fillRect(box.x, box.y, box.w, box.h);
+  if (!lane.duel) {
+    drawPlanet(210, box.y + 78, 34, true);
+    ctx.fillStyle = 'rgba(255,255,255,0.8)';
+    for (let i = 0; i < 16; i++) {
+      ctx.globalAlpha = 0.35 + Math.sin(game.t * 2 + i) * 0.25;
+      ctx.fillRect(box.x + 40 + (i * 83) % 980, box.y + 24 + (i * 29) % 70, 2, 2);
+    }
+    ctx.globalAlpha = 1;
+  }
+  const floorY = box.y + box.h - (lane.duel ? 16 : 28);
+  const floor = ctx.createLinearGradient(box.x, floorY - 30, box.x, box.y + box.h);
+  floor.addColorStop(0, 'rgba(16, 42, 70, 0)');
+  floor.addColorStop(1, 'rgba(8, 16, 28, 0.95)');
+  ctx.fillStyle = floor;
+  ctx.fillRect(box.x, floorY - 30, box.w, box.h);
+  ctx.restore();
+  strokeRound(box.x, box.y, box.w, box.h, 16, lane.duel ? P_COLOR[player] : 'rgba(160, 230, 255, 0.55)', lane.duel ? 2 : 2);
+  const pose = armPose(lane);
+  const flying = game.phase === 'blast' && (game.mode !== 'duel' || lane.player === game.winPlayer);
+  let px = lane.plane.x + (flying ? game.shipShift : 0);
+  let py = lane.plane.y - (flying ? game.shipShift * 0.22 : 0);
+  const thrust = flying ? 1 : (game.phase === 'hoist' && (game.mode !== 'duel' || lane.player === game.winPlayer) ? 0.62 : 0.22);
+  if (px < 1400) drawStarship(px, py, lane.plane.sc, thrust, bayMode(lane));
+  const hotBay = bayMode(lane) === 'ready' || bayMode(lane) === 'cargo';
+  const glow = ctx.createRadialGradient(lane.hatch.x, lane.hatch.y, 2, lane.hatch.x, lane.hatch.y, lane.duel ? 18 : 28);
+  glow.addColorStop(0, hotBay ? 'rgba(125,255,242,0.45)' : 'rgba(62,224,255,0.16)');
+  glow.addColorStop(1, 'rgba(62,224,255,0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(lane.hatch.x, lane.hatch.y, lane.duel ? 18 : 28, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(170, 210, 230, 0.85)';
+  ctx.lineWidth = lane.duel ? 4 : 8;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(lane.rail.x, lane.rail.y);
+  ctx.lineTo(lane.rail.x + lane.rail.w, lane.rail.y);
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(lane.rail.x, lane.rail.y);
+  ctx.lineTo(lane.rail.x + lane.rail.w, lane.rail.y);
+  ctx.stroke();
+  const cards = laneCards(lane);
+  for (let i = 0; i < 4; i++) drawCrate(cards[i], lane.crates[i], i, player, crateHeld(lane, i));
+  const color = (game.mode === 'duel' && game.duelLives[player] <= 0) ? '#60788e' : P_COLOR[Math.max(0, player)];
+  ctx.save();
+  roundRect(box.x + 2, box.y + 2, box.w - 4, box.h - 4, 14);
+  ctx.clip();
+  drawRobotArm(lane, pose, color);
+  ctx.restore();
+  const tag = lane.duel ? P_NAME[player] : 'LOADER ARM';
+  fillRound(box.x + 12, box.y + 10, lane.duel ? 168 : 150, 22, 7, 'rgba(4,12,24,0.72)');
+  textFit(tag, box.x + (lane.duel ? 96 : 87), box.y + 21, lane.duel ? 156 : 138, 11, lane.duel ? P_COLOR[player] : COL.mint, 'center', 800);
+  let badge = '';
+  if (lane.duel && game.duelFactor[player]) badge = 'FACTOR ' + game.duelFactor[player];
+  else if (!lane.duel && game.step === 2 && game.lockedFactor) badge = 'FACTOR ' + game.lockedFactor.label;
+  if (badge) {
+    textFit(badge, lane.plane.x, lane.plane.y + (lane.duel ? 28 : 78), lane.duel ? 150 : 220, lane.duel ? 11 : 13, COL.mint, 'center', 800);
+  }
+  if (lane.duel && game.duelStun[player] > 0) {
+    text('CLAMPED', box.x + box.w - 16, box.y + 20, 12, COL.bad, 'right', 800);
+  }
+  if (flying) {
     ctx.save();
     ctx.globalAlpha = clamp(1 - game.phaseT / 0.92, 0, 1);
-    text('LAUNCH!', 420, 250, 54, COL.gold, 'center', 800);
-    if (game.puzzle) textFit(game.puzzle.worked, 420, 300, 520, 16, COL.cream, 'center', 700);
+    text('LAUNCH!', lane.plane.x, box.y + (lane.duel ? 18 : 78), lane.duel ? 22 : 46, COL.gold, 'center', 800);
     ctx.restore();
   }
 }
-function drawDeck() {
-  panel(16, 466, 1248, 238, 16);
-  const sealed = game.mode !== 'duel' && game.step === 1 && game.tipMode !== 'timeout' && game.tipMode !== 'dead';
-  const rects = podRects();
-  for (let i = 0; i < 4; i++) drawPod(game.valueCards[i], rects[i], i, sealed);
+function drawApron() {
+  if (!game.puzzle) return;
+  playField().forEach(drawLane);
 }
 function drawTipBanner() {
   const msg = game.phase === 'tip' ? game.tip : (game.tipT > 0 ? game.tip : '');
@@ -2648,8 +2869,8 @@ function drawTitle() {
   strokeRound(lay.start.x, lay.start.y, lay.start.w, lay.start.h, 14, startHot ? COL.gold : 'rgba(255,255,255,' + (0.55 + pulse * 0.45) + ')', startHot ? 4 : 2);
   text('LAUNCH SHIFT', lay.start.x + lay.start.w / 2, lay.start.y + 32, 26, '#062033', 'center', 800);
   text('Best ' + readBest(), lay.start.x + lay.start.w + 16, lay.start.y + 32, 14, COL.gold, 'left', 700);
-  text('Arrows move  ·  Enter confirms  ·  1–4 / QWER / UIOP  ·  Gamepads  ·  M mute  ·  F units', 28, 648, 13, COL.dim, 'left', 700);
-  text('P1 mouse or 1 2 3 4  ·  P2 Q W E R  ·  P3 U I O P  ·  Co-op shares one score', 28, 670, 13, COL.dim, 'left', 700);
+  text('Arrows slide the arm  ·  Space grabs  ·  Click a crate  ·  1–4 / QWER / UIOP  ·  M mute', 28, 648, 13, COL.dim, 'left', 700);
+  text('P1 mouse or 1 2 3 4  ·  P2 Q W E R  ·  P3 U I O P  ·  Duel: up to 3 arms, each loading a plane', 28, 670, 13, COL.dim, 'left', 700);
   if (auditMsg !== 'ok') textFit(auditMsg, 640, 700, 1200, 12, COL.bad, 'center', 700);
 }
 function drawOver() {
@@ -2696,8 +2917,7 @@ function drawPlay() {
   }
   drawHUD();
   drawStrip();
-  drawStage();
-  drawDeck();
+  drawApron();
   drawNote();
   drawTipBanner();
   drawFloaters();
