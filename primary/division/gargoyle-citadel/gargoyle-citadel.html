@@ -1,0 +1,3232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="grade" content="P3-P5">
+<meta name="theme-color" content="#100818">
+<title>Gargoyle Citadel: Long-Division RPG</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23100818'/%3E%3Cpath d='M10 46 L32 14 L54 46 Z' fill='%236e7384'/%3E%3Ccircle cx='26' cy='34' r='3' fill='%23ff3355'/%3E%3Ccircle cx='38' cy='34' r='3' fill='%23ff3355'/%3E%3Cpath d='M32 28 L36 40 L28 40 Z' fill='%23ffd56a'/%3E%3C/svg%3E">
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: #100818;
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+    overscroll-behavior: none;
+  }
+  body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  canvas {
+    display: block;
+    background: #100818;
+    touch-action: none;
+    outline: none;
+  }
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  noscript {
+    color: #f4e6c8;
+    font-family: "Avenir Next", "Trebuchet MS", sans-serif;
+    padding: 24px;
+  }
+</style>
+</head>
+<body>
+<noscript>Gargoyle Citadel needs JavaScript and a canvas-capable browser.</noscript>
+<canvas id="game" tabindex="0" width="1600" height="900" aria-label="Gargoyle Citadel: Long-Division RPG. Singapore Primary 3 to 5 long division."></canvas>
+<p id="about" class="sr">Gargoyle Citadel: Long-Division RPG. Singapore Primary 3 to 5. Divide from the highest place value, bring remainders down, place a zero in the quotient when a gargoyle has fewer hitpoints than the divisor, and record a final remainder. Strike the gargoyle once for each quotient hit, raise your shield to block its claw, then lock the digit. A wrong lock and a claw that gets past the shield both spend hearts. Solo: J or Space or click the gargoyle to strike, K or Shift to raise the shield, L or Enter to lock, or gamepad A, B, and X. Co-op shares one team score and shared hearts. Players take turns. Player 2 strikes with Q, blocks with W, locks with E, or uses gamepad 1. Player 3 strikes with U, blocks with I, locks with O, or uses gamepad 2. The final remainder is still chosen on four crystal cards with 1 2 3 4, Q W E R, or U I O P. Duel is a race: the first player to lock the correct quotient wins the star. A wrong lock costs a lane life and stuns that player for 1.5 seconds. Press M to mute. Press Escape to pause.</p>
+<p id="live" class="sr" aria-live="polite"></p>
+<pre id="audit" class="sr"></pre>
+<script>
+'use strict';
+
+/* Gargoyle Citadel: Long-Division RPG
+   Singapore Primary 3–5 standard long division.
+   Highest place first, remainder bring-down, zero in the quotient, final remainder. */
+
+const VW = 1600;
+const VH = 900;
+const FONT = '"Avenir Next", "Trebuchet MS", "Segoe UI", sans-serif';
+const STORE_KEY = 'gargoyle-citadel-v1';
+const HISTORY_MAX = 8;
+const HUD_H = 64;
+const SCROLL_Y = 70;
+const SCROLL_H = 182;
+const STAGE_Y = 260;
+const CARD_Y = 642;
+const CARD_H = 232;
+const GROUND = 616;
+const WALL_X = 500;
+const WALL_TOP = 518;
+const PANEL_SPLIT = 930;
+
+const TIME_LIMIT = { easy: 32, medium: 22, hard: 16, extreme: 10 };
+const DIFF_MUL = { easy: 1, medium: 1.35, hard: 1.6, extreme: 2 };
+const EXT_DIVS = [12, 15, 20, 25, 30, 40];
+const PLACE_FULL = ['ONES', 'TENS', 'HUNDREDS', 'THOUSANDS'];
+const PLACE_SHORT = ['O', 'T', 'H', 'TH'];
+
+const PLAYERS = [
+  { name: 'CRIMSON PALADIN', badge: 'P1 RED', color: '#ff3355', gold: '#ffd0d8', keys: ['1', '2', '3', '4'] },
+  { name: 'AZURE MAGE', badge: 'P2 BLUE', color: '#3d7dff', gold: '#c9dcff', keys: ['Q', 'W', 'E', 'R'] },
+  { name: 'EMERALD RANGER', badge: 'P3 GREEN', color: '#2ee59d', gold: '#d4ffe9', keys: ['U', 'I', 'O', 'P'] }
+];
+const P1_NUM = { Digit1: 0, Digit2: 1, Digit3: 2, Digit4: 3, Numpad1: 0, Numpad2: 1, Numpad3: 2, Numpad4: 3 };
+const P2_NUM = { KeyQ: 0, KeyW: 1, KeyE: 2, KeyR: 3 };
+const P3_NUM = { KeyU: 0, KeyI: 1, KeyO: 2, KeyP: 3 };
+
+const DIFFS = [
+  { id: 'easy', name: 'EASY', grade: 'P3A', title: "Squire's Watch", blurb: '3-digit dividends divided by 2, 3, 4 or 5. Exact quotients, with remainders passed to the next place.' },
+  { id: 'medium', name: 'MEDIUM', grade: 'P3B–4A', title: "Knight's Crusade", blurb: '4-digit dividends divided by 2 to 9. Leading-digit merges, a 0 inside the quotient, and trailing zeros.' },
+  { id: 'hard', name: 'HARD', grade: 'P4B', title: "Paladin's Siege", blurb: '4-digit dividends divided by 3 to 9 that leave a final remainder crystal to record.' },
+  { id: 'extreme', name: 'EXTREME', grade: 'P5', title: 'Arch-Mage Citadel', blurb: '4-digit dividends divided by 12, 15, 20, 25, 30 or 40. Zeros, remainders, a brisk timer, and combo multipliers.' }
+];
+const MODES = [
+  { id: 'solo', name: 'SOLO QUEST', blurb: 'Swing once per quotient hit, raise the shield to block the claw, then lock the digit. A wrong lock or a claw both spend hearts.' },
+  { id: 'coop', name: 'TEAM CO-OP', blurb: 'One team score and shared hearts. The active knight strikes, blocks with the shield, and locks while the gargoyle claws.' },
+  { id: 'duel', name: 'CITADEL DUEL', blurb: 'Each knight builds a strike count. First correct lock wins the star. Claws and bad locks cost a lane life.' }
+];
+const CLAW = {
+  easy: { gap: 2.55, wind: 0.82 },
+  medium: { gap: 2.05, wind: 0.64 },
+  hard: { gap: 1.62, wind: 0.52 },
+  extreme: { gap: 1.22, wind: 0.42 }
+};
+const MENU = [
+  ['p1', 'p2', 'p3'],
+  ['d-easy', 'd-medium', 'd-hard', 'd-extreme'],
+  ['m-solo', 'm-coop', 'm-duel'],
+  ['start']
+];
+const MODE_HUD = { solo: 'SOLO QUEST', coop: 'TEAM CO-OP', duel: 'CITADEL DUEL' };
+
+const STARS = [];
+for (let i = 0; i < 90; i++) {
+  STARS.push({
+    x: Math.random() * VW,
+    y: Math.random() * 560,
+    r: Math.random() * 1.5 + 0.3,
+    p: Math.random() * Math.PI * 2
+  });
+}
+const TORCHES = [
+  { x: 80, y: 548 },
+  { x: 430, y: 548 },
+  { x: 1540, y: 500 }
+];
+
+let canvas, ctx, liveEl;
+const audio = { ctx: null, master: null, musicGain: null, sfxGain: null, muted: false, noise: null };
+const music = { next: 0, step: 0 };
+const pads = { prev: [null, null, null] };
+
+const G = {
+  screen: 'title',
+  players: 1,
+  diff: 'easy',
+  mode: 'solo',
+  menuRow: 3,
+  menuCol: 0,
+  hoverId: '',
+  hover: -1,
+  score: 0,
+  hearts: 3,
+  cleared: 0,
+  streak: 0,
+  bestStreak: 0,
+  best: { easy: 0, medium: 0, hard: 0, extreme: 0 },
+  stars: [0, 0, 0],
+  spoils: [0, 0, 0],
+  lives: [3, 3, 3],
+  stun: [0, 0, 0],
+  sel: [0, 0, 0],
+  selOn: [false, false, false],
+  history: [],
+  battle: null,
+  stepIndex: 0,
+  revealed: 0,
+  revealRem: false,
+  displayHP: [],
+  gargState: [],
+  cards: [],
+  phase: 'choose',
+  animT: 0,
+  animDur: 0,
+  timeLeft: 32,
+  timeMax: 32,
+  question: 0,
+  actor: 0,
+  solver: 0,
+  confirming: false,
+  tip: '',
+  tipT: 0,
+  wrongIndex: -1,
+  chosenIndex: -1,
+  pendingDefeat: false,
+  defeatReason: '',
+  workLines: [],
+  flyer: null,
+  orb: null,
+  pop: 0,
+  shake: 0,
+  hitMark: 0,
+  particles: [],
+  floaters: [],
+  strikes: [0, 0, 0],
+  strikeCd: [0, 0, 0],
+  dodgeT: [0, 0, 0],
+  dodgeCd: [0, 0, 0],
+  hurtT: [0, 0, 0],
+  iframe: [0, 0, 0],
+  lungeT: [0, 0, 0],
+  gargFlinch: 0,
+  threat: null,
+  t: 0,
+  lastTs: 0,
+  reduce: false,
+  lastPts: 0,
+  lastSpeed: 0,
+  champion: false,
+  overReason: '',
+  stepWins: [0, 0, 0]
+};
+
+function randInt(a, b) { return a + Math.floor(Math.random() * (b - a + 1)); }
+function pick(arr) { return arr[randInt(0, arr.length - 1)]; }
+function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+function lerp(a, b, t) { return a + (b - a) * t; }
+function shuffle(list) {
+  const a = list.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const t = a[i];
+    a[i] = a[j];
+    a[j] = t;
+  }
+  return a;
+}
+function commas(n) { return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+function isSeen(id, history) { return history.indexOf(id) !== -1; }
+function diffById(id) {
+  for (let i = 0; i < DIFFS.length; i++) if (DIFFS[i].id === id) return DIFFS[i];
+  return DIFFS[0];
+}
+function modeById(id) {
+  for (let i = 0; i < MODES.length; i++) if (MODES[i].id === id) return MODES[i];
+  return MODES[0];
+}
+function comboMul() {
+  if (G.streak >= 3) return 3;
+  if (G.streak >= 2) return 2;
+  return 1;
+}
+function hasPassOver(b) {
+  for (let i = 0; i < b.steps.length - 1; i++) if (b.steps[i].remainderPassed > 0) return true;
+  return false;
+}
+function hasInternalZero(s) {
+  for (let i = 1; i < s.length - 1; i++) if (s.charAt(i) === '0') return true;
+  return false;
+}
+
+function makeBattle(dividend, divisor) {
+  const digits = String(dividend).split('').map(Number);
+  const steps = [];
+  let idx = 0;
+  let current = 0;
+  while (idx < digits.length) {
+    current = current * 10 + digits[idx];
+    const at = idx;
+    idx += 1;
+    if (steps.length === 0 && current < divisor && idx < digits.length) continue;
+    const q = Math.floor(current / divisor);
+    const prod = q * divisor;
+    const rem = current - prod;
+    const nextDigit = idx < digits.length ? digits[idx] : null;
+    steps.push({
+      currentHP: current,
+      quotientDigit: q,
+      productSubtracted: prod,
+      remainderPassed: rem,
+      nextDigit: nextDigit,
+      nextHP: nextDigit == null ? null : rem * 10 + nextDigit,
+      alignIndex: at
+    });
+    current = rem;
+  }
+  const gargoyles = steps.map(function (step, si) {
+    const slotStart = si === 0 ? 0 : step.alignIndex;
+    const slotEnd = step.alignIndex;
+    const merged = slotEnd > slotStart;
+    const power = digits.length - 1 - slotEnd;
+    const place = PLACE_FULL[power] || 'ONES';
+    const short = PLACE_SHORT[power] || 'O';
+    const parts = [];
+    for (let k = slotStart; k <= slotEnd; k++) parts.push(PLACE_SHORT[digits.length - 1 - k] || 'O');
+    return {
+      baseHP: si === 0 ? step.currentHP : digits[slotEnd],
+      slotStart: slotStart,
+      slotEnd: slotEnd,
+      place: place,
+      short: short,
+      merged: merged,
+      spanShort: parts.join('+')
+    };
+  });
+  const quotientStr = steps.map(function (s) { return String(s.quotientDigit); }).join('');
+  const remainder = steps.length ? steps[steps.length - 1].remainderPassed : dividend;
+  let leadNote = '';
+  if (gargoyles.length && gargoyles[0].merged) {
+    leadNote = 'Leading digit ' + digits[0] + ' is smaller than ' + divisor
+      + ', so ' + gargoyles[0].spanShort + ' merge into one ' + gargoyles[0].baseHP
+      + ' HP gargoyle (' + gargoyles[0].baseHP + ' ' + gargoyles[0].place.toLowerCase() + ').';
+  }
+  return {
+    dividend: dividend,
+    divisor: divisor,
+    digits: digits,
+    steps: steps,
+    gargoyles: gargoyles,
+    quotient: parseInt(quotientStr, 10),
+    quotientStr: quotientStr,
+    remainder: remainder,
+    leadNote: leadNote,
+    id: dividend + '÷' + divisor
+  };
+}
+
+function quotientWithInternalZero(qMin, qMax, divisor, digitsMin, digitsMax) {
+  for (let t = 0; t < 60; t++) {
+    const s = String(randInt(qMin, qMax)).split('');
+    if (s.length < 3) continue;
+    s[randInt(1, s.length - 2)] = '0';
+    if (s[0] === '0') continue;
+    const q = parseInt(s.join(''), 10);
+    if (q < qMin || q > qMax) continue;
+    const dividend = q * divisor;
+    const n = String(dividend).length;
+    if (n < digitsMin || n > digitsMax) continue;
+    return q;
+  }
+  return null;
+}
+
+function generateEasy(history) {
+  for (let attempt = 0; attempt < 320; attempt++) {
+    const divisor = pick([2, 3, 4, 5]);
+    const qMin = Math.ceil(100 / divisor);
+    const qMax = Math.floor(999 / divisor);
+    const q = randInt(qMin, qMax);
+    const dividend = q * divisor;
+    if (dividend < 100 || dividend > 999) continue;
+    const id = dividend + '÷' + divisor;
+    if (isSeen(id, history) && attempt < 270) continue;
+    const b = makeBattle(dividend, divisor);
+    if (b.remainder !== 0 || b.quotient !== q) continue;
+    if (b.steps[0].quotientDigit === 0) continue;
+    if (!hasPassOver(b) && attempt < 240) continue;
+    return b;
+  }
+  const divisor = pick([2, 3, 4, 5]);
+  const q = randInt(Math.ceil(100 / divisor), Math.floor(999 / divisor));
+  return makeBattle(q * divisor, divisor);
+}
+
+function generateMedium(history) {
+  const feature = pick(['merge', 'internal', 'trail']);
+  for (let attempt = 0; attempt < 340; attempt++) {
+    const divisor = feature === 'merge' ? randInt(4, 9) : randInt(2, 9);
+    const qMin = Math.ceil(1000 / divisor);
+    const qMax = Math.floor(9999 / divisor);
+    if (qMin > qMax) continue;
+    let q = null;
+    if (feature === 'internal') q = quotientWithInternalZero(qMin, qMax, divisor, 4, 4);
+    else if (feature === 'trail') {
+      q = Math.floor(randInt(qMin, qMax) / 10) * 10;
+      if (q < qMin) q += 10;
+      if (q > qMax) continue;
+    } else q = randInt(qMin, qMax);
+    if (q == null) continue;
+    const dividend = q * divisor;
+    if (dividend < 1000 || dividend > 9999) continue;
+    const id = dividend + '÷' + divisor;
+    if (isSeen(id, history) && attempt < 290) continue;
+    const b = makeBattle(dividend, divisor);
+    if (b.remainder !== 0 || b.quotient !== q || b.quotientStr !== String(q)) continue;
+    if (b.steps[0].quotientDigit === 0) continue;
+    if (feature === 'merge' && !b.gargoyles[0].merged) continue;
+    if (feature === 'internal' && !hasInternalZero(b.quotientStr)) continue;
+    if (feature === 'trail' && b.quotientStr.charAt(b.quotientStr.length - 1) !== '0') continue;
+    return b;
+  }
+  const divisor = randInt(2, 9);
+  const q = randInt(Math.ceil(1000 / divisor), Math.floor(9999 / divisor));
+  return makeBattle(q * divisor, divisor);
+}
+
+function generateHard(history) {
+  for (let attempt = 0; attempt < 340; attempt++) {
+    const divisor = randInt(3, 9);
+    const qMin = Math.ceil(1000 / divisor);
+    const qMax = Math.floor((9999 - (divisor - 1)) / divisor);
+    if (qMin > qMax) continue;
+    const q = randInt(qMin, qMax);
+    const rem = randInt(1, divisor - 1);
+    const dividend = q * divisor + rem;
+    if (dividend < 1000 || dividend > 9999) continue;
+    const id = dividend + '÷' + divisor;
+    if (isSeen(id, history) && attempt < 290) continue;
+    const b = makeBattle(dividend, divisor);
+    if (b.remainder !== rem || b.quotient !== q) continue;
+    if (b.steps[0].quotientDigit === 0) continue;
+    return b;
+  }
+  const divisor = randInt(3, 9);
+  const q = randInt(180, 420);
+  const rem = randInt(1, divisor - 1);
+  return makeBattle(q * divisor + rem, divisor);
+}
+
+function generateExtreme(history) {
+  for (let attempt = 0; attempt < 420; attempt++) {
+    const divisor = pick(EXT_DIVS);
+    const qMin = Math.ceil(1000 / divisor);
+    const qMax = Math.floor(9999 / divisor);
+    let q = randInt(qMin, qMax);
+    const chars = String(q).split('');
+    if (chars.length >= 3 && Math.random() < 0.8) {
+      chars[randInt(1, chars.length - 2)] = '0';
+      if (chars[0] !== '0') q = parseInt(chars.join(''), 10);
+    } else if (chars.length >= 2) {
+      chars[chars.length - 1] = '0';
+      if (chars[0] !== '0') q = parseInt(chars.join(''), 10);
+    }
+    if (q < qMin || q > qMax) continue;
+    if (String(q).indexOf('0') < 0) continue;
+    const wantRem = Math.random() < 0.55;
+    const rem = wantRem ? randInt(1, divisor - 1) : 0;
+    const dividend = q * divisor + rem;
+    if (dividend < 1000 || dividend > 9999) continue;
+    const id = dividend + '÷' + divisor;
+    if (isSeen(id, history) && attempt < 360) continue;
+    const b = makeBattle(dividend, divisor);
+    if (b.quotient !== q || b.remainder !== rem) continue;
+    if (b.quotientStr.indexOf('0') < 0) continue;
+    if (b.steps[0].quotientDigit === 0) continue;
+    if (b.steps.length < 2) continue;
+    return b;
+  }
+  const divisor = pick(EXT_DIVS);
+  let q = Math.floor(Math.floor(9999 / divisor) / 10) * 10;
+  if (q < Math.ceil(1000 / divisor)) q = Math.ceil(1000 / divisor);
+  const dividend = q * divisor;
+  return makeBattle(Math.min(9999, Math.max(1000, dividend)), divisor);
+}
+
+function generateBattle(diff, history) {
+  if (diff === 'easy') return generateEasy(history);
+  if (diff === 'medium') return generateMedium(history);
+  if (diff === 'hard') return generateHard(history);
+  return generateExtreme(history);
+}
+
+function makeComboCards(step, battle) {
+  const d = battle.divisor;
+  const h = step.currentHP;
+  const q = step.quotientDigit;
+  const cards = [];
+  const used = {};
+  function push(digit, correct, trap) {
+    if (digit < 0 || digit > 9 || used[digit]) return false;
+    used[digit] = true;
+    cards.push({
+      digit: digit,
+      damage: digit * d,
+      correct: correct,
+      trap: trap,
+      confirm: false,
+      value: digit,
+      kind: digit === 0 ? 'pass' : 'combo'
+    });
+    return true;
+  }
+  push(q, true, '');
+  if (q === 0 && step.nextDigit != null) {
+    const jumped = Math.floor((h * 10 + step.nextDigit) / d);
+    const prefer = Math.max(1, Math.min(9, jumped));
+    if (!push(prefer, false, 'skip-zero')) {
+      for (let k = 1; k <= 9; k++) if (push(k, false, 'skip-zero')) break;
+    }
+  }
+  if (q >= 1) push(q - 1, false, 'remainder-big');
+  if (q + 1 <= 9) push(q + 1, false, 'overstrike');
+  const extras = [];
+  for (let k = 0; k <= 9; k++) if (!used[k]) extras.push(k);
+  const bag = shuffle(extras);
+  while (cards.length < 4 && bag.length) {
+    const digit = bag.pop();
+    let trap = 'overstrike';
+    if (digit * d > h) trap = 'overstrike';
+    else if (q === 0) trap = 'skip-zero';
+    else trap = 'remainder-big';
+    push(digit, false, trap);
+  }
+  return shuffle(cards);
+}
+
+function makeRemainderCards(rem, divisor, qDigit) {
+  const cards = [{
+    digit: rem, damage: 0, correct: true, trap: '', confirm: true, value: rem, kind: 'rem'
+  }];
+  const used = {};
+  used[rem] = true;
+  const candidates = [0, rem + 1, divisor, qDigit, rem + divisor, Math.max(0, divisor - 1), rem + 2];
+  for (let i = 0; i < candidates.length && cards.length < 4; i++) {
+    const v = candidates[i];
+    if (v < 0 || used[v]) continue;
+    used[v] = true;
+    cards.push({ digit: v, damage: 0, correct: false, trap: 'forget-remainder', confirm: true, value: v, kind: 'rem' });
+  }
+  let n = rem + 3;
+  while (cards.length < 4) {
+    if (!used[n]) {
+      used[n] = true;
+      cards.push({ digit: n, damage: 0, correct: false, trap: 'forget-remainder', confirm: true, value: n, kind: 'rem' });
+    }
+    n += 1;
+  }
+  return shuffle(cards);
+}
+
+function tipFor(card, step, battle) {
+  const d = battle.divisor;
+  const h = step.currentHP;
+  const q = step.quotientDigit;
+  if (card.confirm) {
+    const rem = battle.remainder;
+    return 'The Ones gargoyle still has ' + rem + ' HP left, smaller than the divisor ' + d
+      + '. Record that surviving HP as the Final Remainder (R ' + rem + ')!';
+  }
+  if (card.trap === 'skip-zero') {
+    if (h === 0) {
+      return '0 is smaller than divisor ' + d + ', so ' + d + ' goes into 0 ZERO times! Place 0 in the quotient, then bring down the next digit.';
+    }
+    const form = step.nextDigit == null ? String(h) : String(h) + String(step.nextDigit);
+    return h + ' HP is smaller than divisor ' + d + ', so ' + d + ' goes into ' + h
+      + ' ZERO times! Always place 0 in the quotient before passing the ' + h + ' down to form ' + form + '!';
+  }
+  if (card.trap === 'remainder-big') {
+    const left = h - card.digit * d;
+    if (card.digit === q - 1) {
+      return 'Your remainder (' + left + ') is still ≥ divisor (' + d + ')! Strike one more time ('
+        + q + ' × ' + d + ' = ' + (q * d) + ') so the remainder is smaller than ' + d + '!';
+    }
+    return 'Your remainder (' + left + ') is still ≥ divisor (' + d + ')! The full strike is '
+      + q + ' × ' + d + ' = ' + (q * d) + ', leaving ' + (h - q * d) + '.';
+  }
+  if (card.trap === 'overstrike') {
+    const prod = card.digit * d;
+    const goodRem = h - q * d;
+    return card.digit + ' × ' + d + ' = ' + prod + ' exceeds ' + h
+      + ' HP! Never exceed the gargoyle hitpoints — use ' + q + ' × ' + d + ' = ' + (q * d)
+      + ' with ' + goodRem + ' remainder!';
+  }
+  return 'Choose the greatest multiple of ' + d + ' that does not exceed ' + h + '.';
+}
+
+function selfTest() {
+  const errors = [];
+  function check(cond, msg) { if (!cond) errors.push(msg); }
+  const samples = [
+    [3612, 4, '903', 0, [36, 1, 2], [36, 1, 12], [9, 0, 3]],
+    [3612, 2, '1806', 0, [3, 6, 1, 2], [3, 16, 1, 12], [1, 8, 0, 6]],
+    [745, 3, '248', 1, [7, 4, 5], [7, 14, 25], [2, 4, 8]],
+    [432, 3, '144', 0, [4, 3, 2], [4, 13, 12], [1, 4, 4]],
+    [725, 5, '145', 0, [7, 2, 5], [7, 22, 25], [1, 4, 5]],
+    [4218, 6, '703', 0, [42, 1, 8], [42, 1, 18], [7, 0, 3]],
+    [8032, 4, '2008', 0, [8, 0, 3, 2], [8, 0, 3, 32], [2, 0, 0, 8]],
+    [2800, 7, '400', 0, [28, 0, 0], [28, 0, 0], [4, 0, 0]],
+    [2543, 6, '423', 5, [25, 4, 3], [25, 14, 23], [4, 2, 3]]
+  ];
+  for (let s = 0; s < samples.length; s++) {
+    const row = samples[s];
+    const b = makeBattle(row[0], row[1]);
+    check(b.quotientStr === row[2], row[0] + '÷' + row[1] + ' quot ' + b.quotientStr);
+    check(b.remainder === row[3], row[0] + ' rem ' + b.remainder);
+    check(b.quotient * row[1] + b.remainder === row[0], 'identity ' + row[0]);
+    check(b.gargoyles.map(function (g) { return g.baseHP; }).join(',') === row[4].join(','), row[0] + ' base');
+    check(b.steps.map(function (st) { return st.currentHP; }).join(',') === row[5].join(','), row[0] + ' hp');
+    check(b.steps.map(function (st) { return st.quotientDigit; }).join(',') === row[6].join(','), row[0] + ' digits');
+    check(b.steps.length === b.gargoyles.length, 'pair ' + row[0]);
+  }
+  const merge = makeBattle(1230, 15);
+  check(merge.quotientStr === '82' && merge.remainder === 0, '1230÷15 ' + merge.quotientStr);
+  check(merge.gargoyles[0].merged && merge.gargoyles[0].baseHP === 123, '1230 merge');
+  check(merge.gargoyles[0].spanShort === 'TH+H+T', 'span ' + merge.gargoyles[0].spanShort);
+  const zeroBattle = makeBattle(3612, 4);
+  const zeroCards = makeComboCards(zeroBattle.steps[1], zeroBattle);
+  check(zeroCards.length === 4, 'z count');
+  check(zeroCards.filter(function (c) { return c.correct; }).length === 1, 'z one');
+  check(zeroCards.some(function (c) { return c.correct && c.digit === 0; }), 'z digit');
+  check(zeroCards.some(function (c) { return c.trap === 'skip-zero' && c.digit === 3; }), 'z skip');
+  check(new Set(zeroCards.map(function (c) { return c.digit; })).size === 4, 'z unique');
+  const step16 = { currentHP: 16, quotientDigit: 5, productSubtracted: 15, remainderPassed: 1, nextDigit: null, nextHP: null };
+  const c16 = makeComboCards(step16, { divisor: 3 });
+  check(c16.some(function (c) { return c.correct && c.digit === 5; }), '16 correct');
+  check(c16.some(function (c) { return c.trap === 'remainder-big' && c.digit === 4; }), '16 rem');
+  check(c16.some(function (c) { return c.trap === 'overstrike' && c.digit === 6; }), '16 over');
+  const overTip = tipFor(c16.filter(function (c) { return c.digit === 6; })[0], step16, { divisor: 3, remainder: 1 });
+  check(overTip.indexOf('exceeds') >= 0, 'over tip');
+  const remCards = makeRemainderCards(5, 6, 3);
+  check(remCards.length === 4, 'rem count');
+  check(remCards.filter(function (c) { return c.correct && c.value === 5; }).length === 1, 'rem correct');
+  check(new Set(remCards.map(function (c) { return c.value; })).size === 4, 'rem unique');
+  const hist = [];
+  let sawMerge = false;
+  let sawInternal = false;
+  let sawTrail = false;
+  for (let i = 0; i < 24; i++) {
+    const easy = generateBattle('easy', hist);
+    check(easy.remainder === 0, 'easy rem ' + easy.id);
+    check(easy.dividend >= 100 && easy.dividend <= 999, 'easy size');
+    check([2, 3, 4, 5].indexOf(easy.divisor) >= 0, 'easy divisor');
+    check(easy.quotient * easy.divisor + easy.remainder === easy.dividend, 'easy id');
+    check(hasPassOver(easy), 'easy pass ' + easy.id);
+    const med = generateBattle('medium', hist);
+    check(med.remainder === 0 && med.dividend >= 1000 && med.dividend <= 9999, 'med ' + med.id);
+    check(med.quotient * med.divisor === med.dividend, 'med id');
+    if (med.gargoyles[0].merged) sawMerge = true;
+    if (hasInternalZero(med.quotientStr)) sawInternal = true;
+    if (med.quotientStr.charAt(med.quotientStr.length - 1) === '0') sawTrail = true;
+    const hard = generateBattle('hard', hist);
+    check(hard.remainder > 0 && hard.remainder < hard.divisor, 'hard rem ' + hard.id);
+    check(hard.divisor >= 3 && hard.divisor <= 9, 'hard divisor');
+    check(hard.quotient * hard.divisor + hard.remainder === hard.dividend, 'hard id');
+    const ext = generateBattle('extreme', hist);
+    check(EXT_DIVS.indexOf(ext.divisor) >= 0, 'ext divisor ' + ext.divisor);
+    check(ext.quotientStr.indexOf('0') >= 0, 'ext zero ' + ext.id);
+    check(ext.dividend >= 1000 && ext.dividend <= 9999, 'ext size');
+    check(ext.quotient * ext.divisor + ext.remainder === ext.dividend, 'ext id');
+    const pack = [easy, med, hard, ext];
+    for (let p = 0; p < pack.length; p++) {
+      const cards = makeComboCards(pack[p].steps[0], pack[p]);
+      check(cards.length === 4 && cards.filter(function (c) { return c.correct; }).length === 1, 'cards ' + pack[p].id);
+      hist.push(pack[p].id);
+      while (hist.length > HISTORY_MAX) hist.shift();
+    }
+  }
+  check(sawMerge, 'medium merge feature');
+  check(sawInternal, 'medium internal zero');
+  check(sawTrail, 'medium trailing zero');
+  let idxSum = 0;
+  for (let i = 0; i < 40; i++) {
+    const cs = makeComboCards(zeroBattle.steps[0], zeroBattle);
+    for (let k = 0; k < cs.length; k++) if (cs[k].correct) idxSum += k;
+  }
+  check(idxSum > 8 && idxSum < 112, 'shuffle ' + idxSum);
+  if (errors.length) throw new Error(errors.slice(0, 14).join(' | '));
+}
+
+function ensureAudio() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  if (!audio.ctx) {
+    audio.ctx = new AC();
+    audio.master = audio.ctx.createGain();
+    audio.master.gain.value = audio.muted ? 0 : 0.9;
+    audio.master.connect(audio.ctx.destination);
+    audio.musicGain = audio.ctx.createGain();
+    audio.musicGain.gain.value = 0.85;
+    audio.musicGain.connect(audio.master);
+    audio.sfxGain = audio.ctx.createGain();
+    audio.sfxGain.gain.value = 1;
+    audio.sfxGain.connect(audio.master);
+    music.next = audio.ctx.currentTime + 0.05;
+  }
+  if (audio.ctx.state === 'suspended') audio.ctx.resume();
+}
+function toggleMute() {
+  audio.muted = !audio.muted;
+  if (audio.master) audio.master.gain.setValueAtTime(audio.muted ? 0 : 0.9, audio.ctx.currentTime);
+  if (!audio.muted) ensureAudio();
+  saveStore();
+}
+function noiseBuf() {
+  if (audio.noise || !audio.ctx) return audio.noise;
+  const len = Math.floor(audio.ctx.sampleRate * 0.4);
+  const buf = audio.ctx.createBuffer(1, len, audio.ctx.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+  audio.noise = buf;
+  return buf;
+}
+function tone(dest, freq, when, dur, type, gain) {
+  if (!audio.ctx || audio.muted || !dest) return;
+  const t = when == null ? audio.ctx.currentTime : when;
+  const osc = audio.ctx.createOscillator();
+  const g = audio.ctx.createGain();
+  osc.type = type || 'square';
+  osc.frequency.setValueAtTime(Math.max(36, freq), t);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain || 0.04), t + 0.012);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + Math.max(0.04, dur));
+  osc.connect(g);
+  g.connect(dest);
+  osc.start(t);
+  osc.stop(t + dur + 0.03);
+}
+function sweep(dest, f0, f1, dur, type, gain) {
+  if (!audio.ctx || audio.muted || !dest) return;
+  const t = audio.ctx.currentTime;
+  const osc = audio.ctx.createOscillator();
+  const g = audio.ctx.createGain();
+  osc.type = type || 'sawtooth';
+  osc.frequency.setValueAtTime(Math.max(30, f0), t);
+  osc.frequency.exponentialRampToValueAtTime(Math.max(30, f1), t + dur);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(gain || 0.05, t + 0.01);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  osc.connect(g);
+  g.connect(dest);
+  osc.start(t);
+  osc.stop(t + dur + 0.03);
+}
+function noiseHit(dest, when, dur, gain, freq, type) {
+  if (!audio.ctx || audio.muted || !dest) return;
+  const src = audio.ctx.createBufferSource();
+  src.buffer = noiseBuf();
+  const filter = audio.ctx.createBiquadFilter();
+  filter.type = type || 'lowpass';
+  filter.frequency.setValueAtTime(freq || 400, when);
+  const g = audio.ctx.createGain();
+  g.gain.setValueAtTime(gain || 0.08, when);
+  g.gain.exponentialRampToValueAtTime(0.0001, when + dur);
+  src.connect(filter);
+  filter.connect(g);
+  g.connect(dest);
+  src.start(when);
+  src.stop(when + dur + 0.02);
+}
+function sfxClick() { tone(audio.sfxGain, 660, null, 0.06, 'square', 0.03); }
+function sfxWhoosh() {
+  sweep(audio.sfxGain, 220, 70, 0.22, 'sawtooth', 0.05);
+  if (audio.ctx) noiseHit(audio.sfxGain, audio.ctx.currentTime, 0.18, 0.05, 1800, 'highpass');
+}
+function sfxSlash() {
+  tone(audio.sfxGain, 880, null, 0.07, 'square', 0.045);
+  tone(audio.sfxGain, 440, null, 0.09, 'triangle', 0.03);
+}
+function sfxCrumble() {
+  if (!audio.ctx) return;
+  tone(audio.sfxGain, 70, null, 0.28, 'sine', 0.06);
+  noiseHit(audio.sfxGain, audio.ctx.currentTime, 0.32, 0.09, 240, 'lowpass');
+}
+function sfxChime() {
+  tone(audio.sfxGain, 523.25, null, 0.18, 'sine', 0.04);
+  tone(audio.sfxGain, 659.25, audio.ctx ? audio.ctx.currentTime + 0.06 : null, 0.2, 'sine', 0.035);
+  tone(audio.sfxGain, 783.99, audio.ctx ? audio.ctx.currentTime + 0.12 : null, 0.24, 'sine', 0.03);
+}
+function sfxSnap() { tone(audio.sfxGain, 1046, null, 0.1, 'triangle', 0.04); }
+function sfxPass() { tone(audio.sfxGain, 392, null, 0.14, 'sine', 0.035); }
+function sfxCrystal() {
+  tone(audio.sfxGain, 311, null, 0.2, 'triangle', 0.04);
+  tone(audio.sfxGain, 466, audio.ctx ? audio.ctx.currentTime + 0.05 : null, 0.22, 'sine', 0.03);
+}
+function sfxBuzz() {
+  sweep(audio.sfxGain, 140, 60, 0.22, 'sawtooth', 0.05);
+  tone(audio.sfxGain, 90, null, 0.18, 'square', 0.03);
+}
+function sfxFanfare() {
+  if (!audio.ctx) return;
+  const t = audio.ctx.currentTime;
+  tone(audio.sfxGain, 523.25, t, 0.18, 'square', 0.04);
+  tone(audio.sfxGain, 659.25, t + 0.12, 0.18, 'square', 0.04);
+  tone(audio.sfxGain, 783.99, t + 0.24, 0.2, 'square', 0.045);
+  tone(audio.sfxGain, 1046.5, t + 0.38, 0.36, 'triangle', 0.05);
+}
+function driveMusic() {
+  if (!audio.ctx || audio.muted) return;
+  const ctx = audio.ctx;
+  if (music.next < ctx.currentTime) music.next = ctx.currentTime + 0.04;
+  const beat = G.screen === 'play' ? 0.25 : 0.36;
+  const gain = G.screen === 'play' ? 0.045 : 0.026;
+  const bassSeq = [110, 110, 82.41, 98, 110, 130.81, 87.31, 98, 110, 110, 73.42, 87.31, 98, 110, 82.41, 98];
+  const arp = [220, 261.63, 329.63, 392, 440, 392, 349.23, 329.63];
+  let guard = 0;
+  while (music.next < ctx.currentTime + 0.26 && guard < 8) {
+    const i = music.step % 16;
+    tone(audio.musicGain, bassSeq[i] / 2, music.next, beat * 0.92, 'square', gain);
+    if (i % 2 === 0) tone(audio.musicGain, arp[(i / 2) % 8], music.next, beat * 0.75, 'triangle', gain * 0.65);
+    if (i % 2 === 0) noiseHit(audio.musicGain, music.next, 0.04, 0.018, 5000, 'highpass');
+    if (G.screen === 'play' && i % 8 === 4) tone(audio.musicGain, 523.25, music.next, 0.08, 'square', 0.018);
+    music.step += 1;
+    music.next += beat;
+    guard += 1;
+  }
+}
+
+function announce(msg) {
+  if (liveEl) liveEl.textContent = msg;
+}
+function equationText(b) {
+  const battle = b || G.battle;
+  if (!battle) return '';
+  let s = commas(battle.dividend) + ' ÷ ' + battle.divisor + ' = ' + battle.quotientStr;
+  if (battle.remainder) s += ' R ' + battle.remainder;
+  return s;
+}
+function currentStep() { return G.battle.steps[G.stepIndex]; }
+function questionLines(step) {
+  return fightLines(G.mode === 'coop' ? G.actor : 0, step);
+}
+function fightLines(player, step) {
+  const cur = step || currentStep();
+  const d = G.battle.divisor;
+  const n = G.strikes[player] || 0;
+  const left = Math.max(0, cur.currentHP - n * d);
+  const who = G.mode === 'duel' ? PLAYERS[player].badge + '   ' : '';
+  const lines = [
+    cur.currentHP + ' HP    ·    ' + d + ' DMG each hit',
+    who + n + '  ×  ' + d + '  =  ' + (n * d) + '     ' + left + ' HP left'
+  ];
+  if (G.stepIndex === 0 && G.battle.leadNote) lines.push(G.battle.leadNote);
+  return lines;
+}
+function resultLines(step) {
+  const d = G.battle.divisor;
+  const lines = [
+    step.quotientDigit + ' × ' + d + ' = ' + step.productSubtracted,
+    step.currentHP + ' − ' + step.productSubtracted + ' = ' + step.remainderPassed
+  ];
+  if (step.nextDigit != null) lines.push('Bring down ' + step.nextDigit + '  →  ' + step.nextHP + ' HP');
+  else if (step.remainderPassed > 0) lines.push('Surviving HP is the final remainder.');
+  else lines.push('Remainder 0. The gargoyle shatters.');
+  return lines;
+}
+function remember(battle) {
+  G.history.push(battle.id);
+  while (G.history.length > HISTORY_MAX) G.history.shift();
+}
+function floater(text, x, y, color) {
+  G.floaters.push({ text: text, x: x, y: y, vy: -36, life: 1.25, max: 1.25, color: color || '#ffd56a' });
+}
+function burst(x, y, color, n) {
+  const count = G.reduce ? Math.min(4, n) : n;
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const s = 50 + Math.random() * 180;
+    G.particles.push({
+      x: x, y: y,
+      vx: Math.cos(a) * s,
+      vy: Math.sin(a) * s - 40,
+      life: 0.35 + Math.random() * 0.45,
+      color: color,
+      r: 2 + Math.random() * 3.2,
+      g: 380
+    });
+  }
+  if (G.particles.length > 240) G.particles.splice(0, G.particles.length - 240);
+}
+function award(isConfirm) {
+  if (G.mode === 'duel') return;
+  const mul = comboMul();
+  const speed = Math.round(Math.max(0, G.timeLeft) * 8);
+  const base = isConfirm ? 150 : 130;
+  const pts = Math.round((base + speed) * mul * DIFF_MUL[G.diff]);
+  G.score += pts;
+  G.lastPts = pts;
+  const anchor = gargoyleAnchor(Math.min(G.stepIndex, G.battle.gargoyles.length - 1));
+  floater('+' + commas(pts) + (mul > 1 ? '   ×' + mul : ''), anchor.x, anchor.y - 70, '#ffd56a');
+  if (G.mode === 'solo' && G.score > (G.best[G.diff] || 0)) G.best[G.diff] = G.score;
+}
+function loadBattle(battle) {
+  remember(battle);
+  G.battle = battle;
+  G.stepIndex = 0;
+  G.revealed = 0;
+  G.revealRem = false;
+  G.displayHP = battle.gargoyles.map(function (g) { return g.baseHP; });
+  G.gargState = battle.gargoyles.map(function (_, i) { return i === 0 ? 'active' : 'wait'; });
+  G.question = 0;
+  G.stepWins = [0, 0, 0];
+  G.flyer = null;
+  G.orb = null;
+  G.tip = '';
+  G.wrongIndex = -1;
+  G.chosenIndex = -1;
+  G.pendingDefeat = false;
+  G.pop = 0;
+  G.solver = 0;
+  activateStep();
+  announce(equationText(battle) + '. ' + battle.gargoyles.length + ' gargoyles.');
+}
+function activateStep() {
+  const step = currentStep();
+  G.confirming = false;
+  G.gargState[G.stepIndex] = 'active';
+  G.displayHP[G.stepIndex] = step.currentHP;
+  G.cards = [];
+  resetFight();
+  G.phase = 'choose';
+  G.animT = 0;
+  G.timeLeft = TIME_LIMIT[G.diff];
+  G.timeMax = TIME_LIMIT[G.diff];
+  G.sel = [0, 0, 0];
+  G.selOn = [false, false, false];
+  G.wrongIndex = -1;
+  G.chosenIndex = -1;
+  G.tip = '';
+  if (G.mode === 'coop') G.actor = G.question % G.players;
+  G.question += 1;
+  G.workLines = questionLines(step);
+  const g = G.battle.gargoyles[G.stepIndex];
+  announce((g.merged ? 'Merged ' : '') + g.place + ' gargoyle, ' + step.currentHP + ' HP. Each hit is ' + G.battle.divisor + ' damage. Raise the shield when it lunges, then lock the quotient.');
+}
+function presentConfirm() {
+  const step = currentStep();
+  G.confirming = true;
+  G.cards = makeRemainderCards(G.battle.remainder, G.battle.divisor, step.quotientDigit);
+  G.phase = 'confirm';
+  G.animT = 0;
+  G.timeLeft = TIME_LIMIT[G.diff];
+  G.timeMax = TIME_LIMIT[G.diff];
+  G.sel = [0, 0, 0];
+  G.selOn = [false, false, false];
+  G.wrongIndex = -1;
+  G.chosenIndex = -1;
+  G.tip = '';
+  if (G.mode === 'coop') G.actor = G.question % G.players;
+  G.question += 1;
+  G.workLines = [
+    'Ones HP left:  ' + step.remainderPassed,
+    step.remainderPassed + '  <  ' + G.battle.divisor,
+    'Record the final remainder crystal.'
+  ];
+  announce('Final remainder. The ones gargoyle still has ' + step.remainderPassed + ' HP.');
+}
+function restartChoice() {
+  const step = currentStep();
+  if (G.confirming) G.cards = makeRemainderCards(G.battle.remainder, G.battle.divisor, step.quotientDigit);
+  else {
+    G.cards = [];
+    resetFight();
+  }
+  G.phase = G.confirming ? 'confirm' : 'choose';
+  G.timeLeft = TIME_LIMIT[G.diff];
+  G.sel = [0, 0, 0];
+  G.selOn = [false, false, false];
+  G.wrongIndex = -1;
+  G.chosenIndex = -1;
+  G.tip = '';
+  G.workLines = G.confirming
+    ? ['Ones HP left:  ' + step.remainderPassed, 'Record the final remainder crystal.']
+    : questionLines(step);
+}
+function beginSnap() {
+  const step = currentStep();
+  const last = G.stepIndex === G.battle.steps.length - 1;
+  G.phase = 'snap';
+  G.animT = 0;
+  G.animDur = G.reduce ? 0.08 : 0.4;
+  G.workLines = resultLines(step);
+  const from = gargoyleAnchor(G.stepIndex);
+  const toX = bracketDigitX(step.alignIndex);
+  G.flyer = { digit: step.quotientDigit, x: from.x, y: from.y - 30, tx: toX, ty: 124 };
+  if (last && step.remainderPassed > 0) {
+    G.displayHP[G.stepIndex] = step.remainderPassed;
+    G.gargState[G.stepIndex] = 'crystal';
+    sfxCrystal();
+  } else if (!last && step.remainderPassed > 0) {
+    G.displayHP[G.stepIndex] = 0;
+    G.gargState[G.stepIndex] = 'spent';
+    sfxPass();
+  } else {
+    G.displayHP[G.stepIndex] = 0;
+    G.gargState[G.stepIndex] = 'rubble';
+    if (step.quotientDigit > 0) sfxCrumble();
+    else sfxPass();
+    burst(from.x, from.y - 50, '#c8c2b4', 16);
+  }
+  sfxSnap();
+}
+function finishSnap() {
+  G.revealed = G.stepIndex + 1;
+  G.pop = 1;
+  G.flyer = null;
+  const step = currentStep();
+  const last = G.stepIndex === G.battle.steps.length - 1;
+  if (!last && step.remainderPassed > 0) {
+    beginOrb(step);
+    return;
+  }
+  if (last && step.remainderPassed > 0) {
+    presentConfirm();
+    return;
+  }
+  if (!last) {
+    G.stepIndex += 1;
+    activateStep();
+    return;
+  }
+  enterWin();
+}
+function beginOrb(step) {
+  G.phase = 'orb';
+  G.animT = 0;
+  G.animDur = G.reduce ? 0.16 : 0.78;
+  const a = gargoyleAnchor(G.stepIndex);
+  const b = gargoyleAnchor(G.stepIndex + 1);
+  G.orb = {
+    x: a.x, y: a.y - 40,
+    tx: b.x, ty: b.y - 70,
+    value: step.remainderPassed * 10,
+    rem: step.remainderPassed
+  };
+  sfxChime();
+}
+function finishOrb() {
+  const from = G.stepIndex;
+  G.gargState[from] = 'rubble';
+  sfxCrumble();
+  G.stepIndex += 1;
+  G.displayHP[G.stepIndex] = G.battle.steps[G.stepIndex].currentHP;
+  burst(gargoyleAnchor(G.stepIndex).x, gargoyleAnchor(G.stepIndex).y - 60, '#c084fc', 14);
+  G.orb = null;
+  activateStep();
+}
+function enterWin() {
+  const speed = Math.round(Math.max(0, G.timeLeft) * 15);
+  G.lastSpeed = speed;
+  G.confirming = false;
+  if (G.mode === 'duel') {
+    G.stars[G.solver] += 1;
+    G.spoils[G.solver] += speed;
+    G.champion = G.stars[G.solver] >= 5;
+  } else {
+    const bonus = Math.round(280 * DIFF_MUL[G.diff]);
+    G.score += bonus;
+    G.lastPts = bonus;
+    if (G.mode === 'solo' && G.score > (G.best[G.diff] || 0)) G.best[G.diff] = G.score;
+  }
+  G.phase = 'win';
+  G.animT = 0;
+  G.animDur = 2.35;
+  G.cleared += 1;
+  sfxFanfare();
+  announce('Citadel cleared. ' + equationText());
+  saveStore();
+}
+function openOver(reason) {
+  G.screen = 'over';
+  G.overReason = reason;
+  saveStore();
+  if (reason === 'defeat') announce('The citadel holds. ' + equationText());
+  else if (reason === 'champion') announce(PLAYERS[G.solver].name + ' crowns the citadel.');
+  else announce('Every knight was turned to stone.');
+}
+function resolveCorrect(player, card) {
+  G.solver = player;
+  G.chosenIndex = G.cards.indexOf(card);
+  if (G.mode === 'duel') G.stepWins[player] += 1;
+  if (G.phase === 'confirm') {
+    G.revealRem = true;
+    if (G.mode !== 'duel') {
+      G.streak += 1;
+      if (G.streak > G.bestStreak) G.bestStreak = G.streak;
+      award(true);
+    }
+    enterWin();
+    return;
+  }
+  if (G.mode !== 'duel') {
+    G.streak += 1;
+    if (G.streak > G.bestStreak) G.bestStreak = G.streak;
+    award(false);
+  }
+  G.workLines = resultLines(currentStep());
+  if (currentStep().quotientDigit === 0) sfxPass();
+  else sfxWhoosh();
+  beginSnap();
+}
+function resolveWrong(player, card) {
+  G.streak = 0;
+  G.solver = player;
+  G.chosenIndex = G.cards.indexOf(card);
+  G.wrongIndex = G.chosenIndex;
+  G.tip = tipFor(card, currentStep(), G.battle);
+  G.shake = 0.34;
+  sfxBuzz();
+  const anchor = gargoyleAnchor(G.stepIndex);
+  burst(anchor.x, anchor.y - 40, '#ff5a6a', 10);
+  if (G.mode === 'duel') {
+    G.lives[player] = Math.max(0, G.lives[player] - 1);
+    G.stun[player] = 1.5;
+    floater('STONE GAZE', heroSpot(player).x, GROUND - 150, '#d7d1c6');
+    if (aliveCount() <= 0) {
+      G.phase = 'tip';
+      G.animT = 0;
+      G.animDur = 1.35;
+      G.pendingDefeat = true;
+      G.defeatReason = 'stalemate';
+    }
+    announce(G.tip);
+    return;
+  }
+  G.hearts -= 1;
+  G.phase = 'tip';
+  G.animT = 0;
+  G.animDur = G.hearts <= 0 ? 1.8 : 2.45;
+  G.pendingDefeat = G.hearts <= 0;
+  G.defeatReason = 'defeat';
+  announce(G.tip);
+}
+function finishTip() {
+  G.tip = '';
+  G.wrongIndex = -1;
+  if (G.pendingDefeat) {
+    openOver(G.defeatReason || 'defeat');
+    return;
+  }
+  restartChoice();
+}
+function onTimeout() {
+  if (G.mode === 'duel') {
+    G.timeLeft = TIME_LIMIT[G.diff];
+    floater('THE GARGOYLE HOLDS', 1000, 360, '#ffd56a');
+    return;
+  }
+  G.streak = 0;
+  G.hearts -= 1;
+  G.tip = 'Time is up. Lock the greatest number of hits that does not exceed the gargoyle HP, and raise the shield when the claw comes in.';
+  G.phase = 'tip';
+  G.animT = 0;
+  G.animDur = 2.1;
+  G.pendingDefeat = G.hearts <= 0;
+  G.defeatReason = 'defeat';
+  G.wrongIndex = -1;
+  sfxBuzz();
+  announce(G.tip);
+}
+function tryAnswer(player, index) {
+  if (G.screen !== 'play') return;
+  if (player < 0 || player >= G.players) return;
+  if (G.phase !== 'choose' && G.phase !== 'confirm') return;
+  if (index < 0 || index >= G.cards.length) return;
+  if (G.mode === 'solo' && player !== 0) return;
+  if (G.mode === 'coop' && player !== G.actor) {
+    floater(PLAYERS[G.actor].badge + ' TURN', heroSpot(G.actor).x, GROUND - 214, PLAYERS[G.actor].color);
+    return;
+  }
+  if (G.mode === 'duel') {
+    if (G.lives[player] <= 0 || G.stun[player] > 0) return;
+  }
+  G.sel[player] = index;
+  const card = G.cards[index];
+  if (card.correct) resolveCorrect(player, card);
+  else resolveWrong(player, card);
+}
+function nudge(player, dir) {
+  if (G.screen !== 'play') return;
+  if (G.phase !== 'choose' && G.phase !== 'confirm') return;
+  if (G.mode === 'coop' && player !== G.actor) return;
+  if (G.mode === 'solo' && player !== 0) return;
+  if (G.mode === 'duel' && (G.stun[player] > 0 || G.lives[player] <= 0)) return;
+  const n = G.cards.length;
+  G.sel[player] = (G.sel[player] + dir + n) % n;
+  G.selOn[player] = true;
+}
+function aliveCount() {
+  let n = 0;
+  for (let i = 0; i < G.players; i++) if (G.lives[i] > 0) n += 1;
+  return n;
+}
+function dodgeWindow() {
+  if (G.diff === 'extreme') return 0.22;
+  if (G.diff === 'hard') return 0.28;
+  return 0.36;
+}
+function resetFight() {
+  G.strikes = [0, 0, 0];
+  G.strikeCd = [0, 0, 0];
+  G.dodgeT = [0, 0, 0];
+  G.dodgeCd = [0, 0, 0];
+  G.hurtT = [0, 0, 0];
+  G.iframe = [0, 0, 0];
+  G.lungeT = [0, 0, 0];
+  G.gargFlinch = 0;
+  const pace = CLAW[G.diff] || CLAW.easy;
+  G.threat = { phase: 'wait', t: pace.gap * 0.62, hit: [false, false, false] };
+}
+function fightActors() {
+  if (G.mode === 'duel') {
+    const list = [];
+    for (let i = 0; i < G.players; i++) if (G.lives[i] > 0) list.push(i);
+    return list;
+  }
+  return [G.mode === 'coop' ? G.actor : 0];
+}
+function actingKnight() {
+  return G.mode === 'coop' ? G.actor : 0;
+}
+function canFight(player) {
+  if (G.screen !== 'play' || G.phase !== 'choose' || G.confirming) return false;
+  if (player < 0 || player >= G.players) return false;
+  if (G.mode === 'solo' && player !== 0) return false;
+  if (G.mode === 'coop' && player !== G.actor) return false;
+  if (G.mode === 'duel' && (G.lives[player] <= 0 || G.stun[player] > 0)) return false;
+  return true;
+}
+function denyFight(player) {
+  if (G.mode === 'coop' && G.phase === 'choose' && !G.confirming && player !== G.actor && player >= 0 && player < G.players) {
+    floater(PLAYERS[G.actor].badge + ' TURN', heroSpot(G.actor).x, GROUND - 214, PLAYERS[G.actor].color);
+  }
+}
+function playerDodge(player) {
+  if (!canFight(player)) { denyFight(player); return; }
+  if (G.dodgeCd[player] > 0 || G.dodgeT[player] > 0) return;
+  const incoming = G.threat && (G.threat.phase === 'wind' || G.threat.phase === 'strike') ? G.threat.t + 0.45 : 0;
+  G.dodgeT[player] = Math.max(dodgeWindow(), incoming);
+  G.dodgeCd[player] = G.dodgeT[player] + 0.2;
+  sfxWhoosh();
+}
+function playerStrike(player) {
+  if (!canFight(player)) { denyFight(player); return; }
+  if (G.strikeCd[player] > 0) return;
+  const step = currentStep();
+  const d = G.battle.divisor;
+  const next = G.strikes[player] + 1;
+  G.strikeCd[player] = G.diff === 'extreme' ? 0.16 : 0.22;
+  G.lungeT[player] = 0.34;
+  if (next > 9 || next * d > step.currentHP) {
+    const card = { digit: Math.min(9, next), damage: next * d, correct: false, trap: 'overstrike', confirm: false, value: next, kind: 'combo' };
+    resolveWrong(player, card);
+    G.strikes[player] = 0;
+    return;
+  }
+  G.strikes[player] = next;
+  G.gargFlinch = 0.28;
+  sfxSlash();
+  const a = gargoyleAnchor(G.stepIndex);
+  burst(a.x + (player - 1) * 18, a.y - 64, player === 0 ? '#7ef0ff' : PLAYERS[player].color, 7);
+  floater(next + ' × ' + d, a.x, a.y - 172, '#ffd56a');
+  G.workLines = fightLines(player, step);
+  announce(next + ' hits. ' + (next * d) + ' damage. ' + (step.currentHP - next * d) + ' HP left.');
+}
+function playerLock(player) {
+  if (!canFight(player)) { denyFight(player); return; }
+  const step = currentStep();
+  const d = G.battle.divisor;
+  const n = G.strikes[player];
+  const q = step.quotientDigit;
+  const card = {
+    digit: n,
+    damage: n * d,
+    correct: n === q,
+    trap: n === q ? '' : (q === 0 ? 'skip-zero' : 'remainder-big'),
+    confirm: false,
+    value: n,
+    kind: n === 0 ? 'pass' : 'combo'
+  };
+  if (card.correct) resolveCorrect(player, card);
+  else {
+    resolveWrong(player, card);
+    G.strikes[player] = 0;
+    if (G.phase === 'choose') G.workLines = fightLines(player, step);
+  }
+}
+function wound(player) {
+  if (G.iframe[player] > 0 || G.dodgeT[player] > 0) return false;
+  G.iframe[player] = 0.85;
+  G.hurtT[player] = 0.42;
+  G.shake = 0.3;
+  sfxBuzz();
+  const spot = heroSpot(player);
+  floater('CLAW', spot.x, GROUND - 168, '#ff5a6a');
+  burst(spot.x + 10, GROUND - 90, '#ff5a6a', 10);
+  if (G.mode === 'duel') {
+    G.lives[player] = Math.max(0, G.lives[player] - 1);
+    return G.lives[player] <= 0;
+  }
+  G.hearts -= 1;
+  G.streak = 0;
+  announce('The gargoyle claws you. ' + Math.max(0, G.hearts) + ' hearts left.');
+  return G.hearts <= 0;
+}
+function updateFight(dt) {
+  if (G.phase !== 'choose' || G.confirming || !G.threat) return;
+  const pace = CLAW[G.diff] || CLAW.easy;
+  for (let i = 0; i < 3; i++) {
+    if (G.strikeCd[i] > 0) G.strikeCd[i] = Math.max(0, G.strikeCd[i] - dt);
+    if (G.dodgeT[i] > 0) G.dodgeT[i] = Math.max(0, G.dodgeT[i] - dt);
+    if (G.dodgeCd[i] > 0) G.dodgeCd[i] = Math.max(0, G.dodgeCd[i] - dt);
+    if (G.hurtT[i] > 0) G.hurtT[i] = Math.max(0, G.hurtT[i] - dt);
+    if (G.iframe[i] > 0) G.iframe[i] = Math.max(0, G.iframe[i] - dt);
+    if (G.lungeT[i] > 0) G.lungeT[i] = Math.max(0, G.lungeT[i] - dt);
+  }
+  const threat = G.threat;
+  threat.t -= dt;
+  if (threat.phase === 'wait' && threat.t <= 0) {
+    threat.phase = 'wind';
+    threat.t = pace.wind;
+    threat.hit = [false, false, false];
+    sfxPass();
+  } else if (threat.phase === 'wind' && threat.t <= 0) {
+    threat.phase = 'strike';
+    threat.t = 0.36;
+    const actors = fightActors();
+    let fatal = false;
+    for (let k = 0; k < actors.length; k++) {
+      const p = actors[k];
+      if (G.mode === 'duel' && G.stun[p] > 0) continue;
+      if (G.dodgeT[p] > 0) {
+        floater('BLOCKED', heroSpot(p).x, GROUND - 136, '#ffd56a');
+        burst(heroSpot(p).x + 24, GROUND - 108, '#ffd56a', 8);
+      }
+      else if (wound(p)) fatal = true;
+    }
+    if (fatal && G.phase === 'choose') {
+      if (G.mode === 'duel' && aliveCount() <= 0) {
+        G.phase = 'tip';
+        G.animT = 0;
+        G.animDur = 1.25;
+        G.pendingDefeat = true;
+        G.defeatReason = 'stalemate';
+        G.tip = 'The gargoyle claws caught every knight.';
+      } else if (G.mode !== 'duel' && G.hearts <= 0) {
+        G.phase = 'tip';
+        G.animT = 0;
+        G.animDur = 1.55;
+        G.pendingDefeat = true;
+        G.defeatReason = 'defeat';
+        G.tip = 'The gargoyle clawed through your guard. The hero hearts are spent.';
+        announce(G.tip);
+      }
+    }
+  } else if (threat.phase === 'strike' && threat.t <= 0) {
+    threat.phase = 'wait';
+    threat.t = pace.gap;
+  }
+}
+function visualHits() {
+  if (!G.battle || G.phase !== 'slash') return 0;
+  const q = currentStep().quotientDigit;
+  if (q <= 0) return 0;
+  const span = Math.max(0.12, G.animDur - 0.18);
+  const u = clamp((G.animT - 0.12) / span, 0, 1);
+  if (u <= 0) return 0;
+  return Math.min(q, Math.ceil(u * q));
+}
+function liveHP(i) {
+  if (!G.battle) return 0;
+  if (i !== G.stepIndex) return G.displayHP[i];
+  if (G.phase === 'choose' && !G.confirming && G.mode !== 'duel') {
+    const who = G.mode === 'coop' ? G.actor : 0;
+    return Math.max(0, G.battle.steps[i].currentHP - (G.strikes[who] || 0) * G.battle.divisor);
+  }
+  if (G.phase === 'slash') {
+    const step = G.battle.steps[i];
+    const dmg = Math.min(step.currentHP, visualHits() * G.battle.divisor);
+    const left = step.currentHP - dmg;
+    if (i === G.battle.steps.length - 1 && step.remainderPassed > 0) return Math.max(step.remainderPassed, left);
+    return Math.max(0, left);
+  }
+  if (G.phase === 'pass') return G.battle.steps[i].currentHP;
+  return G.displayHP[i];
+}
+function nextCitadel() {
+  if (G.mode === 'duel') {
+    G.lives = [3, 3, 3];
+    G.stun = [0, 0, 0];
+    G.champion = false;
+  }
+  const battle = generateBattle(G.diff, G.history);
+  loadBattle(battle);
+  G.screen = 'play';
+}
+function startMatch() {
+  G.score = 0;
+  G.hearts = 3;
+  G.cleared = 0;
+  G.streak = 0;
+  G.bestStreak = 0;
+  G.stars = [0, 0, 0];
+  G.spoils = [0, 0, 0];
+  G.lives = [3, 3, 3];
+  G.stun = [0, 0, 0];
+  G.champion = false;
+  G.screen = 'play';
+  nextCitadel();
+  sfxClick();
+}
+function activateId(id) {
+  if (id === 'p1') { G.players = 1; G.mode = 'solo'; }
+  if (id === 'p2') { G.players = 2; if (G.mode === 'solo') G.mode = 'coop'; }
+  if (id === 'p3') { G.players = 3; if (G.mode === 'solo') G.mode = 'coop'; }
+  if (id.indexOf('d-') === 0) G.diff = id.slice(2);
+  if (id === 'm-solo') { G.mode = 'solo'; G.players = 1; }
+  if (id === 'm-coop') { G.mode = 'coop'; if (G.players < 2) G.players = 2; }
+  if (id === 'm-duel') { G.mode = 'duel'; if (G.players < 2) G.players = 2; }
+  if (id === 'start') startMatch();
+  else sfxClick();
+}
+function syncMenu(id) {
+  for (let r = 0; r < MENU.length; r++) {
+    const c = MENU[r].indexOf(id);
+    if (c >= 0) { G.menuRow = r; G.menuCol = c; }
+  }
+}
+function menuMove(dRow, dCol) {
+  G.menuRow = clamp(G.menuRow + dRow, 0, MENU.length - 1);
+  const row = MENU[G.menuRow];
+  if (G.menuCol >= row.length) G.menuCol = row.length - 1;
+  G.menuCol = clamp(G.menuCol + dCol, 0, row.length - 1);
+  G.hoverId = row[G.menuCol];
+}
+function menuActivate() { activateId(MENU[G.menuRow][G.menuCol]); }
+function togglePause() {
+  if (G.screen === 'play') G.screen = 'pause';
+  else if (G.screen === 'pause') G.screen = 'play';
+}
+function padEdges() {
+  const out = [];
+  let list = [];
+  try { list = navigator.getGamepads ? navigator.getGamepads() : []; } catch (err) { list = []; }
+  for (let i = 0; i < 3; i++) {
+    const gp = list && list[i];
+    const edge = { left: false, right: false, up: false, down: false, a: false, b: false, x: false, start: false };
+    if (gp) {
+      const b = gp.buttons;
+      const ax = gp.axes || [0, 0];
+      const left = (b[14] && b[14].pressed) || ax[0] < -0.55;
+      const right = (b[15] && b[15].pressed) || ax[0] > 0.55;
+      const up = (b[12] && b[12].pressed) || ax[1] < -0.55;
+      const down = (b[13] && b[13].pressed) || ax[1] > 0.55;
+      const a = b[0] && b[0].pressed;
+      const bb = b[1] && b[1].pressed;
+      const x = b[2] && b[2].pressed;
+      const start = b[9] && b[9].pressed;
+      const prev = pads.prev[i] || {};
+      edge.left = left && !prev.left;
+      edge.right = right && !prev.right;
+      edge.up = up && !prev.up;
+      edge.down = down && !prev.down;
+      edge.a = a && !prev.a;
+      edge.b = bb && !prev.b;
+      edge.x = x && !prev.x;
+      edge.start = start && !prev.start;
+      pads.prev[i] = { left: left, right: right, up: up, down: down, a: a, b: bb, x: x, start: start };
+    }
+    out.push(edge);
+  }
+  return out;
+}
+function pollPads() {
+  const edges = padEdges();
+  for (let i = 0; i < 3; i++) {
+    const e = edges[i];
+    if (e.start && (i === 0 || G.mode !== 'solo')) {
+      if (G.screen === 'play' || G.screen === 'pause') togglePause();
+      continue;
+    }
+    if (G.screen === 'title' && i === 0) {
+      if (e.left) menuMove(0, -1);
+      if (e.right) menuMove(0, 1);
+      if (e.up) menuMove(-1, 0);
+      if (e.down) menuMove(1, 0);
+      if (e.a) menuActivate();
+      continue;
+    }
+    if (G.screen !== 'play') continue;
+    if (i >= G.players) continue;
+    if (G.mode === 'solo' && i !== 0) continue;
+    if (G.mode === 'coop' && i !== G.actor && G.phase === 'confirm') continue;
+    if (G.phase === 'choose' && !G.confirming) {
+      if (G.mode === 'coop' && i !== G.actor) continue;
+      if (e.a) playerStrike(i);
+      if (e.b) playerDodge(i);
+      if (e.x) playerLock(i);
+      continue;
+    }
+    if (e.left) nudge(i, -1);
+    if (e.right) nudge(i, 1);
+    if (e.a) tryAnswer(i, G.sel[i]);
+  }
+}
+function update(dt) {
+  G.t += dt;
+  if (G.shake > 0) G.shake = Math.max(0, G.shake - dt);
+  if (G.gargFlinch > 0) G.gargFlinch = Math.max(0, G.gargFlinch - dt);
+  if (G.pop > 0) G.pop = Math.max(0, G.pop - dt * 2.4);
+  pollPads();
+  driveMusic();
+  for (let i = G.particles.length - 1; i >= 0; i--) {
+    const p = G.particles[i];
+    p.life -= dt;
+    p.vy += (p.g || 0) * dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    if (p.life <= 0) G.particles.splice(i, 1);
+  }
+  for (let i = G.floaters.length - 1; i >= 0; i--) {
+    const f = G.floaters[i];
+    f.life -= dt;
+    f.y += f.vy * dt;
+    if (f.life <= 0) G.floaters.splice(i, 1);
+  }
+  if (Math.random() < dt * 6) {
+    const torch = TORCHES[randInt(0, TORCHES.length - 1)];
+    G.particles.push({
+      x: torch.x + (Math.random() - 0.5) * 10,
+      y: torch.y,
+      vx: (Math.random() - 0.5) * 16,
+      vy: -30 - Math.random() * 40,
+      life: 0.6,
+      color: Math.random() < 0.5 ? '#ff9a3c' : '#ffd56a',
+      r: 2,
+      g: -20
+    });
+  }
+  if (G.screen === 'pause' || G.screen === 'title' || G.screen === 'over') return;
+  if (G.mode === 'duel') {
+    for (let i = 0; i < G.players; i++) if (G.stun[i] > 0) G.stun[i] = Math.max(0, G.stun[i] - dt);
+  }
+  if (G.phase === 'choose' || G.phase === 'confirm') {
+    G.timeLeft -= dt;
+    if (G.phase === 'choose' && !G.confirming) updateFight(dt);
+    if (G.timeLeft <= 0) onTimeout();
+  } else if (G.phase === 'slash' || G.phase === 'pass') {
+    G.animT += dt;
+    if (G.phase === 'slash') {
+      const hits = visualHits();
+      if (hits > G.hitMark) {
+        G.hitMark = hits;
+        sfxSlash();
+        const a = gargoyleAnchor(G.stepIndex);
+        burst(a.x + 10, a.y - 70, hits % 2 ? '#7ef0ff' : '#ffd56a', 8);
+      }
+    }
+    if (G.animT >= G.animDur) beginSnap();
+  } else if (G.phase === 'snap' || G.phase === 'orb' || G.phase === 'tip' || G.phase === 'win') {
+    G.animT += dt;
+    if (G.animT >= G.animDur) {
+      if (G.phase === 'snap') finishSnap();
+      else if (G.phase === 'orb') finishOrb();
+      else if (G.phase === 'tip') finishTip();
+      else if (G.phase === 'win') {
+        if (G.champion) openOver('champion');
+        else nextCitadel();
+      }
+    }
+  }
+}
+
+function pathRound(x, y, w, h, r) {
+  const rr = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+function hit(r, x, y) { return !!r && x >= r.x && y >= r.y && x <= r.x + r.w && y <= r.y + r.h; }
+function text(str, x, y, size, color, align, weight, baseline) {
+  ctx.font = (weight || 700) + ' ' + size + 'px ' + FONT;
+  ctx.fillStyle = color;
+  ctx.textAlign = align || 'left';
+  ctx.textBaseline = baseline || 'middle';
+  ctx.fillText(str, x, y);
+}
+function fitText(str, x, y, maxW, size, color, align, weight) {
+  let s = size;
+  ctx.textAlign = align || 'center';
+  ctx.textBaseline = 'middle';
+  while (s > 11) {
+    ctx.font = (weight || 700) + ' ' + s + 'px ' + FONT;
+    if (ctx.measureText(str).width <= maxW) break;
+    s -= 1;
+  }
+  ctx.fillStyle = color;
+  ctx.fillText(str, x, y);
+  return s;
+}
+function wrapLines(str, maxW, size, weight) {
+  ctx.font = (weight || 700) + ' ' + size + 'px ' + FONT;
+  const words = String(str).split(' ');
+  const lines = [];
+  let line = '';
+  for (let i = 0; i < words.length; i++) {
+    const trial = line ? line + ' ' + words[i] : words[i];
+    if (line && ctx.measureText(trial).width > maxW) {
+      lines.push(line);
+      line = words[i];
+    } else line = trial;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+function drawHeart(x, y, size, color) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(size, size);
+  ctx.beginPath();
+  ctx.moveTo(0, 2.2);
+  ctx.bezierCurveTo(-4.2, -2.2, -7.2, 1.2, 0, 7.2);
+  ctx.bezierCurveTo(7.2, 1.2, 4.2, -2.2, 0, 2.2);
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.restore();
+}
+function drawStar(x, y, r, color) {
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const ang = -Math.PI / 2 + i * Math.PI / 5;
+    const rad = i % 2 === 0 ? r : r * 0.46;
+    const px = x + Math.cos(ang) * rad;
+    const py = y + Math.sin(ang) * rad;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+}
+function muteRect() { return { x: 1472, y: 12, w: 108, h: 40 }; }
+function cardRect(i) {
+  const gap = 16;
+  const margin = 24;
+  const w = (VW - margin * 2 - gap * 3) / 4;
+  return { x: margin + i * (w + gap), y: CARD_Y, w: w, h: CARD_H };
+}
+function layoutTitle() {
+  const rects = {};
+  const pw = 188;
+  const ph = 58;
+  const pg = 14;
+  const px = (VW - (pw * 3 + pg * 2)) / 2;
+  rects.p1 = { x: px, y: 236, w: pw, h: ph };
+  rects.p2 = { x: px + pw + pg, y: 236, w: pw, h: ph };
+  rects.p3 = { x: px + 2 * (pw + pg), y: 236, w: pw, h: ph };
+  const dw = 352;
+  const dh = 96;
+  const dg = 16;
+  const dx = (VW - (dw * 4 + dg * 3)) / 2;
+  const dkeys = ['d-easy', 'd-medium', 'd-hard', 'd-extreme'];
+  for (let i = 0; i < 4; i++) rects[dkeys[i]] = { x: dx + i * (dw + dg), y: 338, w: dw, h: dh };
+  const mw = 448;
+  const mh = 78;
+  const mg = 18;
+  const mx = (VW - (mw * 3 + mg * 2)) / 2;
+  const mkeys = ['m-solo', 'm-coop', 'm-duel'];
+  for (let i = 0; i < 3; i++) rects[mkeys[i]] = { x: mx + i * (mw + mg), y: 492, w: mw, h: mh };
+  rects.start = { x: (VW - 520) / 2, y: 778, w: 520, h: 74 };
+  rects.mute = muteRect();
+  return rects;
+}
+function stageSlots() {
+  const n = G.battle.digits.length;
+  const left = 590;
+  const right = 1548;
+  const xs = [];
+  for (let i = 0; i < n; i++) xs.push(left + (right - left) * (i + 0.5) / n);
+  return xs;
+}
+function bracketOrigin() {
+  const n = G.battle ? G.battle.digits.length : 4;
+  const cell = 68;
+  const block = 110 + n * cell;
+  const start = 40 + Math.max(0, (PANEL_SPLIT - 40 - block) / 2);
+  return {
+    divisorX: start + 36,
+    digitX: start + 108,
+    cell: cell,
+    barY: 150,
+    quotY: 118,
+    divY: 184
+  };
+}
+function bracketDigitX(index) {
+  const o = bracketOrigin();
+  return o.digitX + index * o.cell + o.cell / 2;
+}
+function gargoyleAnchor(i) {
+  if (!G.battle) return { x: 900, y: WALL_TOP };
+  const xs = stageSlots();
+  const g = G.battle.gargoyles[i];
+  let x = 0;
+  const span = g.slotEnd - g.slotStart + 1;
+  for (let k = g.slotStart; k <= g.slotEnd; k++) x += xs[k];
+  return { x: x / span, y: WALL_TOP };
+}
+function heroSpots() {
+  if (G.mode === 'solo' || G.players < 2) return [{ i: 0, x: 246, s: 1.05 }];
+  if (G.players === 2) return [{ i: 0, x: 156, s: 0.86 }, { i: 1, x: 330, s: 0.86 }];
+  return [{ i: 0, x: 108, s: 0.72 }, { i: 1, x: 236, s: 0.72 }, { i: 2, x: 364, s: 0.72 }];
+}
+function heroSpot(pi) {
+  const spots = heroSpots();
+  for (let i = 0; i < spots.length; i++) if (spots[i].i === pi) return spots[i];
+  return spots[0];
+}
+function heroPose(pi) {
+  if (G.mode === 'duel' && G.stun[pi] > 0) return 'stun';
+  if (G.phase === 'choose' && !G.confirming) {
+    if (G.dodgeT[pi] > 0) return 'guard';
+    if (G.lungeT[pi] > 0) return 'lunge';
+    return 'idle';
+  }
+  const acting = (G.phase === 'slash' || G.phase === 'pass' || G.phase === 'snap' || G.phase === 'win') ? G.solver : (G.mode === 'coop' ? G.actor : 0);
+  if (pi !== acting && G.mode !== 'duel') return 'idle';
+  if (G.phase === 'pass') return 'guard';
+  if (G.phase === 'slash' || G.phase === 'snap') return 'lunge';
+  if (G.phase === 'win') return 'cheer';
+  return 'idle';
+}
+function heroLunge(pi) {
+  if (G.phase === 'choose' && G.dodgeT[pi] > 0) return -6;
+  if (G.phase === 'choose' && G.lungeT[pi] > 0) {
+    const u = clamp(G.lungeT[pi] / 0.34, 0, 1);
+    const reach = G.players > 1 ? 26 : 40;
+    return reach * Math.pow(u, 0.45);
+  }
+  if (G.hurtT[pi] > 0 && G.phase === 'choose') return -14 * clamp(G.hurtT[pi] / 0.42, 0, 1);
+  if (heroPose(pi) !== 'lunge' && heroPose(pi) !== 'cheer') return 0;
+  const u = G.phase === 'win' ? 1 : clamp(G.animT / Math.max(0.01, G.animDur), 0, 1);
+  const reach = G.players > 1 ? 36 : 58;
+  if (G.phase === 'win') return 18;
+  return Math.sin(Math.min(1, u) * Math.PI) * reach;
+}
+
+function drawSky() {
+  const g = ctx.createLinearGradient(0, 0, 0, VH);
+  g.addColorStop(0, '#1a1038');
+  g.addColorStop(0.45, '#2a1658');
+  g.addColorStop(1, '#120814');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, VW, VH);
+  const moon = ctx.createRadialGradient(1180, 150, 10, 1180, 150, 90);
+  moon.addColorStop(0, '#fff6d2');
+  moon.addColorStop(0.6, '#f0e2b0');
+  moon.addColorStop(1, 'rgba(240, 226, 176, 0)');
+  ctx.fillStyle = moon;
+  ctx.beginPath();
+  ctx.arc(1180, 150, 90, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#fff4cc';
+  ctx.beginPath();
+  ctx.arc(1180, 150, 36, 0, Math.PI * 2);
+  ctx.fill();
+  for (let i = 0; i < STARS.length; i++) {
+    const s = STARS[i];
+    const tw = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(G.t * 2 + s.p));
+    ctx.globalAlpha = tw;
+    ctx.fillStyle = '#fff6e4';
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#140a22';
+  ctx.beginPath();
+  ctx.moveTo(0, 430);
+  ctx.lineTo(80, 250);
+  ctx.lineTo(130, 310);
+  ctx.lineTo(190, 180);
+  ctx.lineTo(250, 340);
+  ctx.lineTo(340, 150);
+  ctx.lineTo(400, 300);
+  ctx.lineTo(520, 210);
+  ctx.lineTo(620, 360);
+  ctx.lineTo(760, 240);
+  ctx.lineTo(900, 390);
+  ctx.lineTo(VW, 300);
+  ctx.lineTo(VW, 520);
+  ctx.lineTo(0, 520);
+  ctx.fill();
+  ctx.fillStyle = '#3a1248';
+  ctx.beginPath();
+  ctx.arc(250, 250, 28, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#7a1d4a';
+  ctx.beginPath();
+  ctx.arc(250, 250, 12, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#6a3a78';
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.moveTo(190, 180);
+  ctx.lineTo(150, 300);
+  ctx.moveTo(340, 150);
+  ctx.lineTo(300, 280);
+  ctx.stroke();
+}
+function drawTorch(x, y) {
+  const flick = 0.75 + 0.25 * Math.sin(G.t * 18 + x);
+  ctx.fillStyle = '#3a2a22';
+  ctx.fillRect(x - 4, y, 8, 28);
+  ctx.beginPath();
+  ctx.fillStyle = '#ff9a3c';
+  ctx.ellipse(x, y - 8 * flick, 8, 16 * flick, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.fillStyle = '#ffe08a';
+  ctx.ellipse(x, y - 4 * flick, 3.5, 8 * flick, 0, 0, Math.PI * 2);
+  ctx.fill();
+}
+function drawCourtyard() {
+  ctx.fillStyle = '#2a2433';
+  ctx.fillRect(0, 560, WALL_X, VH - 560);
+  ctx.fillStyle = '#3a3344';
+  for (let x = 0; x < WALL_X; x += 46) {
+    ctx.fillRect(x + 4, 575, 38, 8);
+    ctx.fillRect(x + 4, 600, 38, 18);
+  }
+  ctx.fillStyle = '#4a4254';
+  ctx.fillRect(WALL_X - 18, 470, 22, 180);
+  ctx.fillStyle = '#241c2c';
+  ctx.fillRect(WALL_X, WALL_TOP, VW - WALL_X, 642 - WALL_TOP);
+  ctx.fillStyle = '#6a6474';
+  for (let x = WALL_X + 8; x < VW - 10; x += 54) {
+    ctx.fillRect(x, WALL_TOP - 22, 34, 26);
+  }
+  ctx.fillStyle = '#3a3344';
+  ctx.fillRect(WALL_X, WALL_TOP, VW - WALL_X, 16);
+  for (let i = 0; i < TORCHES.length; i++) drawTorch(TORCHES[i].x, TORCHES[i].y);
+  if (!G.battle) return;
+  const xs = stageSlots();
+  for (let i = 0; i < G.battle.digits.length; i++) {
+    const power = G.battle.digits.length - 1 - i;
+    const label = PLACE_SHORT[power] || 'O';
+    ctx.fillStyle = '#1a1024';
+    pathRound(xs[i] - 22, WALL_TOP + 28, 44, 26, 6);
+    ctx.fill();
+    ctx.strokeStyle = '#ffd56a';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    text(label, xs[i], WALL_TOP + 41, 13, '#ffd56a', 'center', 800);
+  }
+}
+function drawSword(x0, y0, x1, y1, stun) {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const len = Math.hypot(dx, dy) || 1;
+  const ux = dx / len;
+  const uy = dy / len;
+  const nx = -uy;
+  const ny = ux;
+  ctx.beginPath();
+  ctx.moveTo(x0 + nx * 5, y0 + ny * 5);
+  ctx.lineTo(x1 + nx * 1.4, y1 + ny * 1.4);
+  ctx.lineTo(x1 + ux * 12, y1 + uy * 12);
+  ctx.lineTo(x1 - nx * 1.4, y1 - ny * 1.4);
+  ctx.lineTo(x0 - nx * 5, y0 - ny * 5);
+  ctx.closePath();
+  ctx.fillStyle = stun ? '#a8aeb6' : '#f7fbff';
+  ctx.fill();
+  ctx.strokeStyle = stun ? '#5e656c' : '#8ec8e6';
+  ctx.lineWidth = 1.25;
+  ctx.stroke();
+  ctx.strokeStyle = stun ? '#c5c8cc' : '#d7f4ff';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(x0 + ux * 6, y0 + uy * 6);
+  ctx.lineTo(x1 + ux * 2, y1 + uy * 2);
+  ctx.stroke();
+  ctx.strokeStyle = stun ? '#8d877c' : '#ffd56a';
+  ctx.lineWidth = 4.5;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(x0 + nx * 12, y0 + ny * 12);
+  ctx.lineTo(x0 - nx * 12, y0 - ny * 12);
+  ctx.stroke();
+  ctx.strokeStyle = stun ? '#4a463f' : '#5a261c';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(x0 - ux * 2, y0 - uy * 2);
+  ctx.lineTo(x0 - ux * 14, y0 - uy * 14);
+  ctx.stroke();
+  ctx.fillStyle = stun ? '#b3ab9e' : '#ffd56a';
+  ctx.beginPath();
+  ctx.arc(x0 - ux * 16, y0 - uy * 16, 3.4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.lineCap = 'butt';
+}
+function drawKiteShield(color, stun) {
+  ctx.beginPath();
+  ctx.moveTo(0, -36);
+  ctx.quadraticCurveTo(18, -30, 18, -8);
+  ctx.quadraticCurveTo(18, 14, 0, 30);
+  ctx.quadraticCurveTo(-18, 14, -18, -8);
+  ctx.quadraticCurveTo(-18, -30, 0, -36);
+  ctx.closePath();
+  ctx.fillStyle = stun ? '#5e626a' : '#141a24';
+  ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = stun ? '#b7bcc4' : color;
+  ctx.stroke();
+  ctx.strokeStyle = stun ? '#8e939c' : '#ffd56a';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, -24);
+  ctx.lineTo(0, 16);
+  ctx.moveTo(-9, -8);
+  ctx.lineTo(9, -8);
+  ctx.stroke();
+  ctx.fillStyle = stun ? '#9aa0a8' : '#fff6d8';
+  ctx.beginPath();
+  ctx.arc(0, -8, 3.2, 0, Math.PI * 2);
+  ctx.fill();
+}
+function mix(a, b, t) { return a + (b - a) * t; }
+function drawHero(x, footY, scale, pi, pose) {
+  const p = PLAYERS[pi];
+  const stun = pose === 'stun';
+  const steel = stun ? '#8e939c' : '#e4ebf3';
+  const steelDark = stun ? '#5c6168' : '#6d7888';
+  const plate = stun ? '#6d737c' : '#c5ceda';
+  const cape = stun ? '#4e5158' : (pi === 1 ? '#1c3d8a' : pi === 2 ? '#0e6a45' : '#a32042');
+  const swing = pose === 'lunge'
+    ? (G.lungeT[pi] > 0 ? clamp(G.lungeT[pi] / 0.34, 0, 1) : 0.72)
+    : 0;
+  const duck = pose === 'guard'
+    ? (G.dodgeT[pi] > 0 ? clamp(G.dodgeT[pi] / dodgeWindow(), 0, 1) : 0.8)
+    : 0;
+  const hurt = clamp((G.hurtT[pi] || 0) / 0.42, 0, 1);
+  const bob = stun ? 0 : Math.sin(G.t * 2.2 + pi * 1.3) * (1.2 - swing);
+  const sway = stun ? 0 : Math.sin(G.t * 1.7 + pi) * 5 - swing * 14 + duck * 10;
+  const hop = 0;
+  ctx.save();
+  ctx.translate(x, footY + hop);
+  ctx.scale(scale, scale);
+  ctx.translate(0, -40 + bob);
+  ctx.rotate(stun ? 0.1 : swing * -0.2 + duck * 0.14 + hurt * 0.18);
+  ctx.translate(0, 40);
+  ctx.fillStyle = 'rgba(0,0,0,0.38)';
+  ctx.beginPath();
+  ctx.ellipse(4, 4, 30, 8, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = cape;
+  ctx.beginPath();
+  ctx.moveTo(-6, -84);
+  ctx.quadraticCurveTo(-34 + sway, -78, -32 + sway, -16);
+  ctx.lineTo(-18 + sway * 0.35, -6);
+  ctx.lineTo(-8, -22);
+  ctx.lineTo(-2 + sway * 0.2, -4);
+  ctx.lineTo(6, -28);
+  ctx.lineTo(8, -78);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = stun ? '#6a6e76' : '#ffd56a';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  const stride = swing * 8 - duck * 5;
+  ctx.fillStyle = steelDark;
+  ctx.beginPath();
+  ctx.moveTo(-4, -34);
+  ctx.quadraticCurveTo(-16, -20, -12, -4);
+  ctx.lineTo(-4, 0);
+  ctx.lineTo(2, 0);
+  ctx.quadraticCurveTo(-2, -16, 2, -32);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(6, -32);
+  ctx.quadraticCurveTo(16 + stride, -18, 14 + stride, -2);
+  ctx.lineTo(8 + stride, 0);
+  ctx.lineTo(2 + stride * 0.3, 0);
+  ctx.quadraticCurveTo(4, -16, 6, -32);
+  ctx.fill();
+  ctx.fillStyle = plate;
+  ctx.fillRect(-14, -2, 12, 5);
+  ctx.fillRect(2 + stride * 0.6, -2, 14, 5);
+  ctx.fillStyle = plate;
+  ctx.beginPath();
+  ctx.moveTo(-14, -86);
+  ctx.quadraticCurveTo(-18, -58, -12, -36);
+  ctx.lineTo(14, -34);
+  ctx.quadraticCurveTo(20, -58, 16, -86);
+  ctx.quadraticCurveTo(0, -76, -14, -86);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = stun ? '#4a4e55' : p.color;
+  ctx.beginPath();
+  ctx.moveTo(-11, -80);
+  ctx.lineTo(11, -80);
+  ctx.lineTo(9, -30);
+  ctx.lineTo(-9, -30);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = stun ? '#8a8e96' : '#ffd56a';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+  ctx.fillStyle = stun ? '#c5c8cc' : '#fff6d8';
+  ctx.beginPath();
+  ctx.moveTo(0, -72);
+  ctx.lineTo(3, -52);
+  ctx.lineTo(0, -34);
+  ctx.lineTo(-3, -52);
+  ctx.fill();
+  ctx.fillStyle = steel;
+  ctx.beginPath();
+  ctx.ellipse(-16, -82, 12, 8, -0.5, 0, Math.PI * 2);
+  ctx.ellipse(17, -80, 13, 9, 0.4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = stun ? '#9aa0a8' : '#ffd56a';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  const guard = pose === 'guard';
+  if (!guard) {
+    ctx.save();
+    ctx.translate(-22, -62);
+    ctx.rotate(-0.6 + swing * 0.2);
+    ctx.scale(0.62, 0.62);
+    drawKiteShield(p.color, stun);
+    ctx.restore();
+  }
+  let hiltX = 16;
+  let hiltY = -68;
+  let tipX = 32;
+  let tipY = -114;
+  if (pose === 'lunge') {
+    hiltX = mix(16, 34, swing);
+    hiltY = mix(-68, -58, swing);
+    tipX = mix(28, 86, swing);
+    tipY = mix(-118, -64, swing);
+  } else if (pose === 'guard') {
+    hiltX = mix(10, -4, duck);
+    hiltY = mix(-72, -84, duck);
+    tipX = mix(24, 8, duck);
+    tipY = mix(-116, -132, duck);
+  } else if (pose === 'cheer') {
+    hiltX = 6;
+    hiltY = -96;
+    tipX = 2;
+    tipY = -162;
+  } else if (pose === 'stun') {
+    hiltX = 18;
+    hiltY = -48;
+    tipX = 34;
+    tipY = -18;
+  } else {
+    const idle = Math.sin(G.t * 1.6 + pi) * 3;
+    tipX += idle;
+    tipY -= Math.abs(idle) * 0.4;
+  }
+  if (swing > 0.25 && !stun) {
+    for (let ghost = 3; ghost >= 1; ghost--) {
+      const g = Math.max(0, swing - ghost * 0.18);
+      ctx.globalAlpha = 0.16;
+      drawSword(mix(16, hiltX, g / Math.max(0.01, swing)), mix(-68, hiltY, g / Math.max(0.01, swing)), mix(28, tipX, g / Math.max(0.01, swing)), mix(-118, tipY, g / Math.max(0.01, swing)), false);
+    }
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = 'rgba(126, 240, 255, 0.85)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(tipX - 10, tipY + 6, 22 + swing * 8, 0.5, 2.5);
+    ctx.stroke();
+  }
+  drawStoneLimb(14, -76, hiltX, hiltY, plate, steelDark);
+  drawSword(hiltX, hiltY, tipX, tipY, stun);
+  if (pose === 'cheer' && !stun) {
+    ctx.strokeStyle = 'rgba(255, 213, 106, 0.9)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(tipX, tipY, 12, 0.2, 2.4);
+    ctx.stroke();
+  }
+  if (guard) {
+    ctx.save();
+    ctx.translate(mix(6, 18, duck), mix(-78, -96, duck));
+    ctx.rotate(-0.15 + duck * 0.25);
+    ctx.scale(mix(0.78, 1, duck), mix(0.78, 1, duck));
+    drawKiteShield(p.color, stun);
+    ctx.restore();
+  }
+  ctx.fillStyle = steel;
+  ctx.beginPath();
+  ctx.moveTo(-13, -96);
+  ctx.quadraticCurveTo(-16, -132, 0, -136);
+  ctx.quadraticCurveTo(16, -132, 13, -96);
+  ctx.quadraticCurveTo(0, -90, -13, -96);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = steelDark;
+  ctx.beginPath();
+  ctx.moveTo(-10, -100);
+  ctx.quadraticCurveTo(0, -108, 10, -100);
+  ctx.lineTo(8, -114);
+  ctx.quadraticCurveTo(0, -120, -8, -114);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = stun ? '#8a8e96' : '#ffd56a';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, -98);
+  ctx.lineTo(0, -116);
+  ctx.moveTo(-7, -108);
+  ctx.lineTo(7, -108);
+  ctx.stroke();
+  if (!stun) {
+    ctx.fillStyle = swing > 0.45 ? '#ffffff' : '#7ef0ff';
+    ctx.shadowColor = '#7ef0ff';
+    ctx.shadowBlur = 8 + swing * 8;
+    ctx.fillRect(-7, -109, 14, 2.4);
+    ctx.shadowBlur = 0;
+  }
+  if (pi === 1 && !stun) {
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.moveTo(-2, -130);
+    ctx.quadraticCurveTo(-16 + sway * 0.4, -158, -30 + sway, -124);
+    ctx.quadraticCurveTo(-12, -132, 2, -128);
+    ctx.fill();
+    ctx.fillStyle = '#fff6d8';
+    ctx.beginPath();
+    ctx.ellipse(-22 + sway * 0.3, -128, 2.4, 5, -0.6, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (pi === 2 && !stun) {
+    ctx.fillStyle = '#7eb0ff';
+    ctx.beginPath();
+    ctx.moveTo(-4, -132);
+    ctx.lineTo(0, -158);
+    ctx.lineTo(4, -132);
+    ctx.fill();
+    ctx.fillStyle = '#dce9ff';
+    ctx.beginPath();
+    ctx.arc(0, -112, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (!stun) {
+    ctx.fillStyle = cape;
+    ctx.beginPath();
+    ctx.moveTo(-14, -108);
+    ctx.quadraticCurveTo(-22 + sway * 0.3, -136, -4, -128);
+    ctx.quadraticCurveTo(16, -138, 14, -108);
+    ctx.quadraticCurveTo(0, -118, -14, -108);
+    ctx.fill();
+    ctx.fillStyle = '#7dffc4';
+    ctx.beginPath();
+    ctx.moveTo(8, -120);
+    ctx.quadraticCurveTo(18, -136, 6, -124);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+function drawClawFan(x, y, angle) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  ctx.fillStyle = '#242a34';
+  for (let i = -1; i <= 1; i++) {
+    ctx.beginPath();
+    ctx.moveTo(0, i * 3.5);
+    ctx.lineTo(15, i * 8);
+    ctx.lineTo(3, i * 2);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
+function drawStoneLimb(x0, y0, x1, y1, fill, edge) {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const len = Math.hypot(dx, dy) || 1;
+  const nx = -dy / len;
+  const ny = dx / len;
+  ctx.fillStyle = fill;
+  ctx.beginPath();
+  ctx.moveTo(x0 + nx * 8, y0 + ny * 8);
+  ctx.lineTo(x1 + nx * 5, y1 + ny * 5);
+  ctx.lineTo(x1 - nx * 5, y1 - ny * 5);
+  ctx.lineTo(x0 - nx * 8, y0 - ny * 8);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = edge;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+}
+function drawFoldedWing(spread, membrane, bone) {
+  const s = spread;
+  const ax = 24 + s * 10;
+  const ay = -118 - s * 14;
+  const bx = 50 + s * 18;
+  const by = -86 - s * 8;
+  const cx = 58 + s * 6;
+  const cy = -52;
+  ctx.fillStyle = membrane;
+  ctx.beginPath();
+  ctx.moveTo(10, -78);
+  ctx.quadraticCurveTo(ax - 8, ay + 16, ax, ay);
+  ctx.quadraticCurveTo((ax + bx) / 2 + 8, (ay + by) / 2 - 10, bx, by);
+  ctx.quadraticCurveTo(cx + 4, (by + cy) / 2, cx, cy);
+  ctx.quadraticCurveTo(30, -44, 14, -62);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = bone;
+  ctx.lineWidth = 3.5;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(12, -74);
+  ctx.lineTo(ax, ay);
+  ctx.moveTo(12, -70);
+  ctx.lineTo(bx, by);
+  ctx.moveTo(14, -64);
+  ctx.lineTo(cx, cy);
+  ctx.stroke();
+  ctx.lineCap = 'butt';
+}
+function drawGargoyle(cx, footY, scale, opt) {
+  ctx.save();
+  ctx.translate(cx, footY);
+  ctx.scale(scale, scale);
+  if (opt.state === 'rubble') {
+    ctx.fillStyle = 'rgba(0,0,0,0.32)';
+    ctx.beginPath();
+    ctx.ellipse(4, 2, 40, 9, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#6a7282';
+    ctx.beginPath();
+    ctx.moveTo(-18, -8);
+    ctx.quadraticCurveTo(-4, -28, 16, -12);
+    ctx.quadraticCurveTo(8, -4, -18, -8);
+    ctx.fill();
+    ctx.fillStyle = '#9aa3b4';
+    ctx.beginPath();
+    ctx.moveTo(-8, -24);
+    ctx.quadraticCurveTo(-2, -52, 8, -22);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#4e5666';
+    ctx.beginPath();
+    ctx.moveTo(10, -16);
+    ctx.quadraticCurveTo(36, -40, 46, -14);
+    ctx.quadraticCurveTo(28, -8, 10, -16);
+    ctx.fill();
+    ctx.fillStyle = '#7d8798';
+    ctx.fillRect(-28, -10, 18, 8);
+    ctx.fillRect(18, -6, 14, 7);
+    ctx.restore();
+    return;
+  }
+  const active = opt.state === 'active';
+  const crystal = opt.state === 'crystal';
+  const spent = opt.state === 'spent';
+  const stone = spent ? '#6d7382' : crystal ? '#9a92ae' : '#9aa3b4';
+  const stoneDark = spent ? '#3c424e' : '#343b4a';
+  const stoneLite = spent ? '#9096a2' : '#d5dbe6';
+  const threatening = active && G.threat && (G.threat.phase === 'wind' || G.threat.phase === 'strike');
+  const pace = CLAW[G.diff] || CLAW.easy;
+  const attack = threatening
+    ? (G.threat.phase === 'strike' ? 1 : Math.pow(clamp(1 - G.threat.t / pace.wind, 0, 1), 1.6))
+    : 0;
+  if (attack > 0) ctx.translate(-78 * attack, -10 * attack);
+  const flinch = active && G.gargFlinch > 0 ? Math.min(1, G.gargFlinch / 0.28) : 0;
+  if (flinch > 0) {
+    ctx.translate(14 * flinch, -4 * flinch);
+    ctx.rotate(-0.07 * flinch);
+  }
+  const spread = spent ? 0.05 : threatening ? 0.95 : active ? 0.42 + Math.sin(G.t * 2.4) * 0.08 + flinch * 0.4 : 0.18;
+  if (active) {
+    const pulse = 0.22 + 0.14 * Math.sin(G.t * 5);
+    ctx.fillStyle = 'rgba(255, 51, 85, ' + pulse + ')';
+    ctx.beginPath();
+    ctx.ellipse(0, -2, 36, 10, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = 'rgba(0,0,0,0.34)';
+  ctx.beginPath();
+  ctx.ellipse(2, 4, 34, 8, 0, 0, Math.PI * 2);
+  ctx.fill();
+  drawFoldedWing(spread, crystal ? '#5c4a78' : spent ? '#454b58' : '#667084', stoneDark);
+  ctx.fillStyle = stoneDark;
+  ctx.beginPath();
+  ctx.moveTo(12, -34);
+  ctx.quadraticCurveTo(46, -28, 62, -46);
+  ctx.quadraticCurveTo(52, -30, 36, -22);
+  ctx.quadraticCurveTo(22, -30, 12, -34);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(56, -44);
+  ctx.lineTo(70, -38);
+  ctx.lineTo(58, -30);
+  ctx.fill();
+  ctx.fillStyle = stoneDark;
+  ctx.beginPath();
+  ctx.moveTo(6, -36);
+  ctx.quadraticCurveTo(24, -34, 22, -12);
+  ctx.lineTo(14, 0);
+  ctx.lineTo(4, 0);
+  ctx.quadraticCurveTo(2, -16, 6, -36);
+  ctx.fill();
+  drawClawFan(14, -2, 1.15);
+  ctx.fillStyle = stone;
+  ctx.beginPath();
+  ctx.moveTo(-8, -16);
+  ctx.quadraticCurveTo(-18, -34, -12, -58);
+  ctx.quadraticCurveTo(-16, -78, -6, -90);
+  ctx.quadraticCurveTo(8, -100, 12, -84);
+  ctx.quadraticCurveTo(20, -64, 14, -42);
+  ctx.quadraticCurveTo(18, -26, 8, -16);
+  ctx.quadraticCurveTo(0, -10, -8, -16);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = stoneLite;
+  ctx.beginPath();
+  ctx.moveTo(-8, -78);
+  ctx.quadraticCurveTo(2, -62, 4, -40);
+  ctx.quadraticCurveTo(-4, -58, -10, -72);
+  ctx.fill();
+  ctx.fillStyle = stone;
+  ctx.beginPath();
+  ctx.moveTo(-10, -86);
+  ctx.quadraticCurveTo(-28, -78, -34, -96);
+  ctx.quadraticCurveTo(-40, -114, -22, -120);
+  ctx.quadraticCurveTo(-6, -124, 4, -110);
+  ctx.quadraticCurveTo(8, -96, -2, -88);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = stone;
+  ctx.beginPath();
+  ctx.moveTo(-28, -100);
+  ctx.quadraticCurveTo(-50, -108, -58, -98);
+  ctx.quadraticCurveTo(-60, -90, -48, -88);
+  ctx.quadraticCurveTo(-34, -86, -26, -94);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#1a1e28';
+  ctx.beginPath();
+  ctx.moveTo(-40, -92);
+  ctx.quadraticCurveTo(-52, -88, -46, -86);
+  ctx.quadraticCurveTo(-36, -88, -40, -92);
+  ctx.fill();
+  ctx.fillStyle = crystal ? '#f3e8ff' : stoneLite;
+  ctx.beginPath();
+  ctx.moveTo(-50, -94);
+  ctx.lineTo(-44, -104);
+  ctx.lineTo(-40, -94);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(-46, -88);
+  ctx.lineTo(-40, -78);
+  ctx.lineTo(-36, -90);
+  ctx.fill();
+  ctx.fillStyle = stoneDark;
+  ctx.beginPath();
+  ctx.moveTo(-14, -108);
+  ctx.quadraticCurveTo(2, -118, 6, -112);
+  ctx.quadraticCurveTo(18, -156, -10, -162);
+  ctx.quadraticCurveTo(-16, -136, -14, -108);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = stoneLite;
+  ctx.beginPath();
+  ctx.moveTo(-8, -146);
+  ctx.quadraticCurveTo(4, -160, -6, -156);
+  ctx.quadraticCurveTo(-10, -148, -8, -146);
+  ctx.fill();
+  ctx.fillStyle = stoneDark;
+  ctx.beginPath();
+  ctx.moveTo(-12, -48);
+  ctx.quadraticCurveTo(-22, -30, -14, -10);
+  ctx.lineTo(-6, 0);
+  ctx.lineTo(2, 0);
+  ctx.quadraticCurveTo(-2, -18, -6, -42);
+  ctx.closePath();
+  ctx.fill();
+  drawClawFan(-10, -2, 2.05);
+  const hand = threatening ? { x: -58, y: -136 } : { x: -36, y: -42 };
+  const elbow = threatening ? { x: -30, y: -104 } : { x: -16, y: -56 };
+  drawStoneLimb(2, -74, elbow.x, elbow.y, stone, stoneDark);
+  drawStoneLimb(elbow.x, elbow.y, hand.x, hand.y, stone, stoneDark);
+  ctx.fillStyle = stoneDark;
+  ctx.beginPath();
+  ctx.arc(hand.x, hand.y, 7, 0, Math.PI * 2);
+  ctx.fill();
+  drawClawFan(hand.x, hand.y, threatening ? -2.15 : 2.4);
+  const eye = crystal ? '#c084fc' : active ? '#ff3355' : spent ? '#8d93a0' : '#ffd56a';
+  ctx.fillStyle = '#141820';
+  ctx.beginPath();
+  ctx.ellipse(-22, -104, 7, 6.2, -0.15, 0, Math.PI * 2);
+  ctx.fill();
+  if (!spent) {
+    ctx.fillStyle = eye;
+    ctx.shadowColor = eye;
+    ctx.shadowBlur = active ? 10 : 5;
+    ctx.beginPath();
+    ctx.ellipse(-22, -104, 4.2, 4.6, -0.15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#141820';
+    ctx.fillRect(-24.2, -104, 4.4, 1.6);
+    ctx.fillStyle = '#fff8f8';
+    ctx.beginPath();
+    ctx.arc(-24, -106, 1.3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.strokeStyle = stoneDark;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(-32, -112);
+  ctx.quadraticCurveTo(-22, -114, -12, -108);
+  ctx.stroke();
+  if (opt.cracked || spent) {
+    ctx.strokeStyle = '#232833';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-2, -70);
+    ctx.lineTo(6, -52);
+    ctx.lineTo(1, -36);
+    ctx.stroke();
+  }
+  if (crystal) {
+    ctx.fillStyle = '#c084fc';
+    ctx.shadowColor = '#e4c8ff';
+    ctx.shadowBlur = 14;
+    ctx.beginPath();
+    ctx.moveTo(-2, -78);
+    ctx.lineTo(8, -64);
+    ctx.lineTo(-2, -50);
+    ctx.lineTo(-12, -64);
+    ctx.closePath();
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#f6eeff';
+    ctx.beginPath();
+    ctx.moveTo(-2, -72);
+    ctx.lineTo(2, -64);
+    ctx.lineTo(-2, -56);
+    ctx.lineTo(-6, -64);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+  if (opt.state !== 'rubble') drawShield(cx + scale * 52, footY - scale * 150, opt.hp, opt.maxHp, crystal);
+}
+function drawShield(x, y, hp, maxHp, crystal) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.fillStyle = crystal ? '#3b1760' : '#1a1020';
+  ctx.beginPath();
+  ctx.moveTo(0, -28);
+  ctx.lineTo(32, -16);
+  ctx.lineTo(32, 8);
+  ctx.quadraticCurveTo(32, 36, 0, 48);
+  ctx.quadraticCurveTo(-32, 36, -32, 8);
+  ctx.lineTo(-32, -16);
+  ctx.closePath();
+  ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = crystal ? '#c084fc' : '#ffd56a';
+  ctx.stroke();
+  const label = String(hp);
+  fitText(label, 0, 2, 52, label.length > 2 ? 20 : 26, crystal ? '#f3e8ff' : '#fff6d8', 'center', 800);
+  text('HP', 0, 24, 11, '#ffd56a', 'center', 700);
+  ctx.restore();
+}
+function drawParticles() {
+  for (let i = 0; i < G.particles.length; i++) {
+    const p = G.particles[i];
+    ctx.globalAlpha = Math.max(0, p.life);
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+function drawFloaters() {
+  for (let i = 0; i < G.floaters.length; i++) {
+    const f = G.floaters[i];
+    ctx.globalAlpha = Math.max(0, f.life / f.max);
+    text(f.text, f.x, f.y, 22, f.color, 'center', 800);
+  }
+  ctx.globalAlpha = 1;
+}
+function drawFlyer() {
+  if (!G.flyer || G.phase !== 'snap') return;
+  const u = clamp(G.animT / Math.max(0.01, G.animDur), 0, 1);
+  const ease = 1 - Math.pow(1 - u, 3);
+  const x = lerp(G.flyer.x, G.flyer.tx, ease);
+  const y = lerp(G.flyer.y, G.flyer.ty, ease) - Math.sin(u * Math.PI) * 36;
+  text(String(G.flyer.digit), x, y, 42, '#ffd56a', 'center', 800);
+}
+function drawOrb() {
+  if (!G.orb || G.phase !== 'orb') return;
+  const u = clamp(G.animT / Math.max(0.01, G.animDur), 0, 1);
+  const ease = 1 - Math.pow(1 - u, 2);
+  const x = lerp(G.orb.x, G.orb.tx, ease);
+  const y = lerp(G.orb.y, G.orb.ty, ease) - Math.sin(u * Math.PI) * 70;
+  const glow = ctx.createRadialGradient(x, y, 2, x, y, 28);
+  glow.addColorStop(0, '#f3e8ff');
+  glow.addColorStop(0.45, '#c084fc');
+  glow.addColorStop(1, 'rgba(192, 132, 252, 0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(x, y, 28, 0, Math.PI * 2);
+  ctx.fill();
+  text('+' + G.orb.value, x, y - 2, 18, '#2a1038', 'center', 800);
+  text('R ' + G.orb.rem, x, y + 22, 12, '#f3e8ff', 'center', 700);
+}
+function drawParchment() {
+  const b = G.battle;
+  pathRound(18, SCROLL_Y, VW - 36, SCROLL_H, 16);
+  ctx.fillStyle = '#f3e2c0';
+  ctx.fill();
+  ctx.strokeStyle = '#8a5a28';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  ctx.strokeStyle = '#c9a36a';
+  ctx.lineWidth = 1;
+  pathRound(26, SCROLL_Y + 8, VW - 52, SCROLL_H - 16, 12);
+  ctx.stroke();
+  text(commas(b.dividend) + '   ÷   ' + b.divisor, 70, SCROLL_Y + 28, 20, '#6a3e16', 'left', 800);
+  text(b.gargoyles[G.stepIndex] ? b.gargoyles[G.stepIndex].place : '', 70, SCROLL_Y + 52, 13, '#8a5a28', 'left', 700);
+  const o = bracketOrigin();
+  ctx.strokeStyle = '#2a2118';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  const bx = o.digitX - 16;
+  ctx.moveTo(bx, o.barY + 28);
+  ctx.quadraticCurveTo(bx + 10, o.barY + 2, bx + 22, o.barY);
+  ctx.lineTo(o.digitX + b.digits.length * o.cell - 6, o.barY);
+  ctx.stroke();
+  text(String(b.divisor), o.divisorX, o.divY, 34, '#2a2118', 'center', 800);
+  for (let i = 0; i < b.digits.length; i++) {
+    const cx = o.digitX + i * o.cell + o.cell / 2;
+    text(String(b.digits[i]), cx, o.divY, 36, '#2a2118', 'center', 800);
+    const power = b.digits.length - 1 - i;
+    text(PLACE_SHORT[power] || '', cx, o.divY + 28, 12, '#8a5a28', 'center', 700);
+  }
+  for (let i = 0; i < G.revealed; i++) {
+    const step = b.steps[i];
+    const cx = o.digitX + step.alignIndex * o.cell + o.cell / 2;
+    const pop = i === G.revealed - 1 ? G.pop : 0;
+    ctx.save();
+    ctx.translate(cx, o.quotY);
+    const sc = 1 + pop * 0.45;
+    ctx.scale(sc, sc);
+    text(String(step.quotientDigit), 0, 0, 40, '#c47d00', 'center', 800);
+    ctx.restore();
+  }
+  if (G.revealRem && b.remainder > 0) {
+    const last = b.steps[b.steps.length - 1];
+    const cx = o.digitX + (last.alignIndex + 1) * o.cell + 8;
+    text('R ' + b.remainder, cx, o.quotY, 26, '#7c3aed', 'left', 800);
+  } else if (G.confirming && G.phase !== 'win') {
+    const last = b.steps[b.steps.length - 1];
+    const cx = o.digitX + (last.alignIndex + 1) * o.cell + 8;
+    const blink = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(G.t * 6));
+    ctx.globalAlpha = blink;
+    text('R ?', cx, o.quotY, 26, '#7c3aed', 'left', 800);
+    ctx.globalAlpha = 1;
+  }
+  ctx.strokeStyle = '#d7b98a';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(PANEL_SPLIT, SCROLL_Y + 16);
+  ctx.lineTo(PANEL_SPLIT, SCROLL_Y + SCROLL_H - 16);
+  ctx.stroke();
+  drawWorkPanel();
+}
+function drawWorkPanel() {
+  const x = PANEL_SPLIT + 28;
+  const y = SCROLL_Y + 18;
+  const w = VW - x - 48;
+  if (G.tip) {
+    text('GRANDMASTER STRATEGIST', x, y + 8, 14, '#9a3412', 'left', 800);
+    const lines = wrapLines(G.tip, w, 18, 700);
+    for (let i = 0; i < lines.length && i < 6; i++) {
+      text(lines[i], x, y + 36 + i * 22, 18, '#3b1d12', 'left', 700);
+    }
+    return;
+  }
+  const lines = G.workLines || [];
+  let cursor = y + 8;
+  for (let i = 0; i < lines.length; i++) {
+    const size = i < 2 && lines[i].length < 42 ? 26 : 16;
+    const wrapped = wrapLines(lines[i], w, size, 800);
+    for (let k = 0; k < wrapped.length; k++) {
+      if (cursor > SCROLL_Y + SCROLL_H - 20) break;
+      text(wrapped[k], x, cursor, size, i === 0 ? '#6a3e16' : '#2a2118', 'left', 800);
+      cursor += size + 8;
+    }
+  }
+}
+function drawStageScene() {
+  const spots = heroSpots();
+  for (let i = 0; i < spots.length; i++) {
+    const s = spots[i];
+    const pose = heroPose(s.i);
+    drawHero(s.x + heroLunge(s.i), GROUND, s.s, s.i, pose);
+    const label = G.mode === 'solo' ? 'PALADIN' : PLAYERS[s.i].badge;
+    text(label, s.x, GROUND + 18, 12, PLAYERS[s.i].color, 'center', 800);
+    if (G.phase === 'choose' && !G.confirming && !(G.mode === 'duel' && G.stun[s.i] > 0)) {
+      text(G.strikes[s.i] + '×', s.x, GROUND - 172 * s.s, 16, '#ffd56a', 'center', 800);
+    }
+    if (G.hurtT[s.i] > 0) {
+      ctx.globalAlpha = Math.min(1, G.hurtT[s.i] * 2.4);
+      ctx.fillStyle = '#ff3355';
+      ctx.beginPath();
+      ctx.arc(s.x, GROUND - 78, 36, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+    if (G.mode === 'duel' && G.stun[s.i] > 0) text('STONE', s.x, GROUND - 168 * s.s, 13, '#d7d1c6', 'center', 800);
+  }
+  drawThreat();
+  const who = G.mode === 'coop' ? G.actor : 0;
+  const crest = G.mode === 'solo' ? 'CRIMSON PALADIN' : PLAYERS[G.mode === 'coop' ? who : 0].badge;
+  text(G.mode === 'duel' ? 'RACE THE CITADEL' : crest, 36, 286, 16, G.mode === 'solo' ? '#ffd56a' : PLAYERS[who].color, 'left', 800);
+  pathRound(36, 304, 220, 46, 10);
+  ctx.fillStyle = '#1a1024';
+  ctx.fill();
+  ctx.strokeStyle = '#ffd56a';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  text('DIVISOR  ' + G.battle.divisor + ' DMG', 146, 327, 16, '#ffd56a', 'center', 800);
+  const gs = G.battle.gargoyles;
+  for (let i = 0; i < gs.length; i++) {
+    const a = gargoyleAnchor(i);
+    const span = gs[i].slotEnd - gs[i].slotStart + 1;
+    const scale = span >= 3 ? 1.34 : span === 2 ? 1.2 : 0.9;
+    drawGargoyle(a.x, a.y, scale, {
+      state: G.gargState[i],
+      hp: liveHP(i),
+      maxHp: Math.max(gs[i].baseHP, G.battle.steps[i].currentHP),
+      cracked: G.gargState[i] === 'spent' || G.gargState[i] === 'crystal'
+    });
+    if (gs[i].merged && G.gargState[i] !== 'rubble') {
+      text(gs[i].spanShort + ' MERGED', a.x, a.y - 6, 13, '#ffd56a', 'center', 800);
+    }
+  }
+  if (G.phase === 'win') {
+    pathRound(560, 300, 760, 150, 18);
+    ctx.fillStyle = 'rgba(16, 8, 24, 0.88)';
+    ctx.fill();
+    ctx.strokeStyle = '#ffd56a';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    text('CITADEL CLEARED', 940, 338, 18, '#ffd56a', 'center', 800);
+    fitText(equationText(), 940, 386, 700, 36, '#fff6d8', 'center', 800);
+    if (G.mode === 'duel') {
+      text(PLAYERS[G.solver].name + '  ·  STAR + SPEED ' + G.lastSpeed, 940, 426, 16, PLAYERS[G.solver].color, 'center', 700);
+    } else {
+      text('CLEAR BONUS  +' + commas(G.lastPts) + (comboMul() > 1 ? '    COMBO ×' + comboMul() : ''), 940, 426, 16, '#ffd56a', 'center', 700);
+    }
+  }
+}
+function drawThreat() {
+  if (!G.threat || G.confirming || G.phase !== 'choose') return;
+  if (G.threat.phase === 'wait') return;
+  const pace = CLAW[G.diff] || CLAW.easy;
+  const a = gargoyleAnchor(G.stepIndex);
+  const actors = fightActors();
+  const striking = G.threat.phase === 'strike';
+  const u = striking ? 1 : clamp(1 - G.threat.t / pace.wind, 0, 1);
+  const reach = Math.pow(u, 1.35);
+  const span = G.battle.gargoyles[G.stepIndex].slotEnd - G.battle.gargoyles[G.stepIndex].slotStart + 1;
+  const gScale = span >= 3 ? 1.34 : span === 2 ? 1.2 : 0.9;
+  const fromX = a.x - gScale * (70 + reach * 50);
+  const fromY = a.y - gScale * (100 - reach * 16);
+  for (let i = 0; i < actors.length; i++) {
+    const spot = heroSpot(actors[i]);
+    const blocked = G.dodgeT[actors[i]] > 0;
+    const toX = blocked ? spot.x + 36 : spot.x + 6;
+    const toY = blocked ? GROUND - 118 : GROUND - 86;
+    const tipX = fromX + (toX - fromX) * reach;
+    const tipY = fromY + (toY - fromY) * reach;
+    for (let talon = -1; talon <= 1; talon++) {
+      ctx.strokeStyle = striking ? '#ff3355' : 'rgba(255, 90, 110, ' + (0.45 + u * 0.5) + ')';
+      ctx.lineWidth = striking ? 7 - Math.abs(talon) : 3 + u * 3;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(fromX, fromY + talon * 10);
+      ctx.quadraticCurveTo((fromX + tipX) / 2, Math.min(fromY, tipY) - 70 - talon * 16, tipX, tipY + talon * 14);
+      ctx.stroke();
+    }
+    ctx.lineCap = 'butt';
+    ctx.fillStyle = striking ? '#ffd0d8' : '#ff8a9a';
+    ctx.beginPath();
+    ctx.arc(tipX, tipY, striking ? 8 : 4 + u * 3, 0, Math.PI * 2);
+    ctx.fill();
+    if (!striking && !blocked) {
+      ctx.globalAlpha = 0.45 + 0.4 * Math.sin(G.t * 16);
+      text('SHIELD', spot.x, GROUND - 188, 16, '#ffd56a', 'center', 800);
+      ctx.globalAlpha = 1;
+    }
+    if (striking && blocked) {
+      ctx.strokeStyle = '#ffd56a';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(toX, toY, 18 + Math.sin(G.t * 30) * 3, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+  if (striking) text('CLAW', a.x - gScale * 40, a.y - gScale * 150, 22, '#ffd0d8', 'center', 800);
+}
+function fightRects() {
+  return [
+    { id: 'strike', x: 24, y: CARD_Y, w: 748, h: CARD_H },
+    { id: 'dodge', x: 788, y: CARD_Y, w: 386, h: CARD_H },
+    { id: 'lock', x: 1190, y: CARD_Y, w: 386, h: CARD_H }
+  ];
+}
+function gargoyleBox() {
+  const a = gargoyleAnchor(G.stepIndex);
+  const g = G.battle.gargoyles[G.stepIndex];
+  const span = g.slotEnd - g.slotStart + 1;
+  const w = 120 + span * 50;
+  return { x: a.x - w / 2, y: a.y - 200, w: w, h: 210 };
+}
+function heroBox(pi) {
+  const s = heroSpot(pi);
+  return { x: s.x - 46, y: GROUND - 176, w: 96, h: 186 };
+}
+function fightLegend(action) {
+  if (G.mode === 'duel') {
+    if (action === 'strike') return [['J', 0], ['Q', 1], ['U', 2]];
+    if (action === 'dodge') return [['K', 0], ['W', 1], ['I', 2]];
+    return [['L', 0], ['E', 1], ['O', 2]];
+  }
+  const p = G.mode === 'coop' ? G.actor : 0;
+  if (p === 0) {
+    if (action === 'strike') return 'J   ·   SPACE   ·   CLICK';
+    if (action === 'dodge') return 'K   ·   SHIFT';
+    return 'L   ·   ENTER';
+  }
+  if (p === 1) {
+    if (action === 'strike') return 'Q   ·   CLICK';
+    if (action === 'dodge') return 'W';
+    return 'E';
+  }
+  if (action === 'strike') return 'U   ·   CLICK';
+  if (action === 'dodge') return 'I';
+  return 'O';
+}
+function drawFightDeck() {
+  const who = actingKnight();
+  const n = G.strikes[who] || 0;
+  const tally = G.mode === 'duel'
+    ? PLAYERS.slice(0, G.players).map(function (p, i) { return p.badge + ' ' + G.strikes[i] + '×'; }).join('    ')
+    : (n + ' × ' + G.battle.divisor + ' = ' + (n * G.battle.divisor));
+  const d = G.battle.divisor;
+  const step = currentStep();
+  const rects = fightRects();
+  const wind = G.threat && (G.threat.phase === 'wind' || G.threat.phase === 'strike');
+  const panels = [
+    {
+      title: 'STRIKE',
+      mid: tally,
+      sub: 'Each hit adds 1 to the quotient',
+      legend: 'strike',
+      hot: G.hoverId === 'strike'
+    },
+    {
+      title: wind ? 'SHIELD!' : 'SHIELD',
+      mid: 'Block the claw',
+      sub: wind ? 'The gargoyle is lunging' : 'Raise it as the claw falls',
+      legend: 'dodge',
+      hot: G.hoverId === 'dodge' || wind
+    },
+    {
+      title: G.mode === 'duel' ? 'LOCK YOUR ×' : (n === 0 ? 'LOCK  0×' : 'LOCK  ' + n),
+      mid: G.mode === 'duel' ? 'First true digit wins' : (n === 0 ? 'Guard pass' : 'Quotient  ' + n),
+      sub: 'Seal this digit',
+      legend: 'lock',
+      hot: G.hoverId === 'lock'
+    }
+  ];
+  for (let i = 0; i < rects.length; i++) {
+    const r = rects[i];
+    const panel = panels[i];
+    pathRound(r.x, r.y, r.w, r.h, 16);
+    const grd = ctx.createLinearGradient(r.x, r.y, r.x, r.y + r.h);
+    grd.addColorStop(0, panel.hot ? '#3a2048' : '#24182e');
+    grd.addColorStop(1, '#120814');
+    ctx.fillStyle = grd;
+    ctx.fill();
+    ctx.lineWidth = panel.hot ? 4 : 2;
+    ctx.strokeStyle = i === 1 && wind ? '#ff5a6a' : panel.hot ? '#ffd56a' : '#6a4a28';
+    ctx.stroke();
+    text(panel.title, r.x + r.w / 2, r.y + 58, i === 0 ? 36 : 30, '#fff6d8', 'center', 800);
+    fitText(panel.mid, r.x + r.w / 2, r.y + 112, r.w - 28, 24, '#ffd56a', 'center', 800);
+    fitText(panel.sub, r.x + r.w / 2, r.y + 150, r.w - 28, 15, '#d7c4a4', 'center', 700);
+    if (G.mode === 'duel') {
+      const keys = fightLegend(panel.legend);
+      for (let p = 0; p < G.players; p++) {
+        text(keys[p][0], r.x + r.w / 2 - 36 + p * 36, r.y + 196, 16, PLAYERS[p].color, 'center', 800);
+      }
+    } else {
+      text(fightLegend(panel.legend), r.x + r.w / 2, r.y + 196, 16, PLAYERS[who].color, 'center', 800);
+    }
+  }
+  if (G.mode === 'duel') {
+    text('Your own count. First correct lock takes the gargoyle.', 800, CARD_Y - 16, 13, '#d7c4a4', 'center', 700);
+  } else {
+    const left = Math.max(0, step.currentHP - n * d);
+    text(left + ' HP left on the gargoyle. Stop before a hit would pass it.', 800, CARD_Y - 16, 13, '#d7c4a4', 'center', 700);
+  }
+}
+function cardMain(card) {
+  if (card.confirm) return 'R ' + card.value;
+  if (card.digit === 0) return '0× PASS';
+  return card.digit + '× COMBO';
+}
+function cardMid(card) {
+  if (card.confirm) return 'FINAL CRYSTAL';
+  return card.damage + ' DMG';
+}
+function cardSub(card) {
+  if (card.confirm) return 'Record R ' + card.value;
+  return 'Quotient  ' + card.digit;
+}
+function drawCards() {
+  for (let i = 0; i < G.cards.length; i++) {
+    const r = cardRect(i);
+    const card = G.cards[i];
+    const wrong = G.wrongIndex === i;
+    const chosen = G.chosenIndex === i && (G.phase === 'slash' || G.phase === 'pass' || G.phase === 'snap' || G.phase === 'win');
+    ctx.save();
+    if (wrong) ctx.translate(Math.sin(G.t * 28) * 3, 0);
+    pathRound(r.x, r.y, r.w, r.h, 16);
+    const grd = ctx.createLinearGradient(r.x, r.y, r.x, r.y + r.h);
+    grd.addColorStop(0, wrong ? '#4a1820' : '#24182e');
+    grd.addColorStop(1, '#120814');
+    ctx.fillStyle = grd;
+    ctx.fill();
+    ctx.lineWidth = chosen ? 4 : 2;
+    ctx.strokeStyle = wrong ? '#ff5a6a' : chosen ? '#ffd56a' : (G.hover === i ? '#7ef0ff' : '#6a4a28');
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255, 213, 106, 0.35)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(r.x + 28, r.y + 28, 10, 0, Math.PI * 2);
+    ctx.stroke();
+    fitText(cardMain(card), r.x + r.w / 2, r.y + 62, r.w - 28, 32, '#fff6d8', 'center', 800);
+    fitText(cardMid(card), r.x + r.w / 2, r.y + 112, r.w - 28, 26, card.digit === 0 && !card.confirm ? '#c9b8e8' : '#ffd56a', 'center', 800);
+    fitText(cardSub(card), r.x + r.w / 2, r.y + 154, r.w - 24, 16, '#d7c4a4', 'center', 700);
+    if (G.mode === 'duel') {
+      for (let p = 0; p < G.players; p++) {
+        text(PLAYERS[p].keys[i], r.x + 28 + p * 42, r.y + 198, 16, PLAYERS[p].color, 'left', 800);
+        if (G.selOn[p] && G.sel[p] === i) {
+          ctx.strokeStyle = PLAYERS[p].color;
+          ctx.lineWidth = 3;
+          ctx.strokeRect(r.x + 8 + p * 8, r.y + 8, r.w - 16 - p * 8, r.h - 16);
+        }
+      }
+    } else {
+      const actor = G.mode === 'coop' ? G.actor : 0;
+      const legend = PLAYERS[actor].keys[i] + '    ·    CLICK';
+      text(legend, r.x + r.w / 2, r.y + 198, 16, PLAYERS[actor].color, 'center', 800);
+      if (G.selOn[actor] && G.sel[actor] === i) {
+        ctx.strokeStyle = '#ffd56a';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(r.x + 8, r.y + 8, r.w - 16, r.h - 16);
+      }
+    }
+    ctx.restore();
+  }
+}
+function drawHud() {
+  ctx.fillStyle = 'rgba(10, 6, 16, 0.94)';
+  ctx.fillRect(0, 0, VW, HUD_H);
+  ctx.fillStyle = '#ffd56a';
+  ctx.fillRect(0, HUD_H - 3, VW, 3);
+  text(MODE_HUD[G.mode], 18, 32, 16, '#fff6d8', 'left', 800);
+  const meta = diffById(G.diff);
+  text(meta.grade, 210, 24, 16, '#ffd56a', 'left', 800);
+  text(meta.title.toUpperCase(), 210, 44, 11, '#d7c4a4', 'left', 700);
+  text('CITADELS  ' + G.cleared, 470, 32, 16, '#fff6d8', 'left', 800);
+  if (G.mode === 'duel') {
+    let x = 680;
+    for (let i = 0; i < G.players; i++) {
+      text(PLAYERS[i].badge, x, 22, 12, PLAYERS[i].color, 'left', 800);
+      drawStar(x + 78, 20, 8, '#ffd56a');
+      text(String(G.stars[i]), x + 92, 20, 14, '#fff6d8', 'left', 800);
+      for (let h = 0; h < 3; h++) drawHeart(x + 18 + h * 18, 36, 1.15, h < G.lives[i] ? '#ff3355' : '#3a2430');
+      x += 200;
+    }
+  } else {
+    const scoreLabel = G.mode === 'coop' ? 'TEAM SCORE  ' : 'SCORE  ';
+    text(scoreLabel + commas(G.score), 680, 24, 16, '#ffd56a', 'left', 800);
+    for (let h = 0; h < 3; h++) drawHeart(690 + h * 28, 42, 1.7, h < G.hearts ? '#ff3355' : '#3a2430');
+    if (comboMul() > 1) text('COMBO ×' + comboMul(), 860, 46, 14, '#7ef0ff', 'left', 800);
+    if (G.mode === 'coop') text('TURN  ' + PLAYERS[G.actor].badge, 1020, 32, 15, PLAYERS[G.actor].color, 'left', 800);
+  }
+  const secs = Math.max(0, G.timeLeft);
+  const clock = secs.toFixed(1) + 's';
+  const urgent = G.screen === 'play' && secs < (G.diff === 'extreme' ? 4 : 6) && (G.phase === 'choose' || G.phase === 'confirm');
+  text(clock, 1388, 32, 22, urgent ? '#ff5a6a' : '#fff6d8', 'right', 800);
+  drawMute();
+}
+function drawMute() {
+  const r = muteRect();
+  pathRound(r.x, r.y, r.w, r.h, 10);
+  ctx.fillStyle = G.hoverId === 'mute' ? '#ffd56a' : '#1a1024';
+  ctx.fill();
+  ctx.strokeStyle = '#ffd56a';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  text(audio.muted ? 'MUTED' : 'SOUND', r.x + r.w / 2, r.y + r.h / 2, 13, G.hoverId === 'mute' ? '#1a1024' : '#ffd56a', 'center', 800);
+}
+function drawButton(r, lines, selected, hot) {
+  pathRound(r.x, r.y, r.w, r.h, 14);
+  ctx.fillStyle = selected ? '#ffd56a' : hot ? '#3a2450' : '#1a1024';
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = selected ? '#fff1c2' : '#c9a36a';
+  ctx.stroke();
+  const n = lines.length;
+  const gap = r.h / (n + 1);
+  for (let i = 0; i < n; i++) {
+    const col = selected ? (lines[i].dim ? '#6a4a12' : '#1a1024') : lines[i].color;
+    fitText(lines[i].text, r.x + r.w / 2, r.y + gap * (i + 1), r.w - 18, lines[i].size, col, 'center', lines[i].weight || 800);
+  }
+}
+function drawTitle() {
+  drawSky();
+  drawHero(168, 292, 0.82, 0, 'cheer');
+  drawGargoyle(1452, 300, 0.7, { state: 'active', hp: 36, maxHp: 36, cracked: false });
+  text('SINGAPORE PRIMARY 3–5', VW / 2, 42, 14, '#d7c4a4', 'center', 700);
+  text('GARGOYLE CITADEL', VW / 2, 92, 64, '#fff6d8', 'center', 800);
+  text('Long-Division RPG', VW / 2, 142, 28, '#ffd56a', 'center', 700);
+  text('Highest place first  ·  Bring the remainder down  ·  Keep the zero  ·  Record R', VW / 2, 178, 16, '#f3e2c0', 'center', 600);
+  const rects = layoutTitle();
+  const focus = MENU[G.menuRow][G.menuCol];
+  text('KNIGHTS', VW / 2, 222, 12, '#d7c4a4', 'center', 800);
+  drawButton(rects.p1, [{ text: '1 PLAYER', size: 18, color: '#fff6d8' }], G.players === 1, focus === 'p1' || G.hoverId === 'p1');
+  drawButton(rects.p2, [{ text: '2 PLAYERS', size: 18, color: '#fff6d8' }], G.players === 2, focus === 'p2' || G.hoverId === 'p2');
+  drawButton(rects.p3, [{ text: '3 PLAYERS', size: 18, color: '#fff6d8' }], G.players === 3, focus === 'p3' || G.hoverId === 'p3');
+  text('GRADE', VW / 2, 322, 12, '#d7c4a4', 'center', 800);
+  for (let i = 0; i < DIFFS.length; i++) {
+    const d = DIFFS[i];
+    const id = 'd-' + d.id;
+    const on = G.diff === d.id;
+    drawButton(rects[id], [
+      { text: d.name, size: 20, color: '#fff6d8' },
+      { text: d.grade, size: 14, color: '#ffd56a' },
+      { text: d.title, size: 13, color: '#d7c4a4', dim: true }
+    ], on, focus === id || G.hoverId === id);
+  }
+  text('MODE', VW / 2, 474, 12, '#d7c4a4', 'center', 800);
+  for (let i = 0; i < MODES.length; i++) {
+    const m = MODES[i];
+    const id = 'm-' + m.id;
+    drawButton(rects[id], [
+      { text: m.name, size: 18, color: '#fff6d8' }
+    ], G.mode === m.id, focus === id || G.hoverId === id);
+  }
+  const diff = diffById(G.diff);
+  const mode = modeById(G.mode);
+  const blurb = mode.blurb + '  ' + diff.blurb;
+  const lines = wrapLines(blurb, 980, 16, 600);
+  for (let i = 0; i < lines.length && i < 3; i++) text(lines[i], VW / 2, 610 + i * 22, 16, '#f3e2c0', 'center', 600);
+  const controls = G.mode === 'duel'
+    ? 'Strike J / Q / U    Shield K / W / I    Lock L / E / O.    P1 can click the gargoyle.    Gamepad A, B, X.'
+    : G.mode === 'coop'
+      ? 'Shared hearts. Active knight: strike, shield, lock. P1 J K L or click. P2 Q W E. P3 U I O.'
+      : 'Click the gargoyle or press J / Space to strike. K or Shift raises the shield. L or Enter locks. Gamepad A, B, X.';
+  const cl = wrapLines(controls, 1100, 14, 600);
+  for (let i = 0; i < cl.length && i < 2; i++) text(cl[i], VW / 2, 688 + i * 20, 14, '#d7c4a4', 'center', 600);
+  const best = G.best[G.diff] || 0;
+  if (best > 0 && G.mode === 'solo') text('BEST SCORE  ' + commas(best), VW / 2, 748, 14, '#ffd56a', 'center', 700);
+  drawButton(rects.start, [{ text: 'ENTER THE CITADEL', size: 26, color: '#fff6d8' }], focus === 'start', focus === 'start' || G.hoverId === 'start');
+  drawMute();
+}
+function drawPause() {
+  ctx.fillStyle = 'rgba(8, 4, 14, 0.62)';
+  ctx.fillRect(0, HUD_H, VW, VH - HUD_H);
+  pathRound(500, 300, 600, 280, 18);
+  ctx.fillStyle = '#1a1024';
+  ctx.fill();
+  ctx.strokeStyle = '#ffd56a';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  text('CITADEL PAUSED', 800, 360, 32, '#fff6d8', 'center', 800);
+  text(equationText() || 'The gargoyles wait.', 800, 410, 18, '#ffd56a', 'center', 700);
+  drawButton(pauseRects()[0], [{ text: 'RESUME', size: 20, color: '#fff6d8' }], false, G.hoverId === 'resume');
+  drawButton(pauseRects()[1], [{ text: 'TITLE', size: 20, color: '#fff6d8' }], false, G.hoverId === 'title');
+}
+function pauseRects() {
+  return [
+    { id: 'resume', x: 560, y: 460, w: 220, h: 64 },
+    { id: 'title', x: 820, y: 460, w: 220, h: 64 }
+  ];
+}
+function overRects() {
+  const again = G.overReason === 'champion' ? 'REMATCH' : 'TRY AGAIN';
+  return [
+    { id: 'again', x: 560, y: 560, w: 220, h: 64, label: again },
+    { id: 'title', x: 820, y: 560, w: 220, h: 64, label: 'TITLE' }
+  ];
+}
+function drawOver() {
+  ctx.fillStyle = 'rgba(8, 4, 14, 0.78)';
+  ctx.fillRect(0, 0, VW, VH);
+  pathRound(360, 180, 880, 500, 20);
+  ctx.fillStyle = '#140a18';
+  ctx.fill();
+  ctx.strokeStyle = '#ffd56a';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  if (G.overReason === 'champion') {
+    text('ARCH-MAGE OF THE CITADEL', 800, 250, 32, '#ffd56a', 'center', 800);
+    text(PLAYERS[G.solver].name + ' finishes the siege.', 800, 300, 20, PLAYERS[G.solver].color, 'center', 700);
+  } else if (G.overReason === 'stalemate') {
+    text('THE CITADEL STANDS', 800, 250, 32, '#ffd56a', 'center', 800);
+    text('Every knight was turned to stone.', 800, 300, 20, '#fff6d8', 'center', 700);
+  } else {
+    text('THE CITADEL HOLDS', 800, 250, 32, '#ffd56a', 'center', 800);
+    text('The hero hearts are spent.', 800, 300, 20, '#fff6d8', 'center', 700);
+  }
+  if (G.battle) {
+    fitText(equationText(), 800, 370, 760, 36, '#fff6d8', 'center', 800);
+  }
+  if (G.mode === 'duel') {
+    for (let i = 0; i < G.players; i++) {
+      text(PLAYERS[i].badge + '   ★ ' + G.stars[i] + '    SPD ' + G.spoils[i], 800, 430 + i * 32, 18, PLAYERS[i].color, 'center', 700);
+    }
+  } else {
+    text('SCORE  ' + commas(G.score) + '     CITADELS  ' + G.cleared + '     BEST STREAK  ' + G.bestStreak, 800, 440, 18, '#ffd56a', 'center', 700);
+  }
+  const rs = overRects();
+  drawButton(rs[0], [{ text: rs[0].label, size: 18, color: '#fff6d8' }], false, G.hoverId === 'again');
+  drawButton(rs[1], [{ text: 'TITLE', size: 18, color: '#fff6d8' }], false, G.hoverId === 'title');
+}
+function draw() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, VW, VH);
+  if (G.shake > 0 && G.screen === 'play') {
+    const m = G.shake * 12;
+    ctx.translate((Math.random() - 0.5) * m, (Math.random() - 0.5) * m);
+  }
+  if (G.screen === 'title') {
+    drawTitle();
+    return;
+  }
+  drawSky();
+  drawCourtyard();
+  if (G.battle) {
+    drawStageScene();
+    drawOrb();
+    drawParchment();
+    if (G.confirming || G.phase === 'confirm') drawCards();
+    else drawFightDeck();
+    drawFlyer();
+  }
+  drawParticles();
+  drawFloaters();
+  drawHud();
+  if (G.screen === 'pause') drawPause();
+  if (G.screen === 'over') drawOver();
+}
+
+function pointerXY(e) {
+  const r = canvas.getBoundingClientRect();
+  return {
+    x: (e.clientX - r.left) * (VW / r.width),
+    y: (e.clientY - r.top) * (VH / r.height)
+  };
+}
+function onPointerMove(e) {
+  const p = pointerXY(e);
+  G.hover = -1;
+  G.hoverId = '';
+  if (G.screen === 'title') {
+    const rects = layoutTitle();
+    const ids = Object.keys(rects);
+    for (let i = 0; i < ids.length; i++) if (hit(rects[ids[i]], p.x, p.y)) G.hoverId = ids[i];
+    return;
+  }
+  if (G.screen === 'pause') {
+    const rs = pauseRects();
+    for (let i = 0; i < rs.length; i++) if (hit(rs[i], p.x, p.y)) G.hoverId = rs[i].id;
+    if (hit(muteRect(), p.x, p.y)) G.hoverId = 'mute';
+    return;
+  }
+  if (G.screen === 'over') {
+    const rs = overRects();
+    for (let i = 0; i < rs.length; i++) if (hit(rs[i], p.x, p.y)) G.hoverId = rs[i].id;
+    return;
+  }
+  if (hit(muteRect(), p.x, p.y)) G.hoverId = 'mute';
+  if (G.phase === 'confirm' || G.confirming) {
+    for (let i = 0; i < 4; i++) if (hit(cardRect(i), p.x, p.y)) G.hover = i;
+  } else if (G.phase === 'choose' && G.battle) {
+    const fr = fightRects();
+    for (let i = 0; i < fr.length; i++) if (hit(fr[i], p.x, p.y)) G.hoverId = fr[i].id;
+    if (hit(gargoyleBox(), p.x, p.y)) G.hoverId = 'strike';
+  }
+}
+function onPointerDown(e) {
+  ensureAudio();
+  canvas.focus();
+  const p = pointerXY(e);
+  if ((G.screen === 'title' || G.screen === 'play' || G.screen === 'pause') && hit(muteRect(), p.x, p.y)) {
+    toggleMute();
+    return;
+  }
+  if (G.screen === 'title') {
+    const rects = layoutTitle();
+    const ids = Object.keys(rects);
+    for (let i = 0; i < ids.length; i++) {
+      if (ids[i] === 'mute') continue;
+      if (hit(rects[ids[i]], p.x, p.y)) {
+        syncMenu(ids[i]);
+        activateId(ids[i]);
+        return;
+      }
+    }
+    return;
+  }
+  if (G.screen === 'pause') {
+    const rs = pauseRects();
+    for (let i = 0; i < rs.length; i++) {
+      if (hit(rs[i], p.x, p.y)) {
+        if (rs[i].id === 'resume') G.screen = 'play';
+        else G.screen = 'title';
+        sfxClick();
+      }
+    }
+    return;
+  }
+  if (G.screen === 'over') {
+    const rs = overRects();
+    for (let i = 0; i < rs.length; i++) {
+      if (hit(rs[i], p.x, p.y)) {
+        if (rs[i].id === 'again') startMatch();
+        else { G.screen = 'title'; sfxClick(); }
+      }
+    }
+    return;
+  }
+  const who = G.mode === 'duel' ? 0 : (G.mode === 'coop' ? G.actor : 0);
+  if (G.phase === 'confirm' || G.confirming) {
+    for (let i = 0; i < 4; i++) {
+      if (hit(cardRect(i), p.x, p.y)) {
+        tryAnswer(who, i);
+        return;
+      }
+    }
+    return;
+  }
+  if (G.phase !== 'choose' || !G.battle) return;
+  if (hit(gargoyleBox(), p.x, p.y) || hit(fightRects()[0], p.x, p.y)) playerStrike(who);
+  else if (hit(heroBox(who), p.x, p.y) || hit(fightRects()[1], p.x, p.y)) playerDodge(who);
+  else if (hit(fightRects()[2], p.x, p.y)) playerLock(who);
+}
+function onKey(e) {
+  if (e.repeat) return;
+  ensureAudio();
+  if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter'].indexOf(e.code) >= 0) e.preventDefault();
+  if (e.code === 'KeyM') { toggleMute(); return; }
+  if (e.code === 'Escape') { togglePause(); return; }
+  if (G.screen === 'title') {
+    if (e.code === 'ArrowLeft') menuMove(0, -1);
+    else if (e.code === 'ArrowRight') menuMove(0, 1);
+    else if (e.code === 'ArrowUp') menuMove(-1, 0);
+    else if (e.code === 'ArrowDown') menuMove(1, 0);
+    else if (e.code === 'Enter' || e.code === 'Space') menuActivate();
+    return;
+  }
+  if (G.screen === 'pause') {
+    if (e.code === 'Enter' || e.code === 'Space') G.screen = 'play';
+    return;
+  }
+  if (G.screen === 'over') {
+    if (e.code === 'Enter' || e.code === 'Space') startMatch();
+    return;
+  }
+  if (G.screen !== 'play') return;
+  if (G.phase === 'confirm' || G.confirming) {
+    if (P1_NUM[e.code] != null) tryAnswer(0, P1_NUM[e.code]);
+    else if (P2_NUM[e.code] != null) tryAnswer(1, P2_NUM[e.code]);
+    else if (P3_NUM[e.code] != null) tryAnswer(2, P3_NUM[e.code]);
+    else if (e.code === 'ArrowLeft') nudge(0, -1);
+    else if (e.code === 'ArrowRight') nudge(0, 1);
+    else if (e.code === 'Space' || e.code === 'Enter') tryAnswer(0, G.sel[0]);
+    return;
+  }
+  if (G.phase !== 'choose') return;
+  if (e.code === 'KeyJ' || e.code === 'Space') playerStrike(0);
+  else if (e.code === 'KeyK' || e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'ArrowDown') playerDodge(0);
+  else if (e.code === 'KeyL' || e.code === 'Enter') playerLock(0);
+  else if (e.code === 'KeyQ') playerStrike(1);
+  else if (e.code === 'KeyW') playerDodge(1);
+  else if (e.code === 'KeyE') playerLock(1);
+  else if (e.code === 'KeyU') playerStrike(2);
+  else if (e.code === 'KeyI') playerDodge(2);
+  else if (e.code === 'KeyO') playerLock(2);
+}
+function saveStore() {
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify({ mute: audio.muted, best: G.best }));
+  } catch (err) { /* storage may be blocked */ }
+}
+function loadStore() {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (!raw) return;
+    const data = JSON.parse(raw);
+    if (data && data.best) {
+      G.best.easy = data.best.easy || 0;
+      G.best.medium = data.best.medium || 0;
+      G.best.hard = data.best.hard || 0;
+      G.best.extreme = data.best.extreme || 0;
+    }
+    if (data && data.mute) audio.muted = true;
+  } catch (err) { /* ignore broken storage */ }
+}
+function fitCanvas() {
+  const s = Math.min(window.innerWidth / VW, window.innerHeight / VH);
+  canvas.style.width = Math.floor(VW * s) + 'px';
+  canvas.style.height = Math.floor(VH * s) + 'px';
+}
+function frame(ts) {
+  if (!G.lastTs) G.lastTs = ts;
+  let dt = (ts - G.lastTs) / 1000;
+  G.lastTs = ts;
+  if (dt > 0.05) dt = 0.05;
+  if (dt < 0) dt = 0;
+  update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+function boot() {
+  canvas = document.getElementById('game');
+  ctx = canvas.getContext('2d');
+  liveEl = document.getElementById('live');
+  const audit = document.getElementById('audit');
+  let report = 'long-division self-test passed';
+  try { selfTest(); } catch (err) { report = String(err && err.message ? err.message : err); }
+  if (audit) audit.textContent = report;
+  try { G.reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (err) { G.reduce = false; }
+  loadStore();
+  fitCanvas();
+  window.addEventListener('resize', fitCanvas);
+  canvas.addEventListener('pointermove', onPointerMove);
+  canvas.addEventListener('pointerdown', onPointerDown);
+  window.addEventListener('keydown', onKey);
+  canvas.addEventListener('contextmenu', function (ev) { ev.preventDefault(); });
+  canvas.focus();
+  requestAnimationFrame(frame);
+}
+if (typeof document !== 'undefined') boot();
+</script>
+</body>
+</html>
