@@ -132,7 +132,7 @@
       background: #06101c;
       box-shadow: inset 0 0 40px rgba(0, 0, 0, 0.35);
     }
-    #game { display: block; width: 100%; height: 100%; }
+    #game { display: block; width: 100%; height: 100%; touch-action: none; }
     #cockpit {
       background: rgba(16, 35, 58, 0.95);
       border: 2px solid rgba(61, 231, 255, 0.35);
@@ -649,6 +649,14 @@
       this.tone(220, 0.12, 'square', 0.07);
       this.tone(160, 0.18, 'square', 0.06, 0.1);
     },
+    warn: function () {
+      this.tone(660, 0.07, 'square', 0.03);
+      this.tone(880, 0.09, 'square', 0.028, 0.06);
+    },
+    enemyShot: function () {
+      this.tone(196, 0.14, 'sawtooth', 0.045);
+      this.tone(98, 0.18, 'triangle', 0.04, 0.03);
+    },
     victory: function () {
       var notes = [523, 659, 784, 1046];
       for (var i = 0; i < notes.length; i++) this.tone(notes[i], 0.22, 'square', 0.08, i * 0.14);
@@ -702,7 +710,7 @@
     { name: 'Mint Ace', short: 'P3', color: '#5dffb0', tint: 'rgba(93,255,176,0.10)' }
   ];
   var KEY_LABELS = [
-    ['1', '2', '3', '4'],
+    ['A', 'B', 'C', 'D'],
     ['Q', 'W', 'E', 'R'],
     ['U', 'I', 'O', 'P']
   ];
@@ -713,18 +721,28 @@
   ];
   var MODE_COPY = {
     solo: {
-      blurb: 'One ace, one kaiju. Every ratio is rolled at random.',
+      blurb: 'One ace, one kaiju. Answer with A–D and dodge the return fire.',
       launch: 'LAUNCH MISSION'
     },
     coop: {
-      blurb: 'Up to 3 pilots share one kaiju, one combo, and one score. Pilots take turns on the cannon.',
+      blurb: 'Up to 3 pilots share one kaiju. Take turns answering while the jet dodges.',
       launch: 'LAUNCH CO-OP'
     },
     duel: {
-      blurb: 'Up to 3 lanes. Each ace has a different kaiju and a different random question. First kaiju to 0 HP loses.',
+      blurb: 'Up to 3 lanes. Each ace dodges their own kaiju. First kaiju to 0 HP loses.',
       launch: 'LAUNCH DUEL'
     }
   };
+  var ATTACK = {
+    krush: { speed: 188, radius: 14, cd: 2.3, windup: 0.78, spread: 0.16, spreadChance: 0.22, fan: 3 },
+    volt: { speed: 280, radius: 7, cd: 1.65, windup: 0.55, spread: 0.12, spreadChance: 0.18, fan: 3 },
+    ember: { speed: 230, radius: 10, cd: 1.95, windup: 0.64, spread: 0.15, spreadChance: 0.3, fan: 3 }
+  };
+  var DODGE_KEYS = [
+    { left: 'ArrowLeft', right: 'ArrowRight', up: 'ArrowUp', down: 'ArrowDown', hint: 'ARROWS DODGE' },
+    { left: 'z', right: 'f', up: 's', down: 'x', hint: 'Z←  S↑  F→  X↓' },
+    { left: 'j', right: 'l', up: 'k', down: 'm', hint: 'J←  K↑  L→  M↓' }
+  ];
   var PAD = { A: 0, B: 1, X: 2, Y: 3, RB: 5, UP: 12, DOWN: 13, LEFT: 14, RIGHT: 15 };
   var AXIS_DEAD = 0.55;
 
@@ -778,6 +796,9 @@
     winX: 0,
     winY: 0,
     lastTs: 0,
+    clock: 0,
+    held: {},
+    pointerLane: -1,
     gpPrev: {}
   };
 
@@ -818,7 +839,10 @@
       combo: 1, maxCombo: 1, shots: 0, hits: 0,
       question: null, focus: 0, lockedUntil: 0, resolved: false,
       charge: 0, shield: 0, flash: 0, hit: 0, ko: false,
-      tip: '', tipUntil: 0, reveal: -1, picked: -1
+      tip: '', tipUntil: 0, reveal: -1, picked: -1,
+      flyX: 0.42, flyY: 0.56, bank: 0,
+      hull: 3, invuln: 0, jetFlash: 0,
+      windup: 0, aimAng: Math.PI, aimFan: [0], attackCd: 1.35
     };
   }
   function buildAces() {
@@ -838,19 +862,24 @@
       '<div>• Every question is a new random ratio</div>';
     if (state.mode === 'duel') {
       return common +
-        '<div>• Each pilot flies a lane with their own kaiju</div>' +
-        '<div>• <strong>P1</strong> keys 1–4 · <strong>P2</strong> Q W E R · <strong>P3</strong> U I O P</div>' +
-        '<div>• Gamepads follow the same order: D-pad moves, A fires</div>';
+        '<div>• Each kaiju fires at its own jet. Slide off the dashed aim line</div>' +
+        '<div>• <strong>P1</strong> A–D answers, arrow keys dodge</div>' +
+        '<div>• <strong>P2</strong> Q W E R answers, Z S F X dodge · <strong>P3</strong> U I O P answers, J K L M dodge</div>' +
+        '<div>• Gamepad stick or D-pad dodges. Y / X / B / RB answer</div>' +
+        '<div>• Three hits and that question misses. A correct shot restores a shield</div>';
     }
     if (state.mode === 'coop') {
       return common +
-        '<div>• One shared kaiju and one shared combo</div>' +
-        '<div>• Pilots rotate after every shot</div>' +
-        '<div>• <strong>P1</strong> 1–4 or A–D · <strong>P2</strong> Q W E R · <strong>P3</strong> U I O P</div>';
+        '<div>• One shared kaiju. Pilots rotate after every shot</div>' +
+        '<div>• Arrow keys (or a drag on the jet) dodge the return fire</div>' +
+        '<div>• <strong>P1</strong> A–D · <strong>P2</strong> Q W E R · <strong>P3</strong> U I O P</div>' +
+        '<div>• Three hits and that question misses. A correct shot restores a shield</div>';
     }
     return common +
-      '<div>• Simplify a ratio, or spot a scaled equivalent</div>' +
-      '<div>• Keys <strong>1–4</strong> or <strong>A–D</strong> · gamepad D-pad + <strong>A</strong></div>';
+      '<div>• The kaiju aims, then fires. Move off the dashed line</div>' +
+      '<div>• <strong>A B C D</strong> answer (1–4 work too) · <strong>arrow keys</strong> dodge</div>' +
+      '<div>• Drag the jet on a touch screen. Gamepad stick dodges, Y / X / B / RB answer</div>' +
+      '<div>• Three hits and that question misses. A correct shot restores a shield</div>';
   }
   function syncBriefing() {
     var meta = MODE_COPY[state.mode];
@@ -966,7 +995,6 @@
         var btn = document.createElement('button');
         btn.type = 'button';
         var cls = 'choice';
-        if (idx === ace.focus) cls += ' focused';
         if (ace.reveal === idx) cls += ' good';
         if (ace.picked === idx && ace.picked !== ace.reveal) cls += ' bad';
         btn.className = cls;
@@ -1006,6 +1034,9 @@
     ace.picked = -1;
     ace.tip = '';
     ace.tipUntil = 0;
+    ace.windup = 0;
+    if (ace.hull < 1) ace.hull = 1;
+    ace.attackCd = Math.max(1.05, ace.attackCd || 0);
     renderBoards();
   }
   function dealAll() {
@@ -1028,19 +1059,264 @@
   function spawnFloater(x, y, text, color) {
     state.floaters.push({ x: x, y: y, text: text, life: 0.85, color: color });
   }
+  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+  function flyZone(box) {
+    var marginX = Math.max(28, 36 * box.scale);
+    var marginY = Math.max(46, 52 * box.scale);
+    return {
+      minX: marginX,
+      maxX: Math.max(marginX + 48, box.w * 0.46),
+      minY: box.y + marginY,
+      maxY: Math.max(box.y + marginY + 36, box.y + box.h - marginY)
+    };
+  }
+  function jetCenter(laneIndex) {
+    var box = layout().lanes[laneIndex];
+    var ace = state.aces[laneIndex];
+    if (!box || !ace) return null;
+    var zone = flyZone(box);
+    return {
+      box: box,
+      x: zone.minX + ace.flyX * (zone.maxX - zone.minX),
+      y: zone.minY + ace.flyY * (zone.maxY - zone.minY)
+    };
+  }
+  function kaijuMuzzle(box, t) {
+    var breath = Math.sin((t || 0) * 2.1 + box.kaijuX * 0.01) * 3 * box.scale;
+    return {
+      x: box.kaijuX - 20 * box.scale,
+      y: box.kaijuY - 8 * box.scale + breath
+    };
+  }
+  function attackProfile(ace) {
+    var spec = ATTACK[ace.species] || ATTACK.krush;
+    var rush = ace.hp < ace.maxHp * 0.25 ? 0.68 : (ace.hp < ace.maxHp * 0.5 ? 0.82 : 1);
+    return {
+      speed: spec.speed,
+      radius: spec.radius,
+      cd: spec.cd * rush,
+      windup: spec.windup,
+      spread: spec.spread,
+      spreadChance: spec.spreadChance,
+      fan: spec.fan
+    };
+  }
+  function keyHeld(name) {
+    return !!state.held[name] || !!state.held[String(name).toLowerCase()];
+  }
+  function stickVector(pad) {
+    if (!pad) return { x: 0, y: 0 };
+    var buttons = pad.buttons || [];
+    var axes = pad.axes || [];
+    var pressed = function (btn) { return buttons[btn] && (buttons[btn].pressed || buttons[btn].value > 0.5); };
+    var x = axes[0] != null ? axes[0] : 0;
+    var y = axes[1] != null ? axes[1] : 0;
+    if (Math.abs(x) < 0.18) x = 0;
+    if (Math.abs(y) < 0.18) y = 0;
+    if (pressed(PAD.LEFT)) x -= 1;
+    if (pressed(PAD.RIGHT)) x += 1;
+    if (pressed(PAD.UP)) y -= 1;
+    if (pressed(PAD.DOWN)) y += 1;
+    return { x: x, y: y };
+  }
+  function dodgePilots(laneIndex) {
+    if (state.mode === 'duel') return [laneIndex];
+    if (state.mode === 'coop') {
+      var active = activePlayer();
+      return active === 0 ? [0] : [0, active];
+    }
+    return [0];
+  }
+  function flightVector(laneIndex) {
+    var x = 0;
+    var y = 0;
+    var pilots = dodgePilots(laneIndex);
+    var pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    for (var i = 0; i < pilots.length; i++) {
+      var p = pilots[i];
+      var keys = DODGE_KEYS[p];
+      if (keys) {
+        if (keyHeld(keys.left)) x -= 1;
+        if (keyHeld(keys.right)) x += 1;
+        if (keyHeld(keys.up)) y -= 1;
+        if (keyHeld(keys.down)) y += 1;
+      }
+      if (pads && pads[p]) {
+        var stick = stickVector(pads[p]);
+        x += stick.x;
+        y += stick.y;
+      }
+    }
+    var mag = Math.sqrt(x * x + y * y);
+    if (mag > 1) { x /= mag; y /= mag; }
+    return { x: x, y: y };
+  }
+  function updateFlight(dt) {
+    if (state.phase !== 'play' && state.phase !== 'ending') return;
+    for (var i = 0; i < state.aces.length; i++) {
+      var ace = state.aces[i];
+      var box = layout().lanes[i];
+      if (!ace || !box) continue;
+      var zone = flyZone(box);
+      var spanX = zone.maxX - zone.minX;
+      var spanY = zone.maxY - zone.minY;
+      if (state.pointerLane === i && state.pointer) {
+        var px = clamp((state.pointer.x - zone.minX) / spanX, 0, 1);
+        var py = clamp((state.pointer.y - zone.minY) / spanY, 0, 1);
+        ace.bank += ((ace.flyY - py) * 0.9 - ace.bank) * Math.min(1, dt * 8);
+        ace.flyX += (px - ace.flyX) * Math.min(1, dt * 14);
+        ace.flyY += (py - ace.flyY) * Math.min(1, dt * 14);
+      } else if (state.phase === 'play') {
+        var v = flightVector(i);
+        var cx = clamp(zone.minX + ace.flyX * spanX + v.x * 360 * dt, zone.minX, zone.maxX);
+        var cy = clamp(zone.minY + ace.flyY * spanY + v.y * 360 * dt, zone.minY, zone.maxY);
+        ace.flyX = (cx - zone.minX) / spanX;
+        ace.flyY = (cy - zone.minY) / spanY;
+        ace.bank += (v.y * 0.42 - ace.bank) * Math.min(1, dt * 8);
+      }
+      if (ace.invuln > 0) ace.invuln = Math.max(0, ace.invuln - dt);
+      if (ace.jetFlash > 0) ace.jetFlash = Math.max(0, ace.jetFlash - dt * 1.8);
+    }
+  }
+  function launchBolts(laneIndex, t) {
+    var ace = state.aces[laneIndex];
+    var box = layout().lanes[laneIndex];
+    if (!ace || !box) return;
+    var profile = attackProfile(ace);
+    var from = kaijuMuzzle(box, t);
+    var base = ace.aimAng;
+    var offsets = ace.aimFan && ace.aimFan.length ? ace.aimFan : [0];
+    var speed = profile.speed * (offsets.length > 1 ? 0.86 : 1);
+    for (var i = 0; i < offsets.length; i++) {
+      var ang = base + offsets[i];
+      state.projectiles.push({
+        lane: laneIndex, type: 'bolt',
+        color: KAIJU[ace.species].accent,
+        core: KAIJU[ace.species].eye,
+        x: from.x, y: from.y,
+        vx: Math.cos(ang) * speed,
+        vy: Math.sin(ang) * speed,
+        life: 2.8,
+        r: profile.radius * Math.max(0.7, box.scale),
+        trail: []
+      });
+    }
+    AudioFX.enemyShot();
+  }
+  function updateAttacks(dt) {
+    if (state.phase !== 'play') return;
+    for (var i = 0; i < state.aces.length; i++) {
+      var ace = state.aces[i];
+      if (!ace || ace.ko || ace.resolved || !ace.question) {
+        if (ace) ace.windup = 0;
+        continue;
+      }
+      var profile = attackProfile(ace);
+      if (ace.windup > 0) {
+        ace.windup -= dt;
+        if (ace.windup <= 0) {
+          ace.windup = 0;
+          launchBolts(i, state.clock);
+          ace.attackCd = profile.cd * (0.85 + Math.random() * 0.3);
+        }
+      } else {
+        ace.attackCd -= dt;
+        if (ace.attackCd <= 0) {
+          var box = layout().lanes[i];
+          var muzzle = kaijuMuzzle(box, state.clock);
+          var jet = jetCenter(i);
+          ace.aimAng = Math.atan2(jet.y - muzzle.y, jet.x - muzzle.x);
+          ace.aimFan = [0];
+          if (Math.random() < profile.spreadChance) {
+            ace.aimFan = [];
+            var half = (profile.fan - 1) / 2;
+            for (var k = 0; k < profile.fan; k++) ace.aimFan.push((k - half) * profile.spread);
+          }
+          ace.windup = profile.windup;
+          AudioFX.warn();
+        }
+      }
+    }
+  }
+  function boltHitsJet(p) {
+    var ace = state.aces[p.lane];
+    var jet = jetCenter(p.lane);
+    if (!ace || !jet || ace.invuln > 0 || ace.ko || ace.resolved) return false;
+    if (state.phase !== 'play') return false;
+    var rad = p.r + 16 * jet.box.scale;
+    var dx = p.x - jet.x;
+    var dy = p.y - jet.y;
+    return dx * dx + dy * dy < rad * rad;
+  }
+  function scrapQuestion(aceIndex, tip) {
+    var ace = state.aces[aceIndex];
+    if (!ace || ace.resolved || ace.ko || state.phase !== 'play') return;
+    var q = ace.question;
+    ace.resolved = true;
+    ace.combo = 1;
+    ace.shield = 1;
+    ace.windup = 0;
+    var delay = 780;
+    ace.lockedUntil = performance.now() + delay;
+    if (q) {
+      for (var i = 0; i < q.options.length; i++) {
+        if (isRight(q, q.options[i])) { ace.reveal = i; break; }
+      }
+    }
+    state.shake = Math.max(state.shake, state.mode === 'duel' ? 5 : 8);
+    AudioFX.wrong();
+    ace.tip = tip;
+    ace.tipUntil = performance.now() + delay;
+    var id = state.matchId;
+    setTimeout(function () {
+      if (state.matchId !== id || state.phase !== 'play') return;
+      if (state.mode === 'coop') state.turn = (state.turn + 1) % state.playersN;
+      dealQuestion(aceIndex);
+      updateHUD();
+    }, delay);
+    updateHUD();
+    renderBoards();
+  }
+  function sufferHit(laneIndex) {
+    var ace = state.aces[laneIndex];
+    if (!ace || ace.ko || ace.invuln > 0 || ace.resolved || state.phase !== 'play') return;
+    ace.invuln = 1.15;
+    ace.jetFlash = 1;
+    ace.shield = 0.8;
+    var pos = jetCenter(laneIndex);
+    if (pos) {
+      spawnHitParticles(pos.x, pos.y, '#ff5d6c', 16, laneIndex);
+      spawnFloater(pos.x, pos.y - 36, 'HIT', '#ff8a96');
+    }
+    if (ace.hull > 1) {
+      ace.hull -= 1;
+      ace.combo = 1;
+      var heal = 36;
+      ace.hp = Math.min(ace.maxHp, ace.hp + heal);
+      if (pos) spawnFloater(pos.box.kaijuX, pos.box.kaijuY - 78 * pos.box.scale, '+' + heal, KAIJU[ace.species].accent);
+      state.shake = Math.max(state.shake, state.mode === 'duel' ? 6 : 10);
+      AudioFX.wrong();
+      updateHUD();
+      return;
+    }
+    ace.hull = 3;
+    scrapQuestion(laneIndex, 'Direct hit. Dodge, then answer.');
+  }
   function fireAttack(laneIndex) {
     var lay = layout();
     var box = lay.lanes[laneIndex];
     var ace = state.aces[laneIndex];
     if (!box || !ace) return;
     var pilot = jetPilot(laneIndex);
+    var origin = jetCenter(laneIndex) || { x: box.jetX, y: box.jetY };
     ace.charge = 1;
+    ace.windup = 0;
     AudioFX.laser();
     for (var i = 0; i < 3; i++) {
       state.projectiles.push({
         lane: laneIndex, type: 'laser', color: pilot.color,
-        x: box.jetX + 34 * box.scale,
-        y: box.jetY + (i - 1) * 9 * box.scale,
+        x: origin.x + 34 * box.scale,
+        y: origin.y + (i - 1) * 9 * box.scale,
         tx: box.kaijuX - 16 * box.scale,
         ty: box.kaijuY + (i - 1) * 14 * box.scale,
         t: 0, life: 0.32 + i * 0.04, w: 3
@@ -1049,8 +1325,8 @@
     for (var j = 0; j < 2; j++) {
       state.projectiles.push({
         lane: laneIndex, type: 'missile', color: pilot.color,
-        x: box.jetX + 8 * box.scale,
-        y: box.jetY + (j ? 16 : -16) * box.scale,
+        x: origin.x + 8 * box.scale,
+        y: origin.y + (j ? 16 : -16) * box.scale,
         vx: 140, vy: (j ? 70 : -70),
         tx: box.kaijuX, ty: box.kaijuY,
         life: 0.95, trail: []
@@ -1084,7 +1360,6 @@
     ace.shots++;
     ace.focus = index;
     ace.picked = index;
-    ace.resolved = true;
     var correctIndex = 0;
     for (var i = 0; i < q.options.length; i++) {
       if (isRight(q, q.options[i])) correctIndex = i;
@@ -1092,11 +1367,14 @@
     ace.reveal = correctIndex;
     var ok = isRight(q, q.options[index]);
     var id = state.matchId;
-    var delay = ok ? 460 : 780;
-    ace.lockedUntil = performance.now() + delay;
 
     if (ok) {
+      ace.resolved = true;
+      ace.windup = 0;
+      var delay = 460;
+      ace.lockedUntil = performance.now() + delay;
       ace.hits++;
+      ace.hull = Math.min(3, ace.hull + 1);
       var dmg = 90 + ace.combo * 15;
       if (ace.combo >= 5) dmg += 25;
       ace.hp = Math.max(0, ace.hp - dmg);
@@ -1123,18 +1401,7 @@
         }, delay);
       }
     } else {
-      ace.combo = 1;
-      ace.shield = 1;
-      state.shake = state.mode === 'duel' ? 5 : 8;
-      AudioFX.wrong();
-      ace.tip = 'Same multiplier on every term.';
-      ace.tipUntil = performance.now() + delay;
-      setTimeout(function () {
-        if (state.matchId !== id || state.phase !== 'play') return;
-        if (state.mode === 'coop') state.turn = (state.turn + 1) % state.playersN;
-        dealQuestion(aceIndex);
-        updateHUD();
-      }, delay);
+      scrapQuestion(aceIndex, 'Same multiplier on every term.');
     }
     updateHUD();
     renderBoards();
@@ -1188,6 +1455,8 @@
     state.floaters = [];
     state.shake = 0;
     state.winBurst = 0;
+    state.held = {};
+    state.pointerLane = -1;
     state.gpPrev = {};
     state.bossSpecies = SPECIES_ORDER[randInt(0, 2)];
     recentPrompts = [];
@@ -1642,6 +1911,10 @@
     }
     ctx.save();
     ctx.translate(x, y + bob);
+    if (!silent && ace) {
+      ctx.rotate(ace.bank || 0);
+      if (ace.invuln > 0) ctx.globalAlpha = Math.sin(ace.invuln * 36) > 0 ? 0.28 : 0.92;
+    }
     ctx.scale(scale, scale);
     if (charge > 0) {
       ctx.globalAlpha = 0.22 * charge;
@@ -1719,7 +1992,57 @@
     ctx.beginPath();
     ctx.moveTo(-30, -2); ctx.lineTo(-38, 0); ctx.lineTo(-30, 2); ctx.closePath();
     ctx.fill();
+    if (!silent && ace && ace.jetFlash > 0) {
+      ctx.globalAlpha = 0.4 * ace.jetFlash;
+      ctx.fillStyle = '#ff5d6c';
+      ctx.beginPath();
+      ctx.arc(8, 0, 34, 0, Math.PI * 2);
+      ctx.fill();
+    }
     ctx.restore();
+  }
+  function drawAim(ace, box, t) {
+    if (!ace.windup || state.phase !== 'play') return;
+    var from = kaijuMuzzle(box, t);
+    var offsets = ace.aimFan && ace.aimFan.length ? ace.aimFan : [0];
+    var profile = attackProfile(ace);
+    var charge = 1 - ace.windup / (profile.windup || 0.5);
+    ctx.save();
+    ctx.strokeStyle = KAIJU[ace.species].accent;
+    ctx.globalAlpha = 0.55 + 0.35 * (0.5 + 0.5 * Math.sin(t * 28));
+    ctx.lineWidth = 4;
+    ctx.setLineDash([10, 8]);
+    for (var i = 0; i < offsets.length; i++) {
+      var ang = (ace.aimAng || Math.PI) + offsets[i];
+      ctx.beginPath();
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(from.x + Math.cos(ang) * box.w, from.y + Math.sin(ang) * box.w);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 0.95;
+    ctx.shadowColor = KAIJU[ace.species].accent;
+    ctx.shadowBlur = 16;
+    ctx.fillStyle = KAIJU[ace.species].eye;
+    ctx.beginPath();
+    ctx.arc(from.x, from.y, (7 + charge * 12) * box.scale, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+  function drawHull(ace, x, y, scale) {
+    if (state.phase !== 'play' && state.phase !== 'ending') return;
+    var gap = 16 * Math.max(0.7, scale);
+    var start = x - gap;
+    var r = 5.2 * Math.max(0.7, scale);
+    for (var i = 0; i < 3; i++) {
+      ctx.beginPath();
+      ctx.arc(start + i * gap, y - 46 * scale, r, 0, Math.PI * 2);
+      ctx.fillStyle = i < ace.hull ? '#7ef0ff' : 'rgba(255,255,255,0.16)';
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = 'rgba(8,20,36,0.7)';
+      ctx.stroke();
+    }
   }
 
   function drawAtmosphere(W, H, t) {
@@ -1812,6 +2135,28 @@
         ctx.beginPath();
         ctx.arc(lx, ly, 3, 0, Math.PI * 2);
         ctx.fill();
+      } else if (p.type === 'bolt') {
+        if (p.trail) {
+          for (var b = 0; b < p.trail.length; b++) {
+            ctx.globalAlpha = (b / p.trail.length) * 0.5;
+            ctx.fillStyle = p.color;
+            ctx.beginPath();
+            ctx.arc(p.trail[b].x, p.trail[b].y, p.r * 0.72, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.globalAlpha = 1;
+        }
+        ctx.shadowColor = p.color;
+        ctx.shadowBlur = 16;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = p.core || '#fff';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, Math.max(2, p.r * 0.42), 0, Math.PI * 2);
+        ctx.fill();
       } else {
         if (p.trail) {
           for (var i = 0; i < p.trail.length; i++) {
@@ -1901,6 +2246,7 @@
       }
       drawLaneGround(box, t);
       drawMonster(ace, box.kaijuX, box.kaijuY, t, box.scale);
+      drawAim(ace, box, t);
       if (state.mode === 'coop' && state.playersN > 1) {
         var slot = 0;
         for (var w = 0; w < state.playersN; w++) {
@@ -1913,7 +2259,9 @@
           ctx.restore();
         }
       }
-      drawJet(box.jetX, box.jetY, t, jetPilot(i), ace, box.scale, false, i);
+      var jet = jetCenter(i) || { x: box.jetX, y: box.jetY };
+      drawJet(jet.x, jet.y, t, jetPilot(i), ace, box.scale, false, i);
+      drawHull(ace, jet.x, jet.y, box.scale);
       drawLaneFx(i);
       ctx.restore();
       ctx.textAlign = 'left';
@@ -1927,6 +2275,14 @@
       ctx.font = '800 11px Nunito, sans-serif';
       ctx.fillStyle = 'rgba(232,244,255,0.86)';
       ctx.fillText(KAIJU[ace.species].title, 12, box.y + 32);
+      if (state.phase === 'play') {
+        var dodgeHint = state.mode === 'duel' ? DODGE_KEYS[i].hint : 'ARROWS DODGE';
+        ctx.font = (box.h < 150 ? '800 9px ' : '800 11px ') + 'Nunito, sans-serif';
+        ctx.fillStyle = 'rgba(232,244,255,0.88)';
+        ctx.textAlign = 'center';
+        ctx.fillText(dodgeHint, box.w * 0.5, box.y + 20);
+        ctx.textAlign = 'left';
+      }
     }
     drawFloaters();
     if (state.winBurst > 0) drawWinBurst(t);
@@ -1940,7 +2296,22 @@
       p.life -= dt;
       if (p.life <= 0) { state.projectiles.splice(i, 1); continue; }
       if (p.type === 'laser') p.t = Math.min(1, (p.t || 0) + dt / 0.26);
-      else {
+      else if (p.type === 'bolt') {
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.trail.push({ x: p.x, y: p.y });
+        if (p.trail.length > 7) p.trail.shift();
+        var laneBox = layout().lanes[p.lane];
+        if (laneBox && (p.y < laneBox.y - 40 || p.y > laneBox.y + laneBox.h + 40 || p.x < -50 || p.x > laneBox.w + 50)) {
+          state.projectiles.splice(i, 1);
+          continue;
+        }
+        if (boltHitsJet(p)) {
+          state.projectiles.splice(i, 1);
+          sufferHit(p.lane);
+          continue;
+        }
+      } else {
         var dx = p.tx - p.x;
         var dy = p.ty - p.y;
         var dist = Math.sqrt(dx * dx + dy * dy) || 1;
@@ -1985,22 +2356,16 @@
       if (ace.hit > 0) ace.hit = Math.max(0, ace.hit - dt * 2.5);
       if (ace.charge > 0) ace.charge = Math.max(0, ace.charge - dt * 2);
       if (ace.shield > 0) ace.shield = Math.max(0, ace.shield - dt * 1.2);
-      if (ace.hpDisplay > ace.hp) {
-        ace.hpDisplay = Math.max(ace.hp, ace.hpDisplay - dt * 280);
+      if (Math.abs(ace.hpDisplay - ace.hp) > 0.4) {
+        var step = dt * 280;
+        if (ace.hpDisplay > ace.hp) ace.hpDisplay = Math.max(ace.hp, ace.hpDisplay - step);
+        else ace.hpDisplay = Math.min(ace.hp, ace.hpDisplay + step);
         updateHUD();
       }
     }
     if (state.winBurst > 0 && state.winBurst < 3) state.winBurst += dt;
   }
 
-  function moveFocus(player, dir) {
-    if (state.phase !== 'play') return;
-    var ace = state.aces[state.mode === 'duel' ? player : 0];
-    if (!ace || !ace.question || ace.resolved) return;
-    var n = ace.question.options.length;
-    ace.focus = (ace.focus + dir + n) % n;
-    renderBoards();
-  }
   function findKey(k) {
     var limit = state.mode === 'solo' ? 1 : state.playersN;
     for (var p = 0; p < KEY_MAPS.length; p++) {
@@ -2019,7 +2384,6 @@
       var gp = pads[p];
       if (!gp) continue;
       var buttons = gp.buttons || [];
-      var axes = gp.axes || [];
       var pressed = function (btn) { return buttons[btn] && (buttons[btn].pressed || buttons[btn].value > 0.5); };
       var just = function (key, on) {
         var id = p + ':' + key;
@@ -2027,18 +2391,7 @@
         state.gpPrev[id] = on;
         return on && !was;
       };
-      var axX = axes[0] != null ? axes[0] : 0;
-      var axY = axes[1] != null ? axes[1] : 0;
-      var left = pressed(PAD.LEFT) || axX < -AXIS_DEAD;
-      var right = pressed(PAD.RIGHT) || axX > AXIS_DEAD;
-      var up = pressed(PAD.UP) || axY < -AXIS_DEAD;
-      var down = pressed(PAD.DOWN) || axY > AXIS_DEAD;
-      var focusPlayer = state.mode === 'duel' ? p : 0;
       var answerPlayer = state.mode === 'duel' ? p : activePlayer();
-      if (just('L', left) || just('U', up)) moveFocus(focusPlayer, -1);
-      else if (just('R', right) || just('D', down)) moveFocus(focusPlayer, 1);
-      var ace = state.aces[focusPlayer];
-      if (just('A', pressed(PAD.A)) && ace) selectChoice(answerPlayer, ace.focus);
       if (just('Y', pressed(PAD.Y))) selectChoice(answerPlayer, 0);
       if (just('X', pressed(PAD.X))) selectChoice(answerPlayer, 1);
       if (just('B', pressed(PAD.B))) selectChoice(answerPlayer, 2);
@@ -2050,6 +2403,8 @@
       state.elapsed = (performance.now() - state.startTime) / 1000;
       if (Math.floor(state.elapsed) !== Math.floor(state.elapsed - dt)) updateHUD();
       pollGamepad();
+      updateFlight(dt);
+      updateAttacks(dt);
     } else if (state.phase === 'start' && state.mode !== 'duel') {
       state.showcaseT += dt;
       if (state.showcaseT > 2.6) {
@@ -2066,9 +2421,10 @@
     if (!state.lastTs) state.lastTs = ts;
     var dt = Math.min(0.05, (ts - state.lastTs) / 1000);
     state.lastTs = ts;
+    state.clock = ts / 1000;
     resize();
     update(dt);
-    renderFrame(ts / 1000);
+    renderFrame(state.clock);
     requestAnimationFrame(loop);
   }
 
@@ -2102,6 +2458,8 @@
     else if (state.phase === 'play') AudioFX.startMusic();
   });
   window.addEventListener('keydown', function (e) {
+    state.held[e.key] = true;
+    if (e.key.length === 1) state.held[e.key.toLowerCase()] = true;
     if ((e.key === 'Enter' || e.key === ' ') && (state.phase === 'start' || state.phase === 'win')) {
       if (e.target && e.target.tagName === 'BUTTON') return;
       e.preventDefault();
@@ -2109,20 +2467,8 @@
       return;
     }
     if (state.phase !== 'play') return;
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+    if (e.key.indexOf('Arrow') === 0) {
       e.preventDefault();
-      moveFocus(0, -1);
-      return;
-    }
-    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
-      e.preventDefault();
-      moveFocus(0, 1);
-      return;
-    }
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      var owner = state.mode === 'duel' ? 0 : activePlayer();
-      selectChoice(owner, state.aces[0].focus);
       return;
     }
     if (e.repeat) return;
@@ -2131,9 +2477,56 @@
     e.preventDefault();
     selectChoice(hit.player, hit.index);
   });
+  window.addEventListener('keyup', function (e) {
+    state.held[e.key] = false;
+    if (e.key.length === 1) state.held[e.key.toLowerCase()] = false;
+  });
+  window.addEventListener('blur', function () {
+    state.held = {};
+    state.pointerLane = -1;
+  });
+  function canvasPoint(e) {
+    var rect = canvas.getBoundingClientRect();
+    var sx = canvas.clientWidth / (rect.width || 1);
+    var sy = canvas.clientHeight / (rect.height || 1);
+    return {
+      x: (e.clientX - rect.left) * sx,
+      y: (e.clientY - rect.top) * sy
+    };
+  }
+  function laneAt(y) {
+    var lanes = layout().lanes;
+    for (var i = 0; i < lanes.length; i++) {
+      if (y >= lanes[i].y && y < lanes[i].y + lanes[i].h) return i;
+    }
+    return lanes.length - 1;
+  }
+  function onPointer(e) {
+    if (state.phase !== 'play') return;
+    if (e.type !== 'pointerdown' && state.pointerLane < 0) return;
+    var pt = canvasPoint(e);
+    if (e.type === 'pointerdown') {
+      var lane = laneAt(pt.y);
+      var zone = flyZone(layout().lanes[lane]);
+      if (pt.x > zone.maxX + 48) return;
+      state.pointerLane = lane;
+      if (canvas.setPointerCapture) {
+        try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      }
+    }
+    state.pointer = pt;
+    e.preventDefault();
+  }
+  function endPointer() {
+    state.pointerLane = -1;
+  }
+  canvas.addEventListener('pointerdown', onPointer);
+  canvas.addEventListener('pointermove', onPointer);
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
   window.addEventListener('resize', resize);
 
-  PILOTS[0].keysHint = function () { return 'Keys 1–4'; };
+  PILOTS[0].keysHint = function () { return 'A–D answer · arrows dodge'; };
   PILOTS.forEach(function (pilot, i) {
     if (!pilot.keysHint) pilot.keysHint = function () { return KEY_LABELS[i].join(' '); };
   });
