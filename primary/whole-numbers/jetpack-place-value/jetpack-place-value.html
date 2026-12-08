@@ -1190,6 +1190,33 @@
         else sawComp = true;
       }
       if (!sawComp) errors.push('no compensate');
+      var savedDiff = G.difficulty;
+      var savedScore = G.score;
+      var savedMode = G.mode;
+      var savedQ = G.question;
+      G.mode = 'solo';
+      G.question = null;
+      ['easy', 'medium', 'hard', 'extreme'].forEach(function (tier) {
+        G.difficulty = tier;
+        G.score = 0;
+        if (paceT() !== 0 || Math.abs(computeSpeed() - 182) > 0.01) errors.push(tier + ' open pace ' + computeSpeed());
+        G.score = PACE[tier].from;
+        if (paceT() !== 0) errors.push(tier + ' gate pace');
+        G.score = PACE[tier].to;
+        if (Math.abs(computeSpeed() - PACE[tier].top) > 0.01) errors.push(tier + ' top ' + computeSpeed());
+        if (Math.abs(mixPace(460, PACE[tier].gap) - PACE[tier].gap) > 0.01) errors.push(tier + ' gap');
+      });
+      G.difficulty = 'hard';
+      G.score = 0;
+      if (Math.abs(mixPace(460, PACE.hard.gap) - 460) > 0.01) errors.push('hard open gap');
+      G.difficulty = 'extreme';
+      G.score = 0;
+      G.question = { kind: 'words' };
+      if (Math.abs(computeSpeed() - 182 * 0.74) > 0.01) errors.push('words slow ' + computeSpeed());
+      G.difficulty = savedDiff;
+      G.score = savedScore;
+      G.mode = savedMode;
+      G.question = savedQ;
       if (errors.length) console.error('JPV self-check failed', errors);
       else console.info('JPV self-check passed');
       return errors;
@@ -1237,7 +1264,8 @@
       newRecord: false,
       bannerSig: '',
       hudHTML: '',
-      zapX: 0
+      zapX: 0,
+      paceNoted: false
     };
     try { G.muted = localStorage.getItem('jpv-muted') === '1'; } catch (err) { G.muted = false; }
     var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -1563,13 +1591,37 @@
       canvas.height = Math.floor(G.height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
+    // Every tier opens at the same cadet cruise. Score then eases that tier toward its own top speed and tighter course.
+    var CRUISE = 182;
+    var PACE = {
+      easy:    { from: 2000, to: 8000, top: 236, gap: 460, buddy: 0.42, spacing: 390 },
+      medium:  { from: 1200, to: 5500, top: 308, gap: 370, buddy: 0.55, spacing: 340 },
+      hard:    { from: 700,  to: 4200, top: 380, gap: 310, buddy: 0.66, spacing: 310 },
+      extreme: { from: 400,  to: 3000, top: 470, gap: 250, buddy: 0.78, spacing: 300 }
+    };
+    function pacePlan() {
+      return PACE[G.difficulty] || PACE.easy;
+    }
+    function paceT() {
+      var plan = pacePlan();
+      var score = matchScore();
+      if (score <= plan.from) return 0;
+      var t = clamp((score - plan.from) / (plan.to - plan.from), 0, 1);
+      return t * t * (3 - 2 * t);
+    }
+    function mixPace(open, full) {
+      return open + (full - open) * paceT();
+    }
     function computeSpeed() {
-      var base = { easy: 198, medium: 252, hard: 312, extreme: 390 }[G.difficulty];
-      var step = { easy: 3, medium: 5, hard: 7, extreme: 11 }[G.difficulty];
-      var s = base + Math.min(10, Math.max(0, G.wave - 1)) * step;
+      var s = mixPace(CRUISE, pacePlan().top);
       if (G.question && (G.question.kind === 'words' || G.question.kind === 'numerals')) s *= 0.74;
-      if (G.difficulty === 'easy' && G.wave === 1) s *= 0.92;
       return s;
+    }
+    function notePace() {
+      if (G.paceNoted || paceT() < 0.12) return;
+      if (G.tipT > 0.4 && (G.tipKind === 'math' || G.tipKind === 'ok')) return;
+      G.paceNoted = true;
+      setTip('The cruiser is picking up pace as your score climbs.', 'info');
     }
     function padDown(index) {
       var pads = navigator.getGamepads ? navigator.getGamepads() : [];
@@ -1756,7 +1808,7 @@
       for (var i = 0; i < decoys.length; i++) items.push({ value: decoys[i] });
       items = shuffle(items);
       var word = typeof ans === 'string';
-      var spacing = word ? Math.min(G.width * 0.66, 560) : ({ easy: 390, medium: 340, hard: 310, extreme: 300 }[G.difficulty]);
+      var spacing = word ? Math.min(G.width * 0.66, 560) : mixPace(390, pacePlan().spacing);
       var start = runwayStart(G.scroll + G.width + 280);
       var lanes = shuffle([0, 1, 2]);
       for (var k = 0; k < items.length; k++) {
@@ -1825,18 +1877,18 @@
     function spawnZapsAhead() {
       if (G.advance > 0) return;
       var target = G.scroll + G.width + 980;
-      var gaps = { easy: 460, medium: 370, hard: 310, extreme: 250 };
-      var buddy = { easy: 0.42, medium: 0.55, hard: 0.66, extreme: 0.78 };
+      var gap = mixPace(460, pacePlan().gap);
+      var buddy = mixPace(0.42, pacePlan().buddy);
       var guard = 0;
       while (G.zapX < target && guard < 14) {
         guard += 1;
-        G.zapX += gaps[G.difficulty] + randInt(-24, 46);
+        G.zapX += gap + randInt(-24, 46);
         if (G.difficulty === 'easy' && Math.random() < 0.1) continue;
         if (nearOrb(G.zapX)) G.zapX += 150;
         if (nearOrb(G.zapX)) continue;
         var kind = obstacleKind();
         placeHazard(G.zapX, kind);
-        if (Math.random() < buddy[G.difficulty]) {
+        if (Math.random() < buddy) {
           var bx = G.zapX + randInt(150, 210);
           if (!nearOrb(bx) && !nearHazard(bx, 120)) placeHazard(bx, kind === 'gate' ? (Math.random() < 0.55 ? 'drone' : 'spin') : 'gate');
         }
@@ -2213,6 +2265,7 @@
       }
       var target = computeSpeed();
       G.speed += (target - G.speed) * Math.min(1, dt * 2);
+      notePace();
       updatePlayers(dt);
       if (!G.crashed) {
         G.scroll += G.speed * dt;
@@ -2773,6 +2826,7 @@
       G.bannerSig = '';
       G.hudHTML = '';
       G.newRecord = false;
+      G.paceNoted = false;
       G.best = bestFor(G.mode, G.difficulty);
       G.players = [];
       document.getElementById('titleScreen').classList.add('hidden');
@@ -2803,8 +2857,7 @@
         });
       }
       layoutPilots();
-      var lead = { easy: 420, medium: 340, hard: 280, extreme: 220 }[G.difficulty];
-      G.zapX = G.width + lead;
+      G.zapX = G.width + 420;
       loadQuestion(false);
       G.speed = computeSpeed();
       renderControls();
