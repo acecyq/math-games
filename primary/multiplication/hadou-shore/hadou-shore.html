@@ -1102,13 +1102,13 @@ function setPreset(name) {
 
 function helpText() {
   if (G.mode === 'solo') {
-    return 'Solo Shore: the fighters stand on a raised platform and shoot straight across the water. Click a leaping shadow, or press 1 2 3 4. Aim with W S or the arrow keys, then Space or Enter. Gamepad 0 uses the D-pad and A. The chi orb turns gold when that person has leapt into the straight shot. If you wait too long, miss, or hit the wrong shadow, they fire back in very slow motion. Choose JUMP for a low sweep or DUCK for a high bolt. Your first pick locks in.';
+    return 'Solo Shore: the fighters stand on a raised platform and shoot straight across the water. Click a leaping shadow, or press 1 2 3 4. Aim with W S or the arrow keys, then Space or Enter. Gamepad 0 uses the D-pad and A. The chi orb turns gold when that person has leapt into the straight shot. If you wait too long, miss, or hit the wrong shadow, they fire back at full speed. Time slows only as the bolt is about to hit. Choose JUMP for a low sweep or DUCK for a high bolt. Your first pick locks in.';
   }
   if (G.mode === 'coop') {
-    return 'Team Co-op shares one team score, one wave count, and 5 chi hearts. Players take turns each wave. P1: click, 1–4, W/S + Space, pad 0. P2: Q W E R, or I/K + Enter, pad 1. P3: U I O P, or Up/Down + Right Shift, pad 2. A miss, a wrong number, or a slow start makes the shadows fire back in very slow motion. The active player chooses JUMP for a low sweep or DUCK for a high bolt, with their aim keys or the two buttons. The first pick locks in.';
+    return 'Team Co-op shares one team score, one wave count, and 5 chi hearts. Players take turns each wave. P1: click, 1–4, W/S + Space, pad 0. P2: Q W E R, or I/K + Enter, pad 1. P3: U I O P, or Up/Down + Right Shift, pad 2. A miss, a wrong number, or a slow start makes the shadows fire back at full speed. Time slows only as the bolt is about to hit. The active player chooses JUMP for a low sweep or DUCK for a high bolt, with their aim keys or the two buttons. The first pick locks in.';
   }
   var p3 = G.players >= 3;
-  return 'Fireball Duel: all fighters shoot the same wave. The first correct shadow scores +300 plus a speed bonus and wins the wave. A wrong shadow fires back in very slow motion. Choose jump for the low sweep or duck for the high bolt. The first pick locks in. If it hits, that fighter is stunned for 1.5s, loses 100 points, and loses 1 life. P1 uses 1 2 3 4 and Space' +
+  return 'Fireball Duel: all fighters shoot the same wave. The first correct shadow scores +300 plus a speed bonus and wins the wave. A wrong shadow fires back at full speed, and time slows only as the bolt is about to hit. Choose jump for the low sweep or duck for the high bolt. The first pick locks in. If it hits, that fighter is stunned for 1.5s, loses 100 points, and loses 1 life. P1 uses 1 2 3 4 and Space' +
     (p3 ? ', and Z X to aim. ' : ', and the arrow keys to aim. ') +
     'P2 uses Q W E R' + (p3 ? '. ' : ', or I K + Enter. ') +
     (p3 ? 'P3 uses U I O P, arrow keys, and Right Shift. ' : '') +
@@ -1117,7 +1117,8 @@ function helpText() {
 
 function liveControls() {
   if (dodgeChoiceOpen()) return 'Slow motion — choose JUMP or DUCK. Low sweep: jump. High bolt: duck.';
-  if (anyBolt()) return 'Dodge locked in — watch the bolt.';
+  if (anyBoltSlow()) return 'Dodge locked in — watch the bolt.';
+  if (anyBolt()) return 'Bolt incoming. Time slows just before it hits.';
   if (G.mode === 'solo') return 'Click a shadow · 1–4 fire · W/S or ↑/↓ aim · Space fire · Pad 0';
   if (G.mode === 'coop') {
     if (G.turn === 0) return "P1's turn · click · 1–4 · W/S + Space · Pad 0";
@@ -1523,15 +1524,35 @@ function crossesBeam(pos, lineY) {
   return pos.arc > 0.36 && Math.abs(pos.y - lineY) <= beamHalf();
 }
 
+function fighterHands(punch, win) {
+  if (win) return { x: 0, y: -112 };
+  return { x: 20 + (punch || 0) * 40, y: -50 - (punch || 0) * 2 };
+}
+
 function fighterPose(i, count) {
   var lay = fighterLayout(i, count);
   var bob = (reduceMotion ? 0 : Math.sin(G.t * 3.4 + i) * 3 * lay.s);
   var punch = G.punch[i] || 0;
   var knock = G.knock[i] || 0;
   var win = G.winner === i && (G.phase === 'resolve' || G.phase === 'over');
-  var hx = lay.x - knock * 16 + (win ? 0 : (12 + punch * 30) * lay.s);
-  var hy = lay.y + bob - (win ? 132 : 114) * lay.s;
-  return { x: lay.x - knock * 14, y: lay.y, s: lay.s, bob: bob, hx: hx, hy: hy, punch: punch, win: win, knock: knock };
+  var ev = G.evade[i] || { kind: '', t: 0 };
+  var hands = fighterHands(punch, win);
+  var hx = lay.x - knock * 14 + hands.x * lay.s;
+  var hy = lay.y + bob + hands.y * lay.s;
+  return {
+    x: lay.x - knock * 14,
+    y: lay.y,
+    s: lay.s,
+    bob: bob,
+    hx: hx,
+    hy: hy,
+    hands: hands,
+    punch: punch,
+    win: win,
+    knock: knock,
+    jumping: ev.kind === 'jump' && ev.t > 0,
+    ducking: ev.kind === 'duck' && ev.t > 0
+  };
 }
 
 function handsPos(i) {
@@ -1779,6 +1800,20 @@ function boltTime() {
   return 1.25;
 }
 
+// Final stretch only. The scale matches the remaining fraction of the flight,
+// so close-range slow motion lasts about boltTime() on the clock.
+function boltSlowScale() {
+  return 0.22;
+}
+
+function anyBoltSlow() {
+  var i;
+  for (i = 0; i < G.bolts.length; i++) {
+    if (G.bolts[i].alive && G.bolts[i].slow) return true;
+  }
+  return false;
+}
+
 function incoming(p) {
   var i;
   for (i = 0; i < G.bolts.length; i++) {
@@ -1804,7 +1839,8 @@ function anyBolt() {
 function dodgeChoiceOpen() {
   var i;
   for (i = 0; i < G.bolts.length; i++) {
-    if (G.bolts[i].alive && !G.bolts[i].choice) return true;
+    var b = G.bolts[i];
+    if (b.alive && b.slow && !b.choice) return true;
   }
   return false;
 }
@@ -1824,7 +1860,7 @@ function pickShooter() {
 function startEvade(p, kind) {
   if (p < 0 || p > 2) return;
   var b = boltFor(p);
-  if (!b || b.choice) return;
+  if (!b || !b.slow || b.choice) return;
   G.evade[p].kind = kind;
   G.evade[p].t = 2.6;
   b.choice = kind;
@@ -1835,7 +1871,8 @@ function spawnBolt(enemy, p, reason, prefix) {
   if (!enemy || p < 0 || p > 2) return false;
   var live = boltFor(p);
   if (live) {
-    setSensei((prefix ? prefix + ' ' : '') + dodgeHint(p, live.lane), 'bad');
+    var extra = live.slow ? dodgeHint(p, live.lane) : 'The bolt is still coming.';
+    setSensei((prefix ? prefix + ' ' : '') + extra, 'bad');
     return false;
   }
   var lane = Math.random() < 0.5 ? 'low' : 'high';
@@ -1858,11 +1895,22 @@ function spawnBolt(enemy, p, reason, prefix) {
     lane: lane,
     reason: reason || 'wrong',
     note: prefix || '',
-    choice: ''
+    choice: '',
+    slow: false
   });
-  setSensei((prefix ? prefix + ' ' : '') + dodgeHint(p, lane), 'bad');
+  setSensei((prefix ? prefix + ' ' : '') + 'Bolt incoming. It slows just before it hits.', 'bad');
   sfxZap();
   return true;
+}
+
+function armBoltWindow(arm) {
+  sfxTick();
+  if (arm.length === 1) {
+    var b = arm[0];
+    setSensei((b.note ? b.note + ' ' : '') + dodgeHint(b.player, b.lane), 'bad');
+    return;
+  }
+  setSensei('Slow motion — each fighter chooses JUMP or DUCK.', 'bad');
 }
 
 function looseHesitation() {
@@ -1988,6 +2036,7 @@ function updateFireballs(dt) {
 
 function updateBolts(dt) {
   var i;
+  var arm = [];
   for (i = 0; i < G.bolts.length; i++) {
     var b = G.bolts[i];
     if (!b.alive) continue;
@@ -1995,11 +2044,16 @@ function updateBolts(dt) {
     var u = Math.min(1, b.t / b.dur);
     b.x = lerp(b.x0, b.tx, u);
     b.y = b.ty;
+    if (!b.slow && u >= 1 - boltSlowScale()) {
+      b.slow = true;
+      if (!b.choice) arm.push(b);
+    }
     if (u >= 1) {
       b.alive = false;
       if (G.phase !== 'over') resolveBolt(b);
     }
   }
+  if (arm.length) armBoltWindow(arm);
   G.bolts = G.bolts.filter(function (b) { return b.alive; });
   if (G.phase === 'counter' && !anyBolt() && G.phase !== 'over') {
     G.phase = 'resolve';
@@ -2177,7 +2231,7 @@ function syncDodgeChoice() {
   for (p = 0; p < 3; p++) {
     var slot = panel.querySelector('[data-slot="' + p + '"]');
     var b = (G.screen === 'play' && !frozen()) ? boltFor(p) : null;
-    var show = !!(b && !b.choice);
+    var show = !!(b && b.slow && !b.choice);
     slot.hidden = !show;
     if (!show) continue;
     open = true;
@@ -2192,7 +2246,7 @@ function syncDodgeChoice() {
   }
   panel.hidden = !open;
   panel.classList.toggle('multi', shown > 1);
-  if (stage) stage.classList.toggle('slowmo', open);
+  if (stage) stage.classList.toggle('slowmo', G.screen === 'play' && !frozen() && anyBoltSlow());
   var badges = document.getElementById('badges');
   if (badges) badges.classList.toggle('locked', G.screen === 'play' && anyBolt());
 }
@@ -2247,7 +2301,7 @@ function frame(now) {
   if (!W || !H) resize();
   else computeLayout();
   var motion = dt;
-  if (G.screen === 'play' && !frozen() && dodgeChoiceOpen()) motion = dt * 0.12;
+  if (G.screen === 'play' && !frozen() && anyBoltSlow()) motion = dt * boltSlowScale();
   G.t += motion;
   updateAmbience(motion);
   pumpMusic();
@@ -2466,103 +2520,215 @@ function drawPlatform() {
   ctx.fillText('DOJO', 37, top + face * 0.28 + 9);
 }
 
+function limb(x1, y1, x2, y2, width, fill, edge, outline) {
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = edge;
+  ctx.lineWidth = width + (outline == null ? 3.2 : outline);
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
+  ctx.strokeStyle = fill;
+  ctx.lineWidth = width;
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
+}
+
+function drawGiBody(col, top, hip) {
+  ctx.fillStyle = col.gi;
+  roundRect(-16, top, 32, hip - top, 8);
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(20, 8, 8, 0.35)';
+  ctx.stroke();
+  ctx.fillStyle = '#ffe7d2';
+  ctx.beginPath();
+  ctx.moveTo(0, top + 2);
+  ctx.lineTo(-8, top + 16);
+  ctx.lineTo(0, top + 14);
+  ctx.lineTo(8, top + 16);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = col.belt;
+  roundRect(-16, hip - 4, 32, 7, 2);
+  ctx.fill();
+  ctx.fillStyle = col.dark;
+  ctx.beginPath();
+  ctx.moveTo(8, hip - 4);
+  ctx.lineTo(16, hip);
+  ctx.lineTo(8, hip + 4);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawFighterHead(col, y, fierce) {
+  var tail = reduceMotion ? 0 : Math.sin(G.t * 5) * 2;
+  ctx.fillStyle = '#f3c2a0';
+  ctx.beginPath();
+  ctx.arc(1, y, 13, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(13, y + 2, 3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#24160f';
+  ctx.beginPath();
+  ctx.moveTo(-2, y - 12);
+  ctx.lineTo(3, y - 20);
+  ctx.lineTo(7, y - 11);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(0, y - 4, 12, Math.PI * 1.08, Math.PI * 1.72);
+  ctx.quadraticCurveTo(6, y - 10, 1, y - 8);
+  ctx.quadraticCurveTo(-6, y - 12, -11, y - 6);
+  ctx.fill();
+  ctx.fillStyle = col.gi;
+  roundRect(-12, y - 7, 25, 4, 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(-11, y - 6);
+  ctx.quadraticCurveTo(-24, y + tail, -16, y + 8);
+  ctx.lineTo(-11, y - 2);
+  ctx.fill();
+  ctx.fillStyle = '#1a120c';
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = '#1a120c';
+  ctx.beginPath();
+  ctx.moveTo(-6, y - 2);
+  ctx.lineTo(-1, y - 3);
+  ctx.moveTo(3, y - 3);
+  ctx.lineTo(8, y - 2);
+  ctx.stroke();
+  if (fierce) {
+    ctx.beginPath();
+    ctx.moveTo(-6, y + 1);
+    ctx.lineTo(-1, y);
+    ctx.lineTo(-6, y - 1);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(2, y);
+    ctx.lineTo(8, y + 1);
+    ctx.lineTo(8, y - 1);
+    ctx.fill();
+  } else {
+    ctx.fillRect(-5, y, 3, 3);
+    ctx.fillRect(4, y, 4, 3);
+  }
+}
+
+function drawFighterHorse(col, hands) {
+  var gather = clamp((hands.x - 20) / 40, 0, 1);
+  var palmX = hands.x;
+  var palmY = hands.y;
+  var rearElbowX = lerp(-22, 4, gather);
+  var rearElbowY = lerp(-58, -54, gather);
+  var leadElbowX = lerp(30, palmX - 10, gather);
+  var leadElbowY = lerp(-62, -56, gather);
+  limb(-4, -40, -22, -16, 10, col.dark, '#2a120c');
+  limb(-22, -16, -24, 0, 8, col.dark, '#2a120c');
+  limb(-28, 2, -12, 3, 5, '#4a2c18', '#2a120c');
+  limb(-10, -68, rearElbowX, rearElbowY, 8, col.dark, '#2a120c');
+  limb(rearElbowX, rearElbowY, palmX - 6, palmY + 1, 7, col.gi, '#2a120c');
+  drawGiBody(col, -78, -40);
+  limb(6, -40, 24, -16, 10, col.gi, '#2a120c');
+  limb(24, -16, 28, 0, 8, col.gi, '#2a120c');
+  limb(16, 3, 36, 2, 5, '#4a2c18', '#2a120c');
+  limb(10, -68, leadElbowX, leadElbowY, 8, col.gi, '#2a120c');
+  limb(leadElbowX, leadElbowY, palmX + 4, palmY, 7, col.gi, '#2a120c');
+  ctx.fillStyle = col.belt;
+  ctx.beginPath();
+  ctx.arc(palmX - 7, palmY + 1, 4, 0, Math.PI * 2);
+  ctx.arc(palmX + 5, palmY, 4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#f3c2a0';
+  ctx.beginPath();
+  ctx.arc(palmX - 5, palmY - 1, 5.2, 0, Math.PI * 2);
+  ctx.arc(palmX + 6, palmY + 1, 5.2, 0, Math.PI * 2);
+  ctx.fill();
+  drawFighterHead(col, -92, true);
+}
+
+function drawFighterJump(col) {
+  limb(-2, -36, -16, -18, 9, col.dark, '#2a120c');
+  limb(-16, -18, -8, -4, 7, col.dark, '#2a120c');
+  limb(2, -36, 14, -20, 9, col.gi, '#2a120c');
+  limb(14, -20, 6, -6, 7, col.gi, '#2a120c');
+  limb(-8, -58, -18, -70, 7, col.gi, '#2a120c');
+  limb(8, -58, 16, -72, 7, col.gi, '#2a120c');
+  drawGiBody(col, -70, -36);
+  drawFighterHead(col, -84, true);
+}
+
+function drawFighterDuck(col) {
+  limb(-2, -24, -20, -10, 9, col.dark, '#2a120c');
+  limb(-20, -10, -24, 2, 7, col.dark, '#2a120c');
+  limb(-26, 3, -10, 3, 5, '#4a2c18', '#2a120c');
+  limb(4, -24, 22, -10, 9, col.gi, '#2a120c');
+  limb(22, -10, 26, 2, 7, col.gi, '#2a120c');
+  limb(14, 3, 32, 2, 5, '#4a2c18', '#2a120c');
+  limb(-6, -40, -4, -58, 7, col.gi, '#2a120c');
+  limb(-4, -58, 10, -64, 6, col.gi, '#2a120c');
+  drawGiBody(col, -48, -22);
+  limb(8, -40, 22, -34, 7, col.gi, '#2a120c');
+  ctx.fillStyle = '#f3c2a0';
+  ctx.beginPath();
+  ctx.arc(24, -34, 4.5, 0, Math.PI * 2);
+  ctx.arc(8, -64, 4.2, 0, Math.PI * 2);
+  ctx.fill();
+  drawFighterHead(col, -60, true);
+}
+
+function drawFighterWin(col) {
+  limb(-4, -40, -22, -16, 10, col.dark, '#2a120c');
+  limb(-22, -16, -24, 0, 8, col.dark, '#2a120c');
+  limb(-28, 2, -12, 3, 5, '#4a2c18', '#2a120c');
+  limb(6, -40, 24, -16, 10, col.gi, '#2a120c');
+  limb(24, -16, 28, 0, 8, col.gi, '#2a120c');
+  limb(16, 3, 36, 2, 5, '#4a2c18', '#2a120c');
+  drawGiBody(col, -78, -40);
+  limb(-10, -68, -18, -96, 8, col.gi, '#2a120c');
+  limb(10, -68, 18, -96, 8, col.gi, '#2a120c');
+  ctx.fillStyle = '#f3c2a0';
+  ctx.beginPath();
+  ctx.arc(-18, -100, 5, 0, Math.PI * 2);
+  ctx.arc(18, -100, 5, 0, Math.PI * 2);
+  ctx.fill();
+  drawFighterHead(col, -92, false);
+}
+
 function drawFighter(i, count) {
   var pose = fighterPose(i, count);
   var col = PCOLS[i];
   var active = G.screen !== 'play' || G.mode === 'duel' || (G.mode === 'solo' && i === 0) || (G.mode === 'coop' && i === G.turn);
-  var ev = G.evade[i] || { kind: '', t: 0 };
-  var jumping = ev.kind === 'jump' && ev.t > 0;
-  var ducking = ev.kind === 'duck' && ev.t > 0;
   ctx.save();
   ctx.translate(pose.x, pose.y + pose.bob);
   ctx.fillStyle = 'rgba(40, 24, 8, 0.28)';
   ctx.beginPath();
-  ctx.ellipse(0, 2, 28 * pose.s, 8 * pose.s, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, 4, 36 * pose.s, 8 * pose.s, 0, 0, Math.PI * 2);
   ctx.fill();
-  if (jumping) ctx.translate(0, -56 * pose.s);
-  if ((G.stun[i] || 0) > 0) ctx.rotate(-0.18);
-  ctx.scale(pose.s, pose.s * (ducking ? 0.58 : 1));
+  if (pose.jumping) ctx.translate(0, -58 * pose.s);
+  if ((G.stun[i] || 0) > 0) ctx.rotate(-0.2);
+  ctx.scale(pose.s, pose.s);
   if (!active && G.mode === 'coop') ctx.globalAlpha = 0.45;
   if (G.mode === 'coop' && i === G.turn && G.screen === 'play') {
     ctx.strokeStyle = 'rgba(255, 214, 90, 0.9)';
     ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.ellipse(0, 2, 34 + Math.sin(G.t * 6) * 2, 12, 0, 0, Math.PI * 2);
+    ctx.ellipse(2, 4, 40 + Math.sin(G.t * 6) * 2, 11, 0, 0, Math.PI * 2);
     ctx.stroke();
   }
-  ctx.strokeStyle = '#3a2418';
-  ctx.lineWidth = 6;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(-8, -30);
-  ctx.lineTo(-16, -2);
-  ctx.moveTo(8, -30);
-  ctx.lineTo(15, -1);
-  ctx.stroke();
-  ctx.fillStyle = '#f3c2a0';
-  ctx.beginPath();
-  ctx.arc(-16, -2, 4, 0, Math.PI * 2);
-  ctx.arc(15, -1, 4, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = col.dark;
-  roundRect(-16, -48, 14, 22, 4);
-  ctx.fill();
-  roundRect(2, -48, 14, 22, 4);
-  ctx.fill();
-  ctx.fillStyle = col.gi;
-  roundRect(-22, -82, 44, 38, 8);
-  ctx.fill();
-  ctx.strokeStyle = '#2a1212';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-  ctx.fillStyle = col.belt;
-  ctx.fillRect(-22, -52, 44, 6);
-  ctx.fillStyle = '#f3c2a0';
-  ctx.beginPath();
-  ctx.arc(0, -100, 15, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#24160f';
-  ctx.beginPath();
-  ctx.arc(-2, -108, 13, Math.PI * 0.95, Math.PI * 1.85);
-  ctx.lineTo(8, -112);
-  ctx.lineTo(2, -100);
-  ctx.fill();
-  ctx.fillStyle = col.gi;
-  ctx.fillRect(-14, -104, 28, 5);
-  ctx.beginPath();
-  ctx.moveTo(12, -102);
-  ctx.lineTo(24, -110);
-  ctx.lineTo(22, -96);
-  ctx.fill();
-  ctx.fillStyle = '#1a120c';
-  ctx.fillRect(-8, -100, 4, 3);
-  ctx.fillRect(3, -100, 4, 3);
-  var hx = pose.win ? 0 : (12 + pose.punch * 30);
-  var hy = pose.win ? -132 : -114;
-  ctx.strokeStyle = col.gi;
-  ctx.lineWidth = 8;
-  ctx.beginPath();
-  if (pose.win) {
-    ctx.moveTo(-12, -74);
-    ctx.lineTo(-18, -120);
-    ctx.moveTo(12, -74);
-    ctx.lineTo(18, -120);
-  } else {
-    ctx.moveTo(-14, -74);
-    ctx.lineTo(hx - 8, hy + 4);
-    ctx.moveTo(14, -74);
-    ctx.lineTo(hx + 8, hy + 4);
-  }
-  ctx.stroke();
-  ctx.strokeStyle = '#f3c2a0';
-  ctx.lineWidth = 5;
-  ctx.stroke();
+  if (pose.jumping) drawFighterJump(col);
+  else if (pose.ducking) drawFighterDuck(col);
+  else if (pose.win) drawFighterWin(col);
+  else drawFighterHorse(col, pose.hands);
   if ((G.stun[i] || 0) > 0) {
     ctx.fillStyle = '#ffe08a';
     ctx.font = '900 12px "Trebuchet MS", sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('★', -16, -132 + Math.sin(G.t * 20) * 2);
-    ctx.fillText('★', 8, -140);
+    ctx.fillText('★', -14, -112 + Math.sin(G.t * 20) * 2);
+    ctx.fillText('★', 12, -118);
   }
   ctx.restore();
   if (G.screen === 'play' && count > 1) {
@@ -2575,9 +2741,10 @@ function drawFighter(i, count) {
 }
 
 function drawCharge(pose, ready, color) {
-  var x = pose.win ? pose.x : pose.hx;
-  var y = pose.win ? pose.y + pose.bob - 132 * pose.s : pose.hy;
-  var r = 11 + Math.sin(G.t * 16) * 2;
+  if (pose.jumping || pose.ducking) return;
+  var x = pose.hx;
+  var y = pose.hy;
+  var r = (ready ? 13 : 8) + Math.sin(G.t * 16) * 1.4;
   var g = ctx.createRadialGradient(x - 2, y - 2, 2, x, y, r * 2.2);
   g.addColorStop(0, '#ffffff');
   g.addColorStop(0.35, ready ? '#ffe08a' : '#bfe9ff');
@@ -2585,7 +2752,7 @@ function drawCharge(pose, ready, color) {
   g.addColorStop(1, 'rgba(80, 180, 255, 0)');
   ctx.fillStyle = g;
   ctx.beginPath();
-  ctx.arc(x, y, r * 2.1, 0, Math.PI * 2);
+  ctx.arc(x, y, r * 1.55, 0, Math.PI * 2);
   ctx.fill();
 }
 
@@ -2641,77 +2808,112 @@ function drawPlate(x, y, e, hot) {
   ctx.fillText(text, x, y + 1);
 }
 
-function drawHumanoid(pal, mood) {
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  ctx.strokeStyle = pal.cloth;
-  ctx.lineWidth = 8;
+function drawNinjaGuard(pal, mood) {
+  var flutter = reduceMotion ? 0 : Math.sin(G.t * 7 + pal.cloth.length) * 3;
+  var ink = '#070b14';
+  limb(2, 8, 18, 20, 6, pal.cloth, ink, 2);
+  limb(18, 20, 28, 10, 5, pal.cloth, ink, 2);
+  limb(-1, 8, -16, 2, 6, pal.cloth, ink, 2);
+  limb(-16, 2, -30, -6, 5, pal.cloth, ink, 2);
+  ctx.fillStyle = pal.belt;
   ctx.beginPath();
-  ctx.moveTo(-3, 12);
-  ctx.lineTo(-22, 28);
-  ctx.lineTo(-34, 16);
-  ctx.moveTo(4, 12);
-  ctx.lineTo(16, 0);
-  ctx.lineTo(26, 16);
-  ctx.stroke();
-  ctx.strokeStyle = pal.skin;
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.moveTo(-34, 16);
-  ctx.lineTo(-42, 14);
-  ctx.moveTo(26, 16);
-  ctx.lineTo(34, 18);
-  ctx.stroke();
-  ctx.fillStyle = pal.cloth;
-  roundRect(-13, -22, 26, 36, 8);
+  ctx.moveTo(8, -4);
+  ctx.quadraticCurveTo(18, 2 + flutter, 26, -12 + flutter);
+  ctx.lineTo(18, -4);
+  ctx.quadraticCurveTo(12, 2, 6, -2);
   ctx.fill();
-  ctx.strokeStyle = 'rgba(210, 230, 255, 0.45)';
+  limb(6, -6, 14, 2, 5, pal.cloth, ink, 2);
+  limb(14, 2, 6, -8, 4.5, pal.cloth, ink, 2);
+  ctx.fillStyle = pal.cloth;
+  roundRect(-10, -14, 20, 26, 6);
+  ctx.fill();
   ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(190, 220, 255, 0.28)';
   ctx.stroke();
   ctx.fillStyle = pal.belt;
-  ctx.fillRect(-13, 4, 26, 5);
-  ctx.strokeStyle = pal.cloth;
-  ctx.lineWidth = 7;
-  ctx.beginPath();
-  ctx.moveTo(-8, -8);
-  ctx.lineTo(-22, -26);
-  ctx.moveTo(8, -6);
-  ctx.lineTo(20, -24);
-  ctx.stroke();
+  ctx.fillRect(-10, 4, 20, 4);
+  limb(-8, -8, -20, -6, 5, pal.cloth, ink, 2);
+  limb(-20, -6, -32, -10, 4.5, pal.cloth, ink, 2);
   ctx.fillStyle = pal.skin;
   ctx.beginPath();
-  ctx.arc(-22, -26, 3.6, 0, Math.PI * 2);
-  ctx.arc(20, -24, 3.6, 0, Math.PI * 2);
-  ctx.arc(0, -36, 11, 0, Math.PI * 2);
+  ctx.arc(-32, -10, 3, 0, Math.PI * 2);
+  ctx.arc(6, -8, 2.8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(-1, -24, 10, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = pal.cloth;
+  roundRect(-11, -28, 21, 8, 3);
   ctx.fill();
   ctx.fillStyle = pal.hair;
   ctx.beginPath();
-  ctx.arc(-1, -40, 11, Math.PI * 0.95, Math.PI * 1.9);
-  ctx.quadraticCurveTo(10, -32, 1, -30);
+  ctx.arc(-1, -28, 11, Math.PI, Math.PI * 2);
+  ctx.lineTo(10, -22);
+  ctx.lineTo(-11, -22);
+  ctx.fill();
+  ctx.fillStyle = pal.belt;
+  ctx.beginPath();
+  ctx.moveTo(7, -30);
+  ctx.lineTo(18, -24 + flutter);
+  ctx.lineTo(7, -24);
   ctx.fill();
   ctx.fillStyle = pal.eye;
-  ctx.fillRect(-6, -38, 4, 4);
-  ctx.fillRect(2, -38, 4, 4);
+  ctx.beginPath();
+  ctx.moveTo(-7, -25);
+  ctx.lineTo(-2, -23);
+  ctx.lineTo(-7, -21);
+  ctx.moveTo(0, -25);
+  ctx.lineTo(5, -23);
+  ctx.lineTo(0, -21);
+  ctx.fill();
   if (mood === 'demon') {
     ctx.fillStyle = pal.horn;
     ctx.beginPath();
-    ctx.moveTo(-8, -44);
-    ctx.lineTo(-14, -58);
-    ctx.lineTo(-2, -44);
-    ctx.moveTo(8, -44);
-    ctx.lineTo(14, -58);
-    ctx.lineTo(2, -44);
+    ctx.moveTo(-6, -36);
+    ctx.lineTo(-11, -50);
+    ctx.lineTo(0, -36);
+    ctx.moveTo(5, -36);
+    ctx.lineTo(11, -50);
+    ctx.lineTo(0, -36);
     ctx.fill();
     ctx.fillStyle = '#fff8ee';
     ctx.beginPath();
-    ctx.moveTo(-5, -30);
-    ctx.lineTo(-3, -24);
-    ctx.lineTo(-1, -30);
-    ctx.moveTo(1, -30);
-    ctx.lineTo(3, -24);
-    ctx.lineTo(5, -30);
+    ctx.moveTo(-4, -20);
+    ctx.lineTo(-2, -16);
+    ctx.lineTo(0, -20);
+    ctx.moveTo(1, -20);
+    ctx.lineTo(3, -16);
+    ctx.lineTo(5, -20);
     ctx.fill();
   }
+}
+
+function drawNinjaFall(pal) {
+  limb(0, 2, -10, 12, 7, pal.cloth, '#070b14');
+  limb(-10, 12, -2, 18, 6, pal.cloth, '#070b14');
+  limb(2, 2, 12, 10, 7, pal.cloth, '#070b14');
+  limb(12, 10, 4, 16, 6, pal.cloth, '#070b14');
+  limb(-4, -4, -12, 4, 6, pal.cloth, '#070b14');
+  limb(5, -4, 11, 2, 6, pal.cloth, '#070b14');
+  ctx.fillStyle = pal.cloth;
+  roundRect(-12, -12, 24, 22, 9);
+  ctx.fill();
+  ctx.fillStyle = pal.skin;
+  ctx.beginPath();
+  ctx.arc(0, -20, 9, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = pal.hair;
+  ctx.beginPath();
+  ctx.arc(0, -23, 9, Math.PI, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = pal.eye;
+  ctx.fillRect(-5, -21, 3, 2);
+  ctx.fillRect(2, -21, 3, 2);
+}
+
+function drawHumanoid(pal, mood) {
+  if (mood === 'goblin') drawNinjaFall(pal);
+  else drawNinjaGuard(pal, mood);
 }
 
 var SHADOW_PAL = { cloth: '#1a2238', skin: '#2c354c', hair: '#0c101c', eye: '#b7f4ff', belt: '#4a5674', horn: '#d7fbff' };
@@ -2735,13 +2937,15 @@ function drawEnemy(e, index) {
   var plateY = risen ? plateAnchor(m) : L.water - 28 * enemyScale();
   plateY = Math.max(16, plateY);
   var lined = e.state === 'leap' && !e.spent && crossesBeam(m, shotLineY());
-  if (e.sink > 80 && e.state !== 'demon') return;
-  if (risen && e.sink < 70) {
+  var sink = e.sink || 0;
+  if (sink > 80 && e.state !== 'demon') return;
+  if (risen && sink < 70) {
     ctx.save();
     ctx.translate(m.x, m.y);
     ctx.scale(enemyScale(), enemyScale());
-    if (e.state === 'goblin') ctx.rotate(0.55);
-    else ctx.rotate((m.u || 0) < 0.5 ? -0.2 : 0.24);
+    if (e.state === 'goblin') ctx.rotate(1.05);
+    else if (e.state === 'demon') ctx.rotate(-0.02);
+    else ctx.rotate(-0.06);
     if (e.state === 'demon') drawHumanoid(DEMON_PAL, 'demon');
     else if (e.state === 'goblin') drawHumanoid(GOBLIN_PAL, 'goblin');
     else drawHumanoid(SHADOW_PAL, 'leap');
@@ -2848,7 +3052,7 @@ function drawDodgeCues() {
   var i;
   for (i = 0; i < G.bolts.length; i++) {
     var b = G.bolts[i];
-    if (!b.alive || seen[b.player]) continue;
+    if (!b.alive || !b.slow || b.choice || seen[b.player]) continue;
     seen[b.player] = true;
     var pose = fighterPose(b.player, fighterCount());
     var word = b.lane === 'low' ? 'JUMP!' : 'DUCK!';
@@ -2921,7 +3125,7 @@ function draw() {
     label(G.banner, L.shore * 0.48, 22, 16, '#fff8dc', '#102033');
     ctx.globalAlpha = 1;
   }
-  if (G.screen === 'play' && dodgeChoiceOpen() && !frozen()) {
+  if (G.screen === 'play' && anyBoltSlow() && !frozen()) {
     ctx.fillStyle = 'rgba(170, 220, 255, 0.08)';
     ctx.fillRect(0, 0, L.w, L.h);
   }
