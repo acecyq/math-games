@@ -62,6 +62,8 @@ var pairLabels = map[string]string{
 	"angles-polygons": "Angles & Polygons",
 	"add-minus":       "Add & Minus",
 	"multiply-divide": "Multiply & Divide",
+	"of-a-quantity":   "Of a Quantity",
+	"four-operations": "Four Operations",
 }
 
 type forge struct {
