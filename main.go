@@ -8,8 +8,9 @@
 //
 // Set NEKODA_ACCESS_CODE to choose the code. If it is unset, the code is
 // read from .nekoda-access in the game folder, or created there on first
-// launch. PORT defaults to 8080. NEKODA_ROOT overrides the folder that
-// contains primary/ and secondary/.
+// launch. A separate trial code lives in NEKODA_TRIAL_CODE or .nekoda-trial
+// and can be shared with visiting students. PORT defaults to 8080.
+// NEKODA_ROOT overrides the folder that contains primary/ and secondary/.
 package main
 
 import (
@@ -42,6 +43,7 @@ const (
 	cookieName  = "nekoda_forge"
 	logoName    = "nekoda forge space logo.png"
 	accessName  = ".nekoda-access"
+	trialName   = ".nekoda-trial"
 	sessionLife = 14 * 24 * time.Hour
 	portalCSP   = "default-src 'self'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 )
@@ -69,6 +71,7 @@ var pairLabels = map[string]string{
 type forge struct {
 	root      string
 	code      string
+	trial     string
 	hasLogo   bool
 	logoPNG   []byte
 	failDelay time.Duration
@@ -148,6 +151,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	trialNorm, trialDisplay, trialSource, err := loadTrial(root, norm)
+	if err != nil {
+		log.Fatal(err)
+	}
 	logoPNG, logoErr := prepareLogo(filepath.Join(root, logoName))
 	if logoErr != nil && !os.IsNotExist(logoErr) {
 		log.Printf("logo: %v", logoErr)
@@ -155,6 +162,7 @@ func main() {
 	f := &forge{
 		root:      root,
 		code:      norm,
+		trial:     trialNorm,
 		hasLogo:   logoErr == nil,
 		logoPNG:   logoPNG,
 		failDelay: 300 * time.Millisecond,
@@ -182,6 +190,14 @@ func main() {
 		fmt.Printf("  forge code: %s\n  saved to %s — share it with students\n", display, filepath.Join(root, accessName))
 	default:
 		fmt.Printf("  forge code: %s\n", display)
+	}
+	switch trialSource {
+	case "env":
+		fmt.Println("  trial code: (from NEKODA_TRIAL_CODE)")
+	case "new":
+		fmt.Printf("  trial code: %s\n  saved to %s — share it with trial students\n", trialDisplay, filepath.Join(root, trialName))
+	default:
+		fmt.Printf("  trial code: %s\n", trialDisplay)
 	}
 
 	srv := &http.Server{
@@ -269,6 +285,52 @@ func loadAccess(root string) (norm, display, source string, err error) {
 		log.Printf("could not save forge code to %s: %v", path, writeErr)
 	}
 	return norm, display, "new", nil
+}
+
+func loadTrial(root, mainNorm string) (norm, display, source string, err error) {
+	if env := strings.TrimSpace(os.Getenv("NEKODA_TRIAL_CODE")); env != "" {
+		n := normCode(env)
+		if n == "" {
+			return "", "", "", errors.New("NEKODA_TRIAL_CODE has no letters or digits")
+		}
+		if n == mainNorm {
+			return "", "", "", errors.New("NEKODA_TRIAL_CODE must differ from the forge code")
+		}
+		return n, env, "env", nil
+	}
+	path := filepath.Join(root, trialName)
+	if b, readErr := os.ReadFile(path); readErr == nil {
+		display = strings.TrimSpace(string(b))
+		n := normCode(display)
+		if n != "" && n != mainNorm {
+			return n, display, "file", nil
+		}
+	}
+	for i := 0; i < 8; i++ {
+		display, norm, err = newCode()
+		if err != nil {
+			return "", "", "", err
+		}
+		if norm != mainNorm {
+			break
+		}
+		if i == 7 {
+			return "", "", "", errors.New("could not make a trial code that differs from the forge code")
+		}
+	}
+	if writeErr := os.WriteFile(path, []byte(display+"\n"), 0o600); writeErr != nil {
+		log.Printf("could not save trial code to %s: %v", path, writeErr)
+	}
+	return norm, display, "new", nil
+}
+
+func (f *forge) codeOK(got string) bool {
+	gotBytes := []byte(got)
+	ok := subtle.ConstantTimeCompare(gotBytes, []byte(f.code))
+	if f.trial != "" {
+		ok |= subtle.ConstantTimeCompare(gotBytes, []byte(f.trial))
+	}
+	return ok == 1
 }
 
 func newCode() (display, norm string, err error) {
@@ -421,7 +483,7 @@ func (f *forge) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	got := normCode(r.FormValue("code"))
-	if subtle.ConstantTimeCompare([]byte(got), []byte(f.code)) != 1 {
+	if !f.codeOK(got) {
 		if f.failDelay > 0 {
 			time.Sleep(f.failDelay)
 		}

@@ -189,6 +189,48 @@ func writeGame(t *testing.T, root, rel, grade, title string) {
 	}
 }
 
+func TestLoadTrialCreatesAndKeepsSeparateCode(t *testing.T) {
+	t.Setenv("NEKODA_ACCESS_CODE", "")
+	t.Setenv("NEKODA_TRIAL_CODE", "")
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, accessName), []byte("MAIN-CODE\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mainNorm, _, source, err := loadAccess(root)
+	if err != nil || source != "file" {
+		t.Fatalf("main code: %q %v", source, err)
+	}
+	trialNorm, trialDisplay, trialSource, err := loadTrial(root, mainNorm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if trialSource != "new" || trialNorm == "" || trialNorm == mainNorm {
+		t.Fatalf("new trial: %q %q %q", trialSource, trialNorm, trialDisplay)
+	}
+	saved, err := os.ReadFile(filepath.Join(root, trialName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(saved)) != trialDisplay {
+		t.Fatalf("saved trial %q", saved)
+	}
+	again, display2, source2, err := loadTrial(root, mainNorm)
+	if err != nil || source2 != "file" || again != trialNorm || display2 != trialDisplay {
+		t.Fatalf("reload trial: %q %q %q %v", source2, again, display2, err)
+	}
+
+	t.Setenv("NEKODA_TRIAL_CODE", "visit-pass")
+	envNorm, envDisplay, envSource, err := loadTrial(root, mainNorm)
+	if err != nil || envSource != "env" || envNorm != "VISITPASS" || envDisplay != "visit-pass" {
+		t.Fatalf("env trial: %q %q %q %v", envSource, envNorm, envDisplay, err)
+	}
+
+	t.Setenv("NEKODA_TRIAL_CODE", "MAIN-CODE")
+	if _, _, _, err := loadTrial(root, mainNorm); err == nil {
+		t.Fatal("trial code matching the forge code should be rejected")
+	}
+}
+
 func TestWorkshopRequiresForgeCode(t *testing.T) {
 	root := t.TempDir()
 	gameDir := filepath.Join(root, "primary", "algebra", "demo")
@@ -310,6 +352,63 @@ func TestWorkshopRequiresForgeCode(t *testing.T) {
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("session still valid after logout: %d", rec.Code)
+	}
+}
+
+func TestTrialCodeOpensWorkshop(t *testing.T) {
+	root := t.TempDir()
+	writeGame(t, root, "primary/algebra/demo/demo.html", "P2", "Demo Game")
+	f := &forge{root: root, code: normCode("main-code"), trial: normCode("trial-code")}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", f.home)
+	mux.HandleFunc("/login", f.login)
+	mux.HandleFunc("/primary/", f.games)
+
+	form := url.Values{"code": {"TRIAL code"}, "next": {"/"}}
+	req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.RemoteAddr = "192.0.2.9:1234"
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" {
+		t.Fatalf("trial login: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	var session *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == cookieName {
+			session = c
+		}
+	}
+	if session == nil {
+		t.Fatal("trial login missing session cookie")
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(session)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Demo Game") {
+		t.Fatalf("trial session portal: %d %s", rec.Code, rec.Body.String())
+	}
+
+	form.Set("code", "MAIN code")
+	req = httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.RemoteAddr = "192.0.2.10:1234"
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" {
+		t.Fatalf("main login still works: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+
+	form.Set("code", "other-code")
+	req = httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.RemoteAddr = "192.0.2.11:1234"
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "e=code") {
+		t.Fatalf("unknown code: %d %s", rec.Code, rec.Header().Get("Location"))
 	}
 }
 
