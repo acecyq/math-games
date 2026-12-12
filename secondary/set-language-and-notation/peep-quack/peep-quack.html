@@ -703,6 +703,19 @@
     color: #881337;
   }
 
+  /* Gamepad Focus Ring */
+  .gp-focus {
+    outline: 3.5px solid var(--teal) !important;
+    outline-offset: 2px;
+    box-shadow: 0 0 0 6px rgba(20, 184, 166, 0.25), 0 6px 0 #0f766e !important;
+    transform: translateY(-2px);
+  }
+  .hud-pad {
+    background: #ecfeff;
+    border-color: #06b6d4;
+    color: #0e7490;
+  }
+
   /* ==================== MODALS ==================== */
   .modal-backdrop {
     position: fixed;
@@ -797,8 +810,12 @@
           <button type="button" class="btn-secondary" onclick="openSymbolGuide()">📖 [ SYMBOL GUIDE ]</button>
           <button type="button" id="endlessToggle" class="mode-switch" onclick="toggleEndless()">❤️ 3-Heart Challenge</button>
           <button type="button" class="btn-secondary mute-btn" onclick="audio.toggle(); syncMuteUI();">🔊 Sound ON</button>
+          <span class="hud-chip hud-pad pad-status hidden">🎮 8BitDo Ready</span>
         </div>
         <button type="button" class="btn-primary" onclick="startGame()">Start Translating! →</button>
+      </div>
+      <div id="padHelpTitle" class="hidden" style="margin-top:8px;font-size:11.5px;font-weight:800;color:#0f766e;text-align:center;">
+        🎮 Gamepad: D-Pad/Stick to move • A: Select / Toggle Shade • X or Start: Check / Start • Y: Clear • Select: Symbol Guide
       </div>
     </div>
   </section>
@@ -816,6 +833,7 @@
         <span id="hudStreak" class="hud-chip hud-streak">Streak: 0</span>
         <span id="hudSolved" class="hud-chip">Solved: 0</span>
         <span id="hudHearts" class="hud-chip hud-hearts">❤️❤️❤️</span>
+        <span class="hud-chip hud-pad pad-status hidden">🎮 Pad</span>
         <button type="button" class="hud-btn highlight" onclick="openSymbolGuide()">📖 [ SYMBOL GUIDE ]</button>
         <button type="button" class="hud-btn" onclick="openActivityDrawer()">⚙️ Activities</button>
         <button type="button" class="hud-btn mute-btn" onclick="audio.toggle(); syncMuteUI();">🔊 ON</button>
@@ -904,7 +922,7 @@
         </div>
 
         <div id="shadeControls" class="shade-controls hidden">
-          <button type="button" class="btn-secondary" onclick="clearShading()">↺ Clear Shading</button>
+          <button type="button" id="btnClearShade" class="btn-secondary" onclick="clearShading()">↺ Clear Shading</button>
           <button type="button" id="btnCheckShade" class="btn-check" onclick="checkShading()">CHECK SHADING! ✓</button>
         </div>
 
@@ -1161,6 +1179,7 @@ function fxLoop(now) {
   const dt = Math.min(0.05, (now - lastFxTime) / 1000);
   lastFxTime = now;
   audio.tick();
+  pollGamepad(dt);
   if (fxParts.length > 0) {
     fxCtx.clearRect(0, 0, fxCanvas.width, fxCanvas.height);
     for (let i = fxParts.length - 1; i >= 0; i--) {
@@ -1347,30 +1366,40 @@ const vennState = {
   interactive: false,
   selectedMask: 0,
   targetMask: 0,
-  existingMask: 0, // CRITICAL FIX: bitmask of regions that geometrically exist on canvas
+  existingMask: 0,
   hoverRegion: -1,
   showDiff: false,
   box: { x: 34, y: 26, w: 452, h: 260 }
 };
 
-// Precompute the exact set of geometrically existing regions for each layout
+// Precompute the exact set of geometrically existing regions and interior anchor points for each layout
 const EXISTING_MASKS = {};
+const REGION_ANCHORS = {};
 Object.keys(VENN_LAYOUTS).forEach(name => {
   const b = vennState.box;
   const circles = VENN_LAYOUTS[name].circles;
   let exist = 0;
-  for (let wy = b.y; wy < b.y + b.h; wy += 2) {
-    for (let wx = b.x; wx < b.x + b.w; wx += 2) {
+  const best = {};
+  for (let wy = b.y + 4; wy < b.y + b.h - 4; wy += 4) {
+    for (let wx = b.x + 4; wx < b.x + b.w - 4; wx += 4) {
       let reg = 0;
+      let minClear = Math.min(wx - b.x, b.x + b.w - wx, wy - b.y, b.y + b.h - wy);
       for (let i = 0; i < circles.length; i++) {
         const c = circles[i];
-        const dx = wx - c.cx, dy = wy - c.cy;
-        if (dx * dx + dy * dy <= c.r * c.r) reg |= (1 << i);
+        const dist = Math.hypot(wx - c.cx, wy - c.cy);
+        if (dist <= c.r) reg |= (1 << i);
+        minClear = Math.min(minClear, Math.abs(dist - c.r));
       }
       exist |= (1 << reg);
+      if (!best[reg] || minClear > best[reg].clear) {
+        best[reg] = { x: wx, y: wy, clear: minClear };
+      }
     }
   }
+  // Place outside region (0) cleanly in the bottom-left corner inside ε
+  if (exist & 1) best[0] = { x: b.x + 34, y: b.y + b.h - 26, clear: 20 };
   EXISTING_MASKS[name] = exist;
+  REGION_ANCHORS[name] = best;
 });
 
 function pointRegion(x, y, layoutName) {
@@ -1475,6 +1504,26 @@ function renderVenn() {
     vennCtx.textBaseline = 'middle';
     vennCtx.fillText(vennState.labels[i] || '', c.lx, c.ly);
   });
+
+  // Draw Gamepad Target Reticle on Active Region during Interactive Shading
+  if (vennState.interactive && GP.active && vennState.hoverRegion >= 0) {
+    const pt = REGION_ANCHORS[vennState.layout] && REGION_ANCHORS[vennState.layout][vennState.hoverRegion];
+    if (pt) {
+      vennCtx.save();
+      vennCtx.beginPath();
+      vennCtx.arc(pt.x, pt.y, 13, 0, Math.PI * 2);
+      vennCtx.fillStyle = 'rgba(20, 184, 166, 0.25)';
+      vennCtx.fill();
+      vennCtx.strokeStyle = '#0f766e';
+      vennCtx.lineWidth = 3;
+      vennCtx.stroke();
+      vennCtx.beginPath();
+      vennCtx.arc(pt.x, pt.y, 4, 0, Math.PI * 2);
+      vennCtx.fillStyle = '#f59e0b';
+      vennCtx.fill();
+      vennCtx.restore();
+    }
+  }
 }
 
 function canvasPos(e) {
@@ -1487,6 +1536,8 @@ function canvasPos(e) {
 
 vennCanvas.addEventListener('pointermove', e => {
   if (!vennState.interactive) return;
+  GP.active = false;
+  GP.shadeZone = 'venn';
   const p = canvasPos(e);
   const reg = pointRegion(p.x, p.y, vennState.layout);
   if (reg !== vennState.hoverRegion) {
@@ -2038,16 +2089,19 @@ function loadQuestion() {
     optionsGrid.classList.add('hidden');
     document.getElementById('btnCheckShade').disabled = false;
 
+    GP.shadeZone = 'venn';
+    GP.lastRegion = -1;
     vennState.layout = q.layout;
     vennState.labels = q.labels;
     vennState.existingMask = EXISTING_MASKS[q.layout];
     vennState.interactive = true;
     vennState.selectedMask = 0;
     vennState.targetMask = maskFromPred(q.layout, q.pred);
-    vennState.hoverRegion = -1;
+    vennState.hoverRegion = GP.active ? firstExistingRegion(q.layout) : -1;
     vennState.showDiff = false;
     vennCanvas.classList.add('interactive');
     renderVenn();
+    if (GP.active) syncGamepadFocus();
   } else {
     shadeControls.classList.add('hidden');
     optionsGrid.classList.remove('hidden');
@@ -2079,6 +2133,8 @@ function loadQuestion() {
     optionsGrid.querySelectorAll('.opt-card').forEach(btn => {
       btn.addEventListener('click', () => handleChoice(btn, btn.dataset.opt));
     });
+    GP.optIdx = 0;
+    if (GP.active) syncGamepadFocus();
   }
 }
 
@@ -2144,6 +2200,7 @@ function resolveResult(ok) {
     setTimeout(showGameOver, 1300);
   } else {
     document.getElementById('btnNext').classList.remove('hidden');
+    if (GP.active) syncGamepadFocus();
   }
 }
 
@@ -2175,7 +2232,298 @@ function showGameOver() {
 }
 
 /* =====================================================================
-   8. UI PILLS, MODALS & INITIALIZATION
+   8. 8BITDO & STANDARD GAMEPAD CONTROLLER SUPPORT
+   ===================================================================== */
+const GP = {
+  connected: false,
+  active: false,
+  prevBtns: {},
+  navCooldown: 0,
+  optIdx: 0,
+  shadeZone: 'venn',
+  lastRegion: -1
+};
+
+function firstExistingRegion(layoutName) {
+  const exist = EXISTING_MASKS[layoutName] || 1;
+  for (let r = 1; r < 8; r++) if (exist & (1 << r)) return r;
+  return 0;
+}
+
+function existingRegionList(layoutName) {
+  const exist = EXISTING_MASKS[layoutName] || 1;
+  const anchors = REGION_ANCHORS[layoutName] || {};
+  const list = [];
+  for (let r = 0; r < 8; r++) {
+    if ((exist & (1 << r)) && anchors[r]) list.push({ r, x: anchors[r].x, y: anchors[r].y });
+  }
+  // Sort left-to-right, top-to-bottom for intuitive D-Pad stepping
+  list.sort((a, b) => (a.x - b.x) || (a.y - b.y));
+  return list;
+}
+
+function moveVennRegion(dx, dy) {
+  const list = existingRegionList(vennState.layout);
+  if (!list.length) return;
+  const curIdx = list.findIndex(item => item.r === vennState.hoverRegion);
+  if (curIdx < 0) {
+    vennState.hoverRegion = list[0].r;
+    audio.click();
+    renderVenn();
+    return;
+  }
+  const cur = list[curIdx];
+  // Pick the best directional neighbor in (dx, dy) direction
+  let best = null, bestScore = Infinity;
+  for (const cand of list) {
+    if (cand.r === cur.r) continue;
+    const vx = cand.x - cur.x, vy = cand.y - cur.y;
+    const dot = vx * dx + vy * dy;
+    if (dot <= 12) continue;
+    const perp = Math.abs(vx * dy - vy * dx);
+    const score = dot + perp * 2.2;
+    if (score < bestScore) { bestScore = score; best = cand; }
+  }
+  if (best) {
+    vennState.hoverRegion = best.r;
+  } else if (dy > 0) {
+    // Pressing Down past the bottom Venn regions moves focus to CHECK SHADING!
+    GP.lastRegion = cur.r;
+    GP.shadeZone = 'check';
+    vennState.hoverRegion = -1;
+    audio.click();
+    renderVenn();
+    syncGamepadFocus();
+    return;
+  } else {
+    // Wrap around cleanly so every region is reachable with Left/Right alone
+    const step = (dx > 0 || dy > 0) ? 1 : -1;
+    vennState.hoverRegion = list[(curIdx + step + list.length) % list.length].r;
+  }
+  audio.click();
+  renderVenn();
+}
+
+function syncPadUI() {
+  document.querySelectorAll('.pad-status').forEach(el => el.classList.toggle('hidden', !GP.connected));
+  const help = document.getElementById('padHelpTitle');
+  if (help) help.classList.toggle('hidden', !GP.connected);
+}
+
+function syncGamepadFocus() {
+  document.querySelectorAll('.gp-focus').forEach(el => el.classList.remove('gp-focus'));
+  if (!GP.active) return;
+  if (!document.getElementById('titleScreen').classList.contains('hidden')) {
+    const activeTier = document.querySelector(`#tierGrid .tier-btn[data-tier="${G.tier}"]`);
+    if (activeTier) activeTier.classList.add('gp-focus');
+    return;
+  }
+  if (!G.answered && G.currentQ && G.currentQ.act === 'shade') {
+    if (GP.shadeZone === 'check') {
+      document.getElementById('btnCheckShade').classList.add('gp-focus');
+    } else if (GP.shadeZone === 'clear') {
+      document.getElementById('btnClearShade').classList.add('gp-focus');
+    }
+  } else if (!G.answered && G.currentQ && G.currentQ.act !== 'shade') {
+    const cards = document.querySelectorAll('#optionsGrid .opt-card');
+    if (cards.length) {
+      GP.optIdx = ((GP.optIdx % cards.length) + cards.length) % cards.length;
+      cards[GP.optIdx].classList.add('gp-focus');
+    }
+  } else if (G.answered && !document.getElementById('btnNext').classList.contains('hidden')) {
+    document.getElementById('btnNext').classList.add('gp-focus');
+  }
+}
+
+function readHatSwitch(val) {
+  // Chrome D-Input POV Hat Switch mapping (used by some 8BitDo modes on macOS/Windows)
+  if (typeof val !== 'number' || val > 1.2 || val < -1.2) return { x: 0, y: 0 };
+  const idx = Math.round((val + 1) * 3.5);
+  const dirs = [
+    { x: 0, y: -1 }, { x: 1, y: -1 }, { x: 1, y: 0 }, { x: 1, y: 1 },
+    { x: 0, y: 1 }, { x: -1, y: 1 }, { x: -1, y: 0 }, { x: -1, y: -1 }
+  ];
+  return dirs[idx] || { x: 0, y: 0 };
+}
+
+function pollGamepad(dt) {
+  if (!navigator.getGamepads) return;
+  const pads = navigator.getGamepads();
+  let pad = null;
+  for (let i = 0; i < pads.length; i++) {
+    if (pads[i] && pads[i].connected) { pad = pads[i]; break; }
+  }
+  if (!!pad !== GP.connected) {
+    GP.connected = !!pad;
+    syncPadUI();
+  }
+  if (!pad) return;
+
+  GP.navCooldown = Math.max(0, GP.navCooldown - dt);
+
+  const btnDown = idx => !!(pad.buttons[idx] && (pad.buttons[idx].pressed || pad.buttons[idx].value > 0.5));
+  const justPressed = idx => {
+    const now = btnDown(idx);
+    const prev = !!GP.prevBtns[idx];
+    GP.prevBtns[idx] = now;
+    return now && !prev;
+  };
+
+  // Directional input: D-Pad buttons (12..15) + Left Stick (axes 0,1) + D-Input Hat (axes 9)
+  let dx = (btnDown(15) ? 1 : 0) - (btnDown(14) ? 1 : 0);
+  let dy = (btnDown(13) ? 1 : 0) - (btnDown(12) ? 1 : 0);
+  if (!dx && !dy && pad.axes && pad.axes.length >= 2) {
+    if (pad.axes[0] > 0.5) dx = 1; else if (pad.axes[0] < -0.5) dx = -1;
+    if (pad.axes[1] > 0.5) dy = 1; else if (pad.axes[1] < -0.5) dy = -1;
+  }
+  if (!dx && !dy && pad.axes && pad.axes.length >= 10) {
+    const hat = readHatSwitch(pad.axes[9]);
+    dx = hat.x; dy = hat.y;
+  }
+
+  const pA = justPressed(0);
+  const pB = justPressed(1);
+  const pX = justPressed(2);
+  const pY = justPressed(3);
+  const pL = justPressed(4);
+  const pR = justPressed(5);
+  const pSelect = justPressed(8);
+  const pStart = justPressed(9);
+
+  if (dx || dy || pA || pB || pX || pY || pL || pR || pSelect || pStart) {
+    if (!GP.active) {
+      GP.active = true;
+      if (vennState.interactive && vennState.hoverRegion < 0) {
+        vennState.hoverRegion = firstExistingRegion(vennState.layout);
+        renderVenn();
+      }
+      syncGamepadFocus();
+    }
+    audio.resume();
+  }
+
+  // Handle Open Modals First
+  if (!document.getElementById('symbolModal').classList.contains('hidden')) {
+    if (pB || pSelect || pA) closeSymbolGuide();
+    return;
+  }
+  if (!document.getElementById('drawerModal').classList.contains('hidden')) {
+    if (pB || pStart) closeActivityDrawer();
+    return;
+  }
+  if (!document.getElementById('overModal').classList.contains('hidden')) {
+    if (pA || pStart) startGame();
+    else if (pB) returnToTitle();
+    return;
+  }
+
+  // Title Screen Controls
+  if (!document.getElementById('titleScreen').classList.contains('hidden')) {
+    if ((dx !== 0 || dy !== 0) && GP.navCooldown <= 0) {
+      const step = dx !== 0 ? dx : dy;
+      G.tier = ((G.tier - 1 + step + 5) % 5) + 1;
+      document.querySelectorAll('#tierGrid .tier-btn').forEach(b => b.classList.toggle('active', Number(b.dataset.tier) === G.tier));
+      audio.click();
+      syncGamepadFocus();
+      GP.navCooldown = 0.2;
+    }
+    if (pA || pStart) startGame();
+    else if (pX) toggleEndless();
+    else if (pY || pSelect) openSymbolGuide();
+    return;
+  }
+
+  // Active Game Screen Controls
+  if (pSelect) { openSymbolGuide(); return; }
+
+  if (G.answered) {
+    if ((pA || pStart) && !document.getElementById('btnNext').classList.contains('hidden')) {
+      nextQuestion();
+    }
+    return;
+  }
+
+  if (G.currentQ && G.currentQ.act === 'shade') {
+    // Interactive Venn Shading: handle bottom button bar ('check' / 'clear') vs 'venn' regions
+    if (GP.shadeZone === 'check' || GP.shadeZone === 'clear') {
+      if (dy < 0 && GP.navCooldown <= 0) {
+        // Pressing Up returns cursor to the Venn diagram
+        GP.shadeZone = 'venn';
+        vennState.hoverRegion = GP.lastRegion >= 0 ? GP.lastRegion : firstExistingRegion(vennState.layout);
+        audio.click();
+        syncGamepadFocus();
+        renderVenn();
+        GP.navCooldown = 0.19;
+      } else if ((dx !== 0 && GP.navCooldown <= 0) || pL || pR) {
+        GP.shadeZone = GP.shadeZone === 'check' ? 'clear' : 'check';
+        audio.click();
+        syncGamepadFocus();
+        GP.navCooldown = 0.19;
+      }
+      if (pA || pStart) {
+        if (GP.shadeZone === 'check') checkShading();
+        else clearShading();
+      } else if (pX) {
+        checkShading();
+      } else if (pY) {
+        clearShading();
+      }
+      return;
+    }
+
+    if ((dx !== 0 || dy !== 0) && GP.navCooldown <= 0) {
+      moveVennRegion(dx, dy);
+      GP.navCooldown = 0.19;
+    } else if (pL) {
+      moveVennRegion(-1, 0);
+    } else if (pR) {
+      moveVennRegion(1, 0);
+    }
+    if (pA) {
+      if (vennState.hoverRegion < 0) vennState.hoverRegion = firstExistingRegion(vennState.layout);
+      if (vennState.hoverRegion >= 0 && (vennState.existingMask & (1 << vennState.hoverRegion))) {
+        vennState.selectedMask ^= (1 << vennState.hoverRegion);
+        audio.plop();
+        renderVenn();
+      }
+    } else if (pX || pStart) {
+      checkShading();
+    } else if (pY) {
+      clearShading();
+    }
+  } else {
+    // Multiple Choice Options
+    const cards = document.querySelectorAll('#optionsGrid .opt-card');
+    if (!cards.length) return;
+    const isSingle = document.getElementById('optionsGrid').classList.contains('single-col');
+    if ((dx !== 0 || dy !== 0) && GP.navCooldown <= 0) {
+      let step = 0;
+      if (isSingle) step = dy !== 0 ? dy : dx;
+      else step = dx !== 0 ? dx : dy * 2;
+      GP.optIdx = ((GP.optIdx + step) % cards.length + cards.length) % cards.length;
+      audio.click();
+      syncGamepadFocus();
+      GP.navCooldown = 0.2;
+    } else if (pL) {
+      GP.optIdx = (GP.optIdx - 1 + cards.length) % cards.length;
+      audio.click();
+      syncGamepadFocus();
+    } else if (pR) {
+      GP.optIdx = (GP.optIdx + 1) % cards.length;
+      audio.click();
+      syncGamepadFocus();
+    }
+    if (pA || pStart) {
+      if (cards[GP.optIdx]) cards[GP.optIdx].click();
+    }
+  }
+}
+
+window.addEventListener('gamepadconnected', () => { GP.connected = true; syncPadUI(); });
+window.addEventListener('gamepaddisconnected', () => { GP.connected = false; GP.active = false; syncPadUI(); syncGamepadFocus(); });
+
+/* =====================================================================
+   9. UI PILLS, MODALS & INITIALIZATION
    ===================================================================== */
 function toggleEndless() {
   audio.click();
