@@ -39,7 +39,7 @@
 </style>
 </head>
 <body>
-<canvas id="game" width="1280" height="800" aria-label="Convoy Bridge: BODMAS Canyon Rush. Primary 5 order of operations, plus secondary indices with negative numbers, and a harder secondary level that adds fractions. Choose a difficulty, then pick the bridge deck that matches the expression."></canvas>
+<canvas id="game" width="1280" height="800" aria-label="Convoy Bridge: BODMAS Canyon Rush. Primary 5 order of operations, plus secondary indices with negative numbers, fractions, and nested real-number combined operations. Choose a difficulty, then pick the bridge deck that matches the expression."></canvas>
 <div id="live" class="sr" aria-live="polite"></div>
 <script>
 'use strict';
@@ -49,9 +49,9 @@ const VH = 800;
 const FONT = '"Avenir Next", "Trebuchet MS", "Segoe UI", sans-serif';
 const SAVE_KEY = 'convoy-bridge-bodmas-v1';
 const RACE_TO = 6;
-const LIMIT = { easy: 18, medium: 13, hard: 9.5, extreme: 7.2, indices: 16, fractions: 15 };
-const TIER_BONUS = { easy: 0, medium: 50, hard: 100, extreme: 140, indices: 180, fractions: 240 };
-const DIFF_ORDER = ['easy', 'medium', 'hard', 'extreme', 'indices', 'fractions'];
+const LIMIT = { easy: 18, medium: 13, hard: 9.5, extreme: 7.2, indices: 16, fractions: 15, combined: 14 };
+const TIER_BONUS = { easy: 0, medium: 50, hard: 100, extreme: 140, indices: 180, fractions: 240, combined: 280 };
+const DIFF_ORDER = ['easy', 'medium', 'hard', 'extreme', 'indices', 'fractions', 'combined'];
 const REDUCE = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const PILOTS = [
@@ -101,6 +101,12 @@ const DIFF_META = {
     short: 'FRACTIONS · SEC 2',
     role: 'Exponents, negatives, and fractions',
     blurb: 'Secondary 1–2, one level harder. Indices and negative numbers stay in play, and fractions join them. Divide by flipping the second fraction. A minus outside a square stays negative: −(1/2)²\u00A0=\u00A0−1/4, but (−1/2)²\u00A0=\u00A01/4.'
+  },
+  combined: {
+    name: 'COMBINED',
+    short: 'COMBINED · SEC 1',
+    role: 'Nested BODMAS with negatives',
+    blurb: 'Secondary 1 Real Numbers. Long nested spans like worksheet combined operations: brackets first, then indices, then × and ÷ left to right, then + and −. Negatives, powers, and fractions all mix. Correct streaks still pay 2× then 3×.'
   }
 };
 const MODE_META = {
@@ -127,8 +133,8 @@ const G = {
   overReason: '',
   pointer: { x: -1, y: -1 },
   best: {
-    solo: { easy: 0, medium: 0, hard: 0, extreme: 0, indices: 0, fractions: 0 },
-    coop: { easy: 0, medium: 0, hard: 0, extreme: 0, indices: 0, fractions: 0 }
+    solo: { easy: 0, medium: 0, hard: 0, extreme: 0, indices: 0, fractions: 0, combined: 0 },
+    coop: { easy: 0, medium: 0, hard: 0, extreme: 0, indices: 0, fractions: 0, combined: 0 }
   }
 };
 
@@ -913,22 +919,35 @@ function hasFrac(node) {
   if (node.t === 'neg') return hasFrac(node.a);
   return hasFrac(node.a) || hasFrac(node.b);
 }
-function leavesSec(node, integersOnly) {
+function leavesSec(node, mode) {
   if (!node) return false;
+  const integersOnly = mode === 'indices';
+  const maxAbs = mode === 'combined' ? 42 : 12;
+  const maxDen = mode === 'combined' ? 12 : 8;
   if (node.t === 'n') {
     const v = node.v;
     if (v.n === 0) return false;
+    if (mode === 'combined') {
+      if (v.d === 1) return Math.abs(v.n) <= maxAbs;
+      return v.d <= maxDen && Math.abs(v.n) <= 16;
+    }
     if (integersOnly || v.d === 1) return v.d === 1 && Math.abs(v.n) <= 12;
     return v.d <= 8 && Math.abs(v.n) <= 12;
   }
-  if (node.t === 'neg') return leavesSec(node.a, integersOnly);
+  if (node.t === 'neg') return leavesSec(node.a, mode);
   if (node.t === '^') {
     if (!node.b || node.b.t !== 'n' || node.b.v.d !== 1) return false;
     const e = node.b.v.n;
     if (e < 2 || e > 3) return false;
-    return leavesSec(node.a, integersOnly);
+    return leavesSec(node.a, mode);
   }
-  return leavesSec(node.a, integersOnly) && leavesSec(node.b, integersOnly);
+  return leavesSec(node.a, mode) && leavesSec(node.b, mode);
+}
+
+function bracketCount(tokens) {
+  let n = 0;
+  for (let i = 0; i < tokens.length; i++) if (tokens[i] === '(') n++;
+  return n;
 }
 
 function paintSec(tokens) {
@@ -1006,14 +1025,18 @@ function acceptSec(tokens, answer, tip, steps, traps, mode) {
     const node = parseSec(tokens);
     const got = evalSec(node, mode === 'indices');
     if (!got || !rEq(got, answer)) return null;
-    if (!leavesSec(node, mode === 'indices')) return null;
+    if (!leavesSec(node, mode)) return null;
     if (mode === 'indices' && !(hasPow(node) || hasNeg(node) || answer.n < 0)) return null;
     if (mode === 'fractions' && !hasFrac(node)) return null;
+    if (mode === 'combined' && !(hasNeg(node) || answer.n < 0)) return null;
+    if (mode === 'combined' && bracketCount(tokens) < 1 && !hasPow(node)) return null;
+    if (mode === 'combined' && answer.n === 0) return null;
     if (mode === 'indices' && answer.d !== 1) return null;
-    const maxNum = mode === 'indices' ? 96 : 48;
+    const maxNum = mode === 'indices' ? 96 : mode === 'combined' ? 160 : 48;
+    const maxLen = mode === 'combined' ? 58 : 46;
     if (answer.d > 16 || Math.abs(answer.n) > maxNum) return null;
     const text = paintSec(tokens);
-    if (!text || text.length > 46) return null;
+    if (!text || text.length > maxLen) return null;
     const used = new Set([rKey(answer)]);
     const options = [{ value: rFmt(answer), speech: speakRat(answer), correct: true }];
     function push(raw) {
@@ -1063,6 +1086,11 @@ function qFrac(tokens, tip, steps, traps) {
   const answer = valueOf(tokens, false);
   if (!answer) return null;
   return acceptSec(tokens, answer, tip, steps, traps, 'fractions');
+}
+function qComb(tokens, tip, steps, traps) {
+  const answer = valueOf(tokens, false);
+  if (!answer) return null;
+  return acceptSec(tokens, answer, tip, steps, traps, 'combined');
 }
 
 function binStep(a, op, b) {
@@ -1689,6 +1717,360 @@ function genFracCombo() {
   );
 }
 
+function genCombInnerMul() {
+  const form = rnd(0, 3);
+  if (form === 0) {
+    const a = rnd(5, 12);
+    const b = rnd(2, 6);
+    const c = rnd(2, 6);
+    const d = rnd(2, 7);
+    const e = pick([2, 4, 2, 4, 5]);
+    const inner = -c + (-d);
+    if (inner === 0 || (-b * inner) % e !== 0) return null;
+    const tokens = [a, '−', b, '×', '(', 'neg', c, '+', '(', 'neg', d, ')', ')', '÷', '(', 'neg', e, ')'];
+    const answer = valueOf(tokens, false);
+    const ltr = valueOf(['(', a, '−', b, ')', '×', '(', 'neg', c, '+', '(', 'neg', d, ')', ')', '÷', '(', 'neg', e, ')'], false);
+    if (!answer || !changed(answer, ltr)) return null;
+    const mid = rDiv(rMul(rInt(b), rInt(inner)), rInt(-e));
+    return qComb(tokens,
+      'Brackets first: −' + c + ' + (−' + d + ') = ' + fmtInt(inner) + '. Then × and ÷ left to right before subtracting from ' + a + '.',
+      '−' + c + ' + (−' + d + ') = ' + fmtInt(inner) + ', ' + b + ' × (' + fmtInt(inner) + ') ÷ (−' + e + ') = ' + rFmt(mid) + ', then ' + a + ' − ' + rFmt(mid) + ' = ' + rFmt(answer),
+      [ltr, mid, rAdd(rInt(a), mid), rInt(inner)]
+    );
+  }
+  if (form === 1) {
+    const a = rnd(2, 8);
+    const b = rnd(8, 18);
+    const c = pick([2, 3, 4, 6]);
+    if (b % c !== 0) return null;
+    const quot = -(b / c);
+    const tokens = ['neg', a, '+', '(', '(', 'neg', b, ')', '÷', c, ')', '^', 2];
+    const answer = valueOf(tokens, false);
+    const unsquared = valueOf(['neg', a, '+', '(', 'neg', b, ')', '÷', c], false);
+    if (!answer || !changed(answer, unsquared)) return null;
+    return qComb(tokens,
+      'Brackets and the power come before adding. (−' + b + ') ÷ ' + c + ' = ' + fmtInt(quot) + ', then (' + fmtInt(quot) + ')² = ' + (quot * quot) + ', so −' + a + ' + ' + (quot * quot) + ' = ' + rFmt(answer) + '!',
+      '(−' + b + ') ÷ ' + c + ' = ' + fmtInt(quot) + ', (' + fmtInt(quot) + ')² = ' + (quot * quot) + ', −' + a + ' + ' + (quot * quot) + ' = ' + rFmt(answer),
+      [unsquared, rInt(quot * quot), rInt(-a - quot * quot), rInt(-quot * quot)]
+    );
+  }
+  if (form === 2) {
+    const a = rnd(4, 12);
+    const b = rnd(6, 16);
+    const c = rnd(2, 6);
+    const tokens = ['(', 'neg', a, ')', '+', '(', 'neg', b, ')', '×', '(', 'neg', c, ')'];
+    const answer = valueOf(tokens, false);
+    const ltr = valueOf(['(', '(', 'neg', a, ')', '+', '(', 'neg', b, ')', ')', '×', '(', 'neg', c, ')'], false);
+    if (!answer || !changed(answer, ltr)) return null;
+    return qComb(tokens,
+      'Multiply BEFORE you add. (−' + b + ') × (−' + c + ') = ' + (b * c) + ', then −' + a + ' + ' + (b * c) + ' = ' + rFmt(answer) + '!',
+      '(−' + b + ') × (−' + c + ') = ' + (b * c) + ', −' + a + ' + ' + (b * c) + ' = ' + rFmt(answer),
+      [ltr, rInt(-(a + b) * c), rInt(-a - b * c), rInt(a + b * c)]
+    );
+  }
+  const a = rnd(2, 6);
+  const b = rnd(6, 16);
+  const c = pick([2, 3, 4]);
+  if ((-b / c) % 1 !== 0 && b % c !== 0) return null;
+  if (b % c !== 0) return null;
+  const inner = -(b / c);
+  const cube = inner * inner * inner;
+  const d = rnd(4, 12);
+  const tokens = [a, '−', '(', b, '÷', '(', 'neg', c, ')', ')', '^', 3, '−', '(', 'neg', d, ')'];
+  const answer = valueOf(tokens, false);
+  const noCube = valueOf([a, '−', '(', b, '÷', '(', 'neg', c, ')', ')', '−', '(', 'neg', d, ')'], false);
+  if (!answer || !changed(answer, noCube) || Math.abs(cube) > 120) return null;
+  return qComb(tokens,
+    'Brackets first: ' + b + ' ÷ (−' + c + ') = ' + fmtInt(inner) + '. Cube keeps the sign: (' + fmtInt(inner) + ')³ = ' + fmtInt(cube) + '. Then ' + a + ' − (' + fmtInt(cube) + ') − (−' + d + ').',
+    b + ' ÷ (−' + c + ') = ' + fmtInt(inner) + ', (' + fmtInt(inner) + ')³ = ' + fmtInt(cube) + ', ' + a + ' − (' + fmtInt(cube) + ') + ' + d + ' = ' + rFmt(answer),
+    [noCube, rInt(a - cube - d), rInt(cube), rInt(inner)]
+  );
+}
+
+function genCombMultiBracket() {
+  const form = rnd(0, 3);
+  if (form === 0) {
+    const a = rnd(10, 20);
+    const b = rnd(3, 9);
+    const c = rnd(2, 8);
+    const d = rnd(3, 10);
+    const e = rnd(6, 14);
+    const f = rnd(2, 6);
+    const left = a + (-b);
+    const mid = -c + (-d);
+    const right = -e - (-f);
+    const tokens = ['(', a, '+', '(', 'neg', b, ')', ')', '+', '(', 'neg', c, '+', '(', 'neg', d, ')', ')', '×', '(', 'neg', e, '−', '(', 'neg', f, ')', ')'];
+    const answer = valueOf(tokens, false);
+    const ltr = valueOf(['(', '(', a, '+', '(', 'neg', b, ')', ')', '+', '(', 'neg', c, '+', '(', 'neg', d, ')', ')', ')', '×', '(', 'neg', e, '−', '(', 'neg', f, ')', ')'], false);
+    if (!answer || !changed(answer, ltr) || Math.abs(answer.n) > 160) return null;
+    return qComb(tokens,
+      'Finish every bracket, then multiply before the final add. (' + a + ' + (−' + b + ')) = ' + left + ', (−' + c + ' + (−' + d + ')) = ' + mid + ', (−' + e + ' − (−' + f + ')) = ' + right + ', then ' + mid + ' × ' + right + ' before adding ' + left + '.',
+      '(' + a + '+(−' + b + '))=' + left + ', (−' + c + '+(−' + d + '))=' + mid + ', (−' + e + '−(−' + f + '))=' + right + ', ' + mid + '×' + right + '=' + (mid * right) + ', ' + left + '+' + (mid * right) + '=' + rFmt(answer),
+      [ltr, rInt(left + mid + right), rInt(mid * right), rInt(left)]
+    );
+  }
+  if (form === 1) {
+    const a = rnd(8, 20);
+    const b = rnd(2, 5);
+    const c = pick([2, 4, 5]);
+    const d = rnd(2, 4);
+    const e = pick([2, 4, 5]);
+    if (-c + d === 0) return null;
+    const tokens = [a, '×', '(', 'neg', b, ')', '÷', '(', 'neg', c, '+', d, ')', '÷', '(', 'neg', e, ')'];
+    const answer = valueOf(tokens, false);
+    const early = valueOf(['(', a, '×', '(', 'neg', b, ')', '÷', '(', 'neg', c, '+', d, ')', ')', '÷', '(', 'neg', e, ')'], false);
+    if (!answer || answer.d !== 1) return null;
+    return qComb(tokens,
+      'Brackets first, then × and ÷ strictly LEFT to RIGHT. (−' + c + ' + ' + d + ') = ' + (-c + d) + ', then work along the chain.',
+      a + ' × (−' + b + ') = ' + fmtInt(-a * b) + ', ÷ (' + fmtInt(-c + d) + '), ÷ (−' + e + ') = ' + rFmt(answer),
+      [early, rInt(-a * b), rInt((-a * b) / (-c + d)), rInt(a)]
+    );
+  }
+  if (form === 2) {
+    const a = rnd(2, 5);
+    const b = pick([2, 4]);
+    const c = rnd(6, 12);
+    const d = rnd(4, 9);
+    const tokens = ['(', 'neg', a, ')', '^', 3, '÷', b, '^', 2, '×', '(', 'neg', c, '−', '(', 'neg', d, ')', ')', '^', 3];
+    const answer = valueOf(tokens, false);
+    if (!answer || Math.abs(answer.n) > 160 || answer.d !== 1) return null;
+    const inner = -c - (-d);
+    if (inner === 0) return null;
+    return qComb(tokens,
+      'Powers first on each piece, then × and ÷ left to right. (−' + a + ')³ = ' + fmtInt(-(a * a * a)) + ', ' + b + '² = ' + (b * b) + ', (−' + c + ' − (−' + d + ')) = ' + inner + '.',
+      '(−' + a + ')³ ÷ ' + b + '² × (' + inner + ')³ = ' + rFmt(answer),
+      [rInt(-(a * a * a)), rInt(inner), rInt(inner * inner * inner), rInt(a * a * a)]
+    );
+  }
+  const a = rnd(3, 8);
+  const b = rnd(4, 9);
+  const c = rnd(2, 5);
+  const d = rnd(2, 6);
+  const e = pick([2, 3, 4, 6]);
+  if ((36 + (-c) * d) % 1 !== 0) return null;
+  const tokens = [a, '×', '(', 'neg', b, ')', '+', '(', 36, '+', '(', 'neg', c, ')', '×', d, ')', '−', '(', 'neg', e, ')'];
+  const answer = valueOf(tokens, false);
+  const ltr = valueOf(['(', a, '×', '(', 'neg', b, ')', '+', 36, '+', '(', 'neg', c, ')', ')', '×', d, '−', '(', 'neg', e, ')'], false);
+  if (!answer || !changed(answer, ltr)) return null;
+  const bracket = 36 + (-c) * d;
+  return qComb(tokens,
+    'Inside the brackets, multiply before you add. Then finish × before the outer + and −. (36 + (−' + c + ') × ' + d + ') = ' + bracket + '.',
+    a + ' × (−' + b + ') = ' + fmtInt(-a * b) + ', bracket = ' + bracket + ', then ' + rFmt(answer),
+    [ltr, rInt(bracket), rInt(-a * b), rInt(-a * b + 36 - c * d + e)]
+  );
+}
+
+function genCombNested() {
+  const form = rnd(0, 3);
+  if (form === 0) {
+    const a = rnd(12, 24);
+    const k = rnd(2, 5);
+    const sq = pick([4, 9, 16, 25, 36]);
+    const base = Math.round(Math.sqrt(sq));
+    const d = rnd(2, 8);
+    const e = rnd(2, 5);
+    const tokens = [a, '−', k, '×', '(', base, '^', 2, '−', d, '+', e, '×', '(', 'neg', 3, ')', ')'];
+    const answer = valueOf(tokens, false);
+    const ltr = valueOf(['(', a, '−', k, ')', '×', '(', base, '^', 2, '−', d, '+', e, '×', '(', 'neg', 3, ')', ')'], false);
+    if (!answer || !changed(answer, ltr)) return null;
+    const inner = sq - d + e * (-3);
+    return qComb(tokens,
+      'Inside the brackets: power, then ×, then + and − left to right. ' + base + '² = ' + sq + ', ' + e + ' × (−3) = ' + fmtInt(-3 * e) + ', so the bracket is ' + inner + '. Then multiply by ' + k + ' before subtracting from ' + a + '.',
+      base + '²=' + sq + ', ' + e + '×(−3)=' + fmtInt(-3 * e) + ', bracket=' + inner + ', ' + a + '−' + k + '×' + inner + '=' + rFmt(answer),
+      [ltr, rInt(inner), rInt(a - k * (sq - d) + e * (-3)), rInt(sq)]
+    );
+  }
+  if (form === 1) {
+    const a = rnd(20, 48);
+    const b = rnd(9, 24);
+    const c = pick([2, 3, 4, 6]);
+    if (b % c !== 0) return null;
+    const d = rnd(2, 5);
+    const e = rnd(6, 16);
+    const tokens = ['neg', a, '−', b, '÷', c, '×', '(', 'neg', d, ')', '+', e];
+    const answer = valueOf(tokens, false);
+    const grouped = valueOf(['neg', a, '−', '(', b, '÷', c, '×', '(', 'neg', d, ')', '+', e, ')'], false);
+    if (!answer || !changed(answer, grouped)) return null;
+    const mid = (b / c) * (-d);
+    return qComb(tokens,
+      '× and ÷ before + and −, and work LEFT to RIGHT. ' + b + ' ÷ ' + c + ' = ' + (b / c) + ', then × (−' + d + ') = ' + fmtInt(mid) + '.',
+      b + '÷' + c + '=' + (b / c) + ', ×(−' + d + ')=' + fmtInt(mid) + ', −' + a + '−(' + fmtInt(mid) + ')+' + e + '=' + rFmt(answer),
+      [grouped, rInt(mid), rInt(-a - b / c + d + e), rInt(-a)]
+    );
+  }
+  if (form === 2) {
+    const a = rnd(6, 14);
+    const b = rnd(2, 5);
+    const c = rnd(8, 18);
+    const d = pick([2, 4, 3]);
+    if (c % d !== 0) return null;
+    const tokens = ['neg', a, '+', b, '×', '(', '(', 'neg', c, ')', '÷', d, ')', '^', 2];
+    const answer = valueOf(tokens, false);
+    const noPow = valueOf(['neg', a, '+', b, '×', '(', 'neg', c, ')', '÷', d], false);
+    if (!answer || !changed(answer, noPow)) return null;
+    const quot = -(c / d);
+    const sq = quot * quot;
+    return qComb(tokens,
+      'Brackets first, then the power on that result, then multiply before adding. (−' + c + ') ÷ ' + d + ' = ' + fmtInt(quot) + ', (' + fmtInt(quot) + ')² = ' + sq + '.',
+      '(−' + c + ')÷' + d + '=' + fmtInt(quot) + ', ²=' + sq + ', −' + a + '+' + b + '×' + sq + '=' + rFmt(answer),
+      [noPow, rInt(sq), rInt(-a + b * quot), rInt(-a + sq)]
+    );
+  }
+  const a = rnd(12, 24);
+  const b = rnd(3, 6);
+  const c = rnd(2, 5);
+  const tokens = [a, '−', '(', 'neg', b, ')', '×', '(', '(', 'neg', 2, ')', '^', 3, '−', c, '^', 2, ')'];
+  const answer = valueOf(tokens, false);
+  const ltr = valueOf(['(', a, '−', '(', 'neg', b, ')', ')', '×', '(', '(', 'neg', 2, ')', '^', 3, '−', c, '^', 2, ')'], false);
+  if (!answer || !changed(answer, ltr)) return null;
+  const inner = -8 - (c * c);
+  const prod = (-b) * inner;
+  return qComb(tokens,
+    'Powers inside the brackets first: (−2)³ = −8 and ' + c + '² = ' + (c * c) + ', so the bracket is ' + inner + '. Multiply before the outer subtraction: (−' + b + ') × (' + inner + ') = ' + prod + '.',
+    '(−2)³ − ' + c + '² = ' + inner + ', (−' + b + ') × (' + inner + ') = ' + prod + ', ' + a + ' − (' + prod + ') = ' + rFmt(answer),
+    [ltr, rInt(inner), rInt(a - prod), rInt(-8)]
+  );
+}
+
+function genCombFracNest() {
+  const form = rnd(0, 4);
+  if (form === 0) {
+    const parts = familyFracs(3);
+    const p = parts[0];
+    const q = parts[1];
+    const r = pick([frac(1, 9), frac(1, 6), frac(1, 8), frac(2, 9)]);
+    const s = parts[2];
+    const tokens = [p, '−', q, '÷', r, '+', '(', 'neg', s, ')'];
+    const answer = valueOf(tokens, false);
+    const ltr = valueOf(['(', p, '−', q, ')', '÷', r, '+', '(', 'neg', s, ')'], false);
+    if (!answer || !changed(answer, ltr)) return null;
+    return qComb(tokens,
+      'Divide BEFORE + and −, and flip the fraction you divide by. Work the remaining + and − left to right.',
+      binStep(q, '÷', r) + ', then ' + rFmt(answer),
+      [ltr, valueOf([p, '−', q, '+', '(', 'neg', s, ')'], false), asRat(p), asRat(s)]
+    );
+  }
+  if (form === 1) {
+    const p = pickSqFrac();
+    const m = pick([frac(2, 15), frac(4, 15), frac(2, 9), frac(4, 9)]);
+    const tokens = ['(', '(', 'neg', p, ')', '^', 2, '−', p, ')', '×', m];
+    const answer = valueOf(tokens, false);
+    const both = valueOf(['(', 'neg', p, ')', '^', 2, '−', '(', p, '×', m, ')'], false);
+    if (!answer || !changed(answer, both)) return null;
+    return qComb(tokens,
+      'Brackets first: square the negative fraction, subtract, then multiply by ' + rFmt(asRat(m)) + '.',
+      '(−' + rFmt(asRat(p)) + ')² − ' + rFmt(asRat(p)) + ', then × ' + rFmt(asRat(m)) + ' = ' + rFmt(answer),
+      [both, valueOf(['(', 'neg', p, ')', '^', 2], false), asRat(p), asRat(m)]
+    );
+  }
+  if (form === 2) {
+    const a = pick([frac(13, 4), frac(11, 4), frac(9, 4), frac(7, 2)]);
+    const b = pick([frac(1, 8), frac(1, 4), frac(3, 8), frac(1, 6)]);
+    const c = pick([frac(11, 2), frac(7, 2), frac(5, 2), frac(9, 2)]);
+    const d = pick([frac(1, 6), frac(1, 3), frac(1, 4), frac(1, 8)]);
+    const tokens = ['(', a, '−', b, ')', '×', '(', 'neg', c, '−', d, ')'];
+    const answer = valueOf(tokens, false);
+    if (!answer) return null;
+    const left = valueOf([a, '−', b], false);
+    const right = valueOf(['neg', c, '−', d], false);
+    if (!left || !right) return null;
+    return qComb(tokens,
+      'Finish each bracket, then multiply. ' + binStep(a, '−', b) + ', and −' + rFmt(asRat(c)) + ' − ' + rFmt(asRat(d)) + ' = ' + rFmt(right) + '.',
+      rFmt(left) + ' × ' + rFmt(right) + ' = ' + rFmt(answer),
+      [left, right, rAdd(left, right), rMul(left, asRat(c))]
+    );
+  }
+  if (form === 3) {
+    const p = pick([frac(2, 5), frac(1, 5), frac(3, 5), frac(1, 4)]);
+    const q = pick([frac(1, 3), frac(1, 2), frac(1, 4)]);
+    const k = pick([12, 18, 24]);
+    const r = pick([frac(3, 4), frac(2, 3), frac(3, 5)]);
+    const tokens = ['neg', p, '−', '(', q, ')', '^', 3, '×', k, '÷', '(', 'neg', r, ')'];
+    const answer = valueOf(tokens, false);
+    const early = valueOf(['neg', p, '−', '(', '(', q, ')', '^', 3, '×', k, '÷', '(', 'neg', r, ')', ')'], false);
+    if (!answer || !changed(answer, early)) return null;
+    const cubed = valueOf(['(', q, ')', '^', 3], false);
+    return qComb(tokens,
+      'Power first, then × and ÷ left to right, before the outer subtraction. (' + rFmt(asRat(q)) + ')³ = ' + rFmt(cubed) + '.',
+      rFmt(cubed) + ' × ' + k + ' ÷ (−' + rFmt(asRat(r)) + '), then −' + rFmt(asRat(p)) + ' minus that product = ' + rFmt(answer),
+      [early, cubed, asRat(p), rMul(cubed, rInt(k))]
+    );
+  }
+  const p = pick([frac(1, 4), frac(1, 3), frac(1, 5), frac(2, 5)]);
+  const q = pick([frac(5, 8), frac(3, 4), frac(2, 3), frac(5, 6)]);
+  const r = pick([frac(1, 3), frac(1, 4), frac(1, 5)]);
+  const s = pick([frac(3, 2), frac(5, 2), frac(11, 2), frac(4, 3)]);
+  const tokens = ['(', 'neg', p, ')', '^', 2, '÷', q, '−', '(', 'neg', r, ')', '÷', s];
+  const answer = valueOf(tokens, false);
+  const ltr = valueOf(['(', '(', 'neg', p, ')', '^', 2, '÷', q, '−', '(', 'neg', r, ')', ')', '÷', s], false);
+  if (!answer || !changed(answer, ltr)) return null;
+  return qComb(tokens,
+    'Square first, then ÷ and − with equal priority left to right. Flip each fraction you divide by.',
+    '(−' + rFmt(asRat(p)) + ')² ÷ ' + rFmt(asRat(q)) + ' − (−' + rFmt(asRat(r)) + ') ÷ ' + rFmt(asRat(s)) + ' = ' + rFmt(answer),
+    [ltr, valueOf(['(', p, ')', '^', 2], false), asRat(p), asRat(r)]
+  );
+}
+
+function genCombSignedChain() {
+  const form = rnd(0, 2);
+  if (form === 0) {
+    const a = rnd(10, 24);
+    const b = rnd(2, 9);
+    const c = rnd(3, 12);
+    const tokens = [a, '−', '(', 'neg', b, ')', '+', '(', 'neg', c, ')'];
+    const answer = valueOf(tokens, false);
+    const missed = valueOf([a, '−', b, '+', '(', 'neg', c, ')'], false);
+    if (!answer || !changed(answer, missed)) return null;
+    return qComb(tokens,
+      'Subtracting a negative is adding. ' + a + ' − (−' + b + ') = ' + (a + b) + ', then ' + (a + b) + ' + (−' + c + ') = ' + rFmt(answer) + '!',
+      a + ' − (−' + b + ') = ' + (a + b) + ', then ' + (a + b) + ' − ' + c + ' = ' + rFmt(answer),
+      [missed, rInt(a + b), rInt(a - b - c), rInt(a + b + c)]
+    );
+  }
+  if (form === 1) {
+    const a = rnd(12, 28);
+    const b = rnd(6, 16);
+    const c = rnd(2, 10);
+    const tokens = ['neg', a, '−', b, '+', '(', 'neg', c, ')'];
+    const answer = valueOf(tokens, false);
+    const grouped = valueOf(['neg', a, '−', '(', b, '+', '(', 'neg', c, ')', ')'], false);
+    if (!answer || !changed(answer, grouped)) return null;
+    return qComb(tokens,
+      'Addition and subtraction have EQUAL priority — work LEFT to RIGHT and keep every minus.',
+      '−' + a + ' − ' + b + ' = ' + fmtInt(-a - b) + ', then ' + fmtInt(-a - b) + ' + (−' + c + ') = ' + rFmt(answer),
+      [grouped, rInt(-a - b), rInt(-a + b - c), rInt(-(a + b + c))]
+    );
+  }
+  const a = rnd(8, 18);
+  const b = rnd(2, 6);
+  const c = rnd(2, 5);
+  const tokens = [a, '−', '(', 'neg', b, ')', '×', '(', '(', 'neg', 2, ')', '^', 3, '−', c, '^', 2, ')'];
+  const answer = valueOf(tokens, false);
+  const ltr = valueOf(['(', a, '−', '(', 'neg', b, ')', ')', '×', '(', '(', 'neg', 2, ')', '^', 3, '−', c, '^', 2, ')'], false);
+  if (!answer || !changed(answer, ltr)) return null;
+  const inner = -8 - c * c;
+  const prod = (-b) * inner;
+  return qComb(tokens,
+    'Powers inside the brackets first, then multiply before the outer subtraction. (−2)³ = −8, bracket = ' + inner + ', (−' + b + ') × (' + inner + ') = ' + prod + '.',
+    '(−2)³ − ' + c + '² = ' + inner + ', (−' + b + ') × (' + inner + ') = ' + prod + ', ' + a + ' − (' + prod + ') = ' + rFmt(answer),
+    [ltr, rInt(inner), rInt(a - prod), rInt(-8)]
+  );
+}
+
+function forceCombined() {
+  const n = (forceN % 3) + 2;
+  forceN++;
+  const tokens = [7, '−', n, '×', '(', 'neg', 3, '+', '(', 'neg', 5, ')', ')', '÷', '(', 'neg', 4, ')'];
+  const answer = valueOf(tokens, false);
+  const inner = -8;
+  const mid = rDiv(rMul(rInt(n), rInt(inner)), rInt(-4));
+  return qComb(tokens,
+    'Brackets first: −3 + (−5) = −8. Then × and ÷ left to right before subtracting from 7.',
+    '−3 + (−5) = −8, ' + n + ' × (−8) ÷ (−4) = ' + rFmt(mid) + ', 7 − ' + rFmt(mid) + ' = ' + rFmt(answer),
+    [rInt(7 - n), mid, rInt(inner), rAdd(rInt(7), mid)]
+  );
+}
+
 function forceIndices() {
   const n = (forceN % 4) + 2;
   forceN++;
@@ -1715,6 +2097,7 @@ function forceFractions() {
 function forceQuestion(diff) {
   if (diff === 'indices') return forceIndices();
   if (diff === 'fractions') return forceFractions();
+  if (diff === 'combined') return forceCombined();
   const n = (forceN % 6) + 2;
   forceN++;
   if (diff === 'medium') {
@@ -1764,7 +2147,11 @@ const BUILDERS = {
   hard: [genHardPlus, genHardMinus, genHardLeft, genHardPlus],
   extreme: [genExSumProd, genExDivBracket, genExInner, genExBracketProd],
   indices: [genIdxNeg, genIdxSign, genIdxPriority, genIdxBracket, genIdxSigned, genIdxCombo],
-  fractions: [genFracPow, genFracCombo, genFracCombo, genFracPriority, genFracAdd, genFracPow]
+  fractions: [genFracPow, genFracCombo, genFracCombo, genFracPriority, genFracAdd, genFracPow],
+  combined: [
+    genCombInnerMul, genCombMultiBracket, genCombNested, genCombSignedChain,
+    genCombFracNest, genCombFracNest, genCombInnerMul, genCombNested, genCombFracNest
+  ]
 };
 
 function makeQuestion(diff) {
@@ -2123,7 +2510,7 @@ function computeGeom() {
 }
 
 function streakOn() {
-  return G.difficulty === 'extreme' || G.difficulty === 'indices' || G.difficulty === 'fractions';
+  return G.difficulty === 'extreme' || G.difficulty === 'indices' || G.difficulty === 'fractions' || G.difficulty === 'combined';
 }
 function nextMult(lane) {
   if (!streakOn()) return 1;
@@ -2707,7 +3094,7 @@ function drawTruck(lane) {
   ctx.font = '800 22px ' + FONT;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  const brand = G.difficulty === 'fractions' ? 'FRACTIONS' : G.difficulty === 'indices' ? 'INDICES' : 'BODMAS';
+  const brand = G.difficulty === 'combined' ? 'COMBINED' : G.difficulty === 'fractions' ? 'FRACTIONS' : G.difficulty === 'indices' ? 'INDICES' : 'BODMAS';
   ctx.font = '800 ' + (brand.length > 7 ? 15 : 22) + 'px ' + FONT;
   ctx.fillText(mega ? 'MEGA' : brand, (back + (mega ? -190 : -176)) / 2, -78);
   if (mega) {
@@ -3269,20 +3656,29 @@ function drawTitle() {
   drawSkyScene();
   ctx.fillStyle = 'rgba(20, 12, 10, 0.2)';
   ctx.fillRect(0, 0, VW, VH);
-  const secondaryPick = G.difficulty === 'indices' || G.difficulty === 'fractions';
-  const gradeLine = G.difficulty === 'fractions'
-    ? 'SINGAPORE SECONDARY 1–2  ·  INDICES, NEGATIVES & FRACTIONS'
-    : G.difficulty === 'indices'
-      ? 'SINGAPORE SECONDARY 1  ·  INDICES AND NEGATIVE NUMBERS'
-      : 'SINGAPORE PRIMARY 5  ·  ORDER OF OPERATIONS';
-  const lead = G.difficulty === 'fractions'
-    ? 'Fractions join exponents and negative numbers. Simplify the deck, and flip the fraction you divide by.'
-    : G.difficulty === 'indices'
-      ? 'Secondary spans add exponents and negative numbers. −2² means −(2²), not (−2)².'
-      : 'Lay steel before the 18-wheeler reaches the canyon. Brackets first. × and ÷ left to right. + and − left to right.';
+  const gradeLine = G.difficulty === 'combined'
+    ? 'SINGAPORE SECONDARY 1  ·  REAL NUMBERS COMBINED OPERATIONS'
+    : G.difficulty === 'fractions'
+      ? 'SINGAPORE SECONDARY 1–2  ·  INDICES, NEGATIVES & FRACTIONS'
+      : G.difficulty === 'indices'
+        ? 'SINGAPORE SECONDARY 1  ·  INDICES AND NEGATIVE NUMBERS'
+        : 'SINGAPORE PRIMARY 5  ·  ORDER OF OPERATIONS';
+  const lead = G.difficulty === 'combined'
+    ? 'Nested real-number spans: brackets, indices, ×÷, then +− — with negatives and fractions mixed in.'
+    : G.difficulty === 'fractions'
+      ? 'Fractions join exponents and negative numbers. Simplify the deck, and flip the fraction you divide by.'
+      : G.difficulty === 'indices'
+        ? 'Secondary spans add exponents and negative numbers. −2² means −(2²), not (−2)².'
+        : 'Lay steel before the 18-wheeler reaches the canyon. Brackets first. × and ÷ left to right. + and − left to right.';
   text(gradeLine, 48, 26, '800 13px ' + FONT, '#fff4d2', 'left');
   text('CONVOY BRIDGE', 48, 58, '800 46px ' + FONT, '#fffaf2', 'left');
-  const rush = G.difficulty === 'fractions' ? 'Fraction Canyon Rush' : G.difficulty === 'indices' ? 'Indices Canyon Rush' : 'BODMAS Canyon Rush';
+  const rush = G.difficulty === 'combined'
+    ? 'Combined Canyon Rush'
+    : G.difficulty === 'fractions'
+      ? 'Fraction Canyon Rush'
+      : G.difficulty === 'indices'
+        ? 'Indices Canyon Rush'
+        : 'BODMAS Canyon Rush';
   text(rush, 52, 92, '800 22px ' + FONT, '#ffd76a', 'left');
   text(lead, 52, 118, '600 15px ' + FONT, '#fff4e8', 'left');
 
@@ -3299,8 +3695,8 @@ function drawTitle() {
     titleButton('diff-' + id, 52 + i * (primaryW + primaryGap), 236, primaryW, 62, meta.name, meta.role, G.difficulty === id, false);
   });
   text('SECONDARY', 52, 312, '800 12px ' + FONT, '#ffd76a', 'left');
-  const secondaryDiffs = ['indices', 'fractions'];
-  const secondaryW = (1176 - primaryGap) / 2;
+  const secondaryDiffs = ['indices', 'fractions', 'combined'];
+  const secondaryW = (1176 - primaryGap * 2) / 3;
   secondaryDiffs.forEach(function (id, i) {
     const meta = DIFF_META[id];
     titleButton('diff-' + id, 52 + i * (secondaryW + primaryGap), 324, secondaryW, 64, meta.name, meta.role, G.difficulty === id, false);
