@@ -1,0 +1,2558 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Fraction Cells — Bio-Tactician Math Arcade</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #060d19;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    cursor: pointer;
+  }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  // =========================================================================
+  // 1. CANVAS & RESPONSIVE SCALING SETUP
+  // =========================================================================
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+
+  let W = window.innerWidth;
+  let H = window.innerHeight;
+  let DPR = Math.min(window.devicePixelRatio || 1, 2);
+
+  function resizeCanvas() {
+    W = window.innerWidth;
+    H = window.innerHeight;
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.floor(W * DPR);
+    canvas.height = Math.floor(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    computeLayout();
+  }
+
+  // 4-Zone Zero-Overlap Layout Rectangles
+  const layout = {
+    hud: { x: 0, y: 0, w: 0, h: 0 },
+    briefing: { x: 0, y: 0, w: 0, h: 0 },
+    bodyPanel: { x: 0, y: 0, w: 0, h: 0 },
+    modelPanel: { x: 0, y: 0, w: 0, h: 0 },
+    deck: { x: 0, y: 0, w: 0, h: 0 },
+    cards: [],
+    hudButtons: {},
+    titleToggles: [],
+    titleButtons: [],
+    gameOverButtons: []
+  };
+
+  function computeLayout() {
+    const pad = Math.max(6, Math.min(12, W * 0.01));
+    const hudH = Math.max(46, Math.min(68, H * 0.09));
+    const briefH = Math.max(82, Math.min(128, H * 0.155));
+    const deckH = Math.max(145, Math.min(235, H * 0.275));
+    const centerY = hudH + briefH + pad * 2;
+    const centerH = Math.max(180, H - centerY - deckH - pad * 2);
+
+    layout.hud = { x: pad, y: pad * 0.5, w: W - pad * 2, h: hudH - pad * 0.5 };
+    layout.briefing = { x: pad, y: hudH + pad * 0.8, w: W - pad * 2, h: briefH };
+
+    const leftW = Math.floor((W - pad * 3) * 0.37);
+    const rightW = W - pad * 3 - leftW;
+    layout.bodyPanel = { x: pad, y: centerY, w: leftW, h: centerH };
+    layout.modelPanel = { x: pad * 2 + leftW, y: centerY, w: rightW, h: centerH };
+
+    layout.deck = { x: pad, y: centerY + centerH + pad, w: W - pad * 2, h: deckH - pad * 0.5 };
+
+    // 2x2 Grid for Command Deck Cards (spacious, zero text clipping, ideal for D-pad/WASD)
+    const cGap = Math.max(8, Math.min(14, W * 0.01));
+    const cw = (layout.deck.w - cGap) / 2;
+    const ch = (layout.deck.h - cGap) / 2;
+    layout.cards = [
+      { x: layout.deck.x, y: layout.deck.y, w: cw, h: ch, idx: 0 },
+      { x: layout.deck.x + cw + cGap, y: layout.deck.y, w: cw, h: ch, idx: 1 },
+      { x: layout.deck.x, y: layout.deck.y + ch + cGap, w: cw, h: ch, idx: 2 },
+      { x: layout.deck.x + cw + cGap, y: layout.deck.y + ch + cGap, w: cw, h: ch, idx: 3 }
+    ];
+
+    // HUD Buttons (right side of HUD)
+    const btnH = Math.min(34, layout.hud.h - 12);
+    const btnY = layout.hud.y + (layout.hud.h - btnH) / 2;
+    const menuW = Math.max(50, Math.min(68, W * 0.058));
+    const muteW = Math.max(52, Math.min(68, W * 0.058));
+    const tmrW = Math.max(60, Math.min(78, W * 0.066));
+    const lvlW = Math.max(58, Math.min(76, W * 0.064));
+    const menuX = layout.hud.x + layout.hud.w - menuW - 8;
+    const muteX = menuX - muteW - 6;
+    const tmrX = muteX - tmrW - 6;
+    const lvlX = tmrX - lvlW - 6;
+    layout.hudButtons = {
+      menu: { x: menuX, y: btnY, w: menuW, h: btnH },
+      mute: { x: muteX, y: btnY, w: muteW, h: btnH },
+      timer: { x: tmrX, y: btnY, w: tmrW, h: btnH },
+      level: { x: lvlX, y: btnY, w: lvlW, h: btnH }
+    };
+
+    // Title Screen Segmented Selectors (Both P4 & P5 and Timer ON & OFF visible side-by-side)
+    const segGap = Math.max(8, Math.min(14, W * 0.015));
+    const segW = Math.max(130, Math.min(250, (W - 48 - segGap) / 2));
+    const lvlH = Math.max(34, Math.min(44, H * 0.06));
+    const tmrH = Math.max(32, Math.min(40, H * 0.055));
+    const segStartX = (W - (segW * 2 + segGap)) / 2;
+    const lvlY = H * 0.275;
+    const tmrY = lvlY + lvlH + Math.max(8, H * 0.014);
+    layout.titleToggles = [
+      { id: 'level_p4', label: 'P4 FOUNDATION', sub: 'Add/Sub • Remainders • Grouping', x: segStartX, y: lvlY, w: segW, h: lvlH },
+      { id: 'level_p5', label: 'P5 CHALLENGE', sub: 'Equal Frac • Unchanged • Ratios', x: segStartX + segW + segGap, y: lvlY, w: segW, h: lvlH },
+      { id: 'timer_on', label: 'TIMER: ON (ARCADE)', x: segStartX, y: tmrY, w: segW, h: tmrH },
+      { id: 'timer_off', label: 'TIMER: OFF (RELAXED)', x: segStartX + segW + segGap, y: tmrY, w: segW, h: tmrH }
+    ];
+
+    // Title Screen Mode Buttons
+    if (W < 560) {
+      const tbW = Math.max(120, Math.min(320, W - 40));
+      const tbH = Math.max(46, Math.min(68, H * 0.096));
+      const tbGap = 8;
+      const tbStartX = (W - tbW) / 2;
+      const tbY = H * 0.445;
+      layout.titleButtons = [
+        { id: 'solo', label: 'SOLO TACTICIAN', sub: 'Mouse • Keys • Gamepad', color: '#00e5ff', x: tbStartX, y: tbY, w: tbW, h: tbH },
+        { id: 'coop', label: '2P TEAM CO-OP', sub: 'Shared Shields & Team Score', color: '#22c55e', x: tbStartX, y: tbY + tbH + tbGap, w: tbW, h: tbH },
+        { id: 'duel', label: '2P SPEED DUEL', sub: 'Race for Winner Stars!', color: '#f59e0b', x: tbStartX, y: tbY + (tbH + tbGap) * 2, w: tbW, h: tbH }
+      ];
+    } else {
+      const tbW = Math.max(120, Math.min(280, (W - 80) / 3));
+      const tbH = Math.max(72, Math.min(114, H * 0.16));
+      const tbGap = Math.max(10, Math.min(24, W * 0.025));
+      const totalTBW = tbW * 3 + tbGap * 2;
+      const tbStartX = (W - totalTBW) / 2;
+      const tbY = H * 0.465;
+      layout.titleButtons = [
+        { id: 'solo', label: 'SOLO TACTICIAN', sub: 'Mouse • Keys • Gamepad', color: '#00e5ff', x: tbStartX, y: tbY, w: tbW, h: tbH },
+        { id: 'coop', label: '2P TEAM CO-OP', sub: 'Shared Shields & Team Score', color: '#22c55e', x: tbStartX + tbW + tbGap, y: tbY, w: tbW, h: tbH },
+        { id: 'duel', label: '2P SPEED DUEL', sub: 'Race for Winner Stars!', color: '#f59e0b', x: tbStartX + (tbW + tbGap) * 2, y: tbY, w: tbW, h: tbH }
+      ];
+    }
+
+    // Game Over Buttons
+    const goW = Math.max(110, Math.min(220, W * 0.32));
+    const goH = 52;
+    layout.gameOverButtons = [
+      { id: 'restart', label: 'PLAY AGAIN', color: '#00e5ff', x: W / 2 - goW - 12, y: H * 0.68, w: goW, h: goH },
+      { id: 'menu', label: 'MAIN MENU', color: '#94a3b8', x: W / 2 + 12, y: H * 0.68, w: goW, h: goH }
+    ];
+  }
+
+  window.addEventListener('resize', resizeCanvas);
+
+  // =========================================================================
+  // 2. PROCEDURAL WEB AUDIO ENGINE (CHIPTUNE BGM & BIO-ARCADE SFX)
+  // =========================================================================
+  const AudioEngine = {
+    ctx: null,
+    muted: false,
+    bgmTimer: null,
+    stepIdx: 0,
+
+    unlock() {
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        this.ctx = new AC();
+        this.startBGM();
+      }
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume();
+      }
+    },
+
+    toggleMute() {
+      this.unlock();
+      this.muted = !this.muted;
+      if (!this.muted) this.playTick();
+    },
+
+    tone(freq, dur, type = 'sine', vol = 0.08, delay = 0, slideTo = null) {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime + delay;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      if (slideTo) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), now + dur);
+      }
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(vol, now + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + dur + 0.02);
+    },
+
+    playTick() {
+      this.tone(660, 0.045, 'triangle', 0.06);
+    },
+
+    playLockIn() {
+      this.tone(523.25, 0.08, 'triangle', 0.09, 0);
+      this.tone(783.99, 0.12, 'triangle', 0.09, 0.06);
+    },
+
+    playSplitShimmer() {
+      this.tone(587.33, 0.08, 'sine', 0.08, 0);
+      this.tone(739.99, 0.08, 'sine', 0.08, 0.06);
+      this.tone(880.00, 0.14, 'triangle', 0.09, 0.12);
+    },
+
+    playDeployArpeggio() {
+      const notes = [523.25, 659.25, 783.99, 1046.5];
+      notes.forEach((n, i) => this.tone(n, 0.14, 'triangle', 0.1, i * 0.065));
+    },
+
+    playSupercharge() {
+      this.tone(740, 0.11, 'sine', 0.09, 0, 1320);
+    },
+
+    playError() {
+      this.tone(190, 0.16, 'sawtooth', 0.09, 0, 120);
+      this.tone(145, 0.20, 'sawtooth', 0.09, 0.12, 95);
+    },
+
+    playGameOver() {
+      const notes = [392.0, 349.23, 311.13, 261.63];
+      notes.forEach((n, i) => this.tone(n, 0.22, 'sawtooth', 0.08, i * 0.16));
+    },
+
+    startBGM() {
+      if (this.bgmTimer) return;
+      const melody = [
+        261.63, 329.63, 392.00, 523.25,
+        293.66, 349.23, 440.00, 587.33,
+        329.63, 392.00, 493.88, 659.25,
+        293.66, 349.23, 440.00, 392.00
+      ];
+      this.bgmTimer = setInterval(() => {
+        if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+        if (state.screen === 'title' || state.screen === 'gameover') return;
+        const note = melody[this.stepIdx % melody.length];
+        this.tone(note, 0.18, 'triangle', 0.022);
+        if (this.stepIdx % 4 === 0) {
+          this.tone(note / 2, 0.32, 'sine', 0.025);
+        }
+        this.stepIdx++;
+      }, 240);
+    }
+  };
+
+  // =========================================================================
+  // 3. MATH HELPERS & STACKED FRACTION CANVAS RENDERER
+  // =========================================================================
+  function gcd(a, b) {
+    a = Math.abs(a);
+    b = Math.abs(b);
+    while (b) {
+      const t = b;
+      b = a % b;
+      a = t;
+    }
+    return a || 1;
+  }
+
+  function lcm(a, b) {
+    return Math.abs(a * b) / gcd(a, b);
+  }
+
+  function randInt(min, max) {
+    return Math.floor(Math.random() * (max - min + 1)) + min;
+  }
+
+  function pick(arr) {
+    return arr[Math.floor(Math.random() * arr.length)];
+  }
+
+  function shuffle(arr) {
+    const copy = arr.slice();
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [copy[i], copy[j]] = [copy[j], copy[i]];
+    }
+    return copy;
+  }
+
+  // Encodes a fraction token rendered with a horizontal vinculum bar by drawRichText
+  function F(n, d) {
+    return `{${n}/${d}}`;
+  }
+
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    if (w <= 0 || h <= 0) return;
+    const rad = Math.max(0, Math.min(r, w / 2, h / 2));
+    ctx.moveTo(x + rad, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rad);
+    ctx.arcTo(x + w, y + h, x, y + h, rad);
+    ctx.arcTo(x, y + h, x, y, rad);
+    ctx.arcTo(x, y, x + w, y, rad);
+    ctx.closePath();
+  }
+
+  // Tokenizes text containing {n/d} markers and renders stacked fractions cleanly
+  function drawRichText(text, x, y, maxW, fontSize, color = '#f8fafc', align = 'center', lineHeight = 1.4) {
+    if (!text) return;
+    const normalFont = `700 ${fontSize}px system-ui, -apple-system, sans-serif`;
+    const fracFont = `800 ${Math.max(9, Math.round(fontSize * 0.78))}px system-ui, -apple-system, sans-serif`;
+
+    // Split by spaces first so we can wrap words + attached fractions cleanly
+    const rawWords = String(text).split(/\s+/).filter(Boolean);
+    const wordGroups = rawWords.map(word => {
+      const parts = word.split(/(\{\d+\/\d+\})/g).filter(Boolean);
+      let width = 0;
+      const segs = parts.map(part => {
+        const m = part.match(/^\{(\d+)\/(\d+)\}$/);
+        if (m) {
+          ctx.font = fracFont;
+          const fw = Math.max(ctx.measureText(m[1]).width, ctx.measureText(m[2]).width) + 8;
+          width += fw;
+          return { type: 'frac', num: m[1], den: m[2], w: fw };
+        } else {
+          ctx.font = normalFont;
+          const tw = ctx.measureText(part).width;
+          width += tw;
+          return { type: 'text', val: part, w: tw };
+        }
+      });
+      return { segs, w: width };
+    });
+
+    ctx.font = normalFont;
+    const spaceW = ctx.measureText(' ').width;
+
+    // Word-wrap into lines fitting maxW
+    const lines = [];
+    let curLine = [];
+    let curW = 0;
+    for (const wg of wordGroups) {
+      const addedW = curLine.length === 0 ? wg.w : spaceW + wg.w;
+      if (curLine.length > 0 && curW + addedW > maxW) {
+        lines.push({ groups: curLine, w: curW });
+        curLine = [wg];
+        curW = wg.w;
+      } else {
+        curLine.push(wg);
+        curW += addedW;
+      }
+    }
+    if (curLine.length > 0) {
+      lines.push({ groups: curLine, w: curW });
+    }
+
+    const stepY = fontSize * lineHeight;
+    lines.forEach((line, lineIdx) => {
+      const cy = y + lineIdx * stepY;
+      let cx = x;
+      if (align === 'center') cx = x + (maxW - line.w) / 2;
+      else if (align === 'right') cx = x + maxW - line.w;
+
+      line.groups.forEach((wg, gIdx) => {
+        if (gIdx > 0) cx += spaceW;
+        wg.segs.forEach(seg => {
+          if (seg.type === 'text') {
+            ctx.font = normalFont;
+            ctx.fillStyle = color;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(seg.val, cx, cy);
+            cx += seg.w;
+          } else {
+            const fSize = Math.max(9, Math.round(fontSize * 0.78));
+            ctx.font = fracFont;
+            ctx.fillStyle = '#7dd3fc';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            const midX = cx + seg.w / 2;
+            ctx.fillText(seg.num, midX, cy - fSize * 0.58);
+            ctx.strokeStyle = '#7dd3fc';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(cx + 2, cy);
+            ctx.lineTo(cx + seg.w - 2, cy);
+            ctx.stroke();
+            ctx.fillText(seg.den, midX, cy + fSize * 0.62);
+            cx += seg.w;
+          }
+        });
+      });
+    });
+  }
+
+  // =========================================================================
+  // 4. ANATOMICAL TARGET ORGANS
+  // =========================================================================
+  const ORGANS = [
+    { id: 'brain',   name: 'Brain',   rx: 0.50, ry: 0.17, hp: 92, color: '#38bdf8' },
+    { id: 'lungs',   name: 'Lungs',   rx: 0.56, ry: 0.30, hp: 92, color: '#a78bfa' },
+    { id: 'heart',   name: 'Heart',   rx: 0.46, ry: 0.34, hp: 92, color: '#fb7185' },
+    { id: 'liver',   name: 'Liver',   rx: 0.44, ry: 0.47, hp: 92, color: '#f59e0b' },
+    { id: 'stomach', name: 'Stomach', rx: 0.56, ry: 0.49, hp: 92, color: '#34d399' },
+    { id: 'muscles', name: 'Muscles', rx: 0.57, ry: 0.68, hp: 92, color: '#22d3ee' }
+  ];
+
+  function resetOrgans() {
+    ORGANS.forEach(o => { o.hp = 92; });
+  }
+
+  function pickOrgans(count) {
+    return shuffle(ORGANS).slice(0, count);
+  }
+
+  // =========================================================================
+  // 5. PROCEDURAL SINGAPORE P4 & P5 FRACTIONS PROBLEM GENERATOR
+  // =========================================================================
+  const historyBuffer = []; // 6-round anti-repeat signature buffer
+
+  function makeChoices(correctText, traps) {
+    // Ensure 4 distinct options
+    const seen = new Set([correctText]);
+    const list = [{ text: correctText, correct: true, diag: '' }];
+    for (const t of traps) {
+      if (!seen.has(t.text) && list.length < 4) {
+        seen.add(t.text);
+        list.push({ text: t.text, correct: false, diag: t.diag });
+      }
+    }
+    // Safety fallback if any trap collided
+    let fallbackNum = 2;
+    while (list.length < 4) {
+      const fb = `${fallbackNum * 12} cells`;
+      fallbackNum++;
+      if (!seen.has(fb)) {
+        seen.add(fb);
+        list.push({ text: fb, correct: false, diag: 'Re-check your balanced unit count and value of 1 unit!' });
+      }
+    }
+    return shuffle(list);
+  }
+
+  // --- P4 ARCHETYPE 1: Fraction Addition & Subtraction of a Whole (P4 Fractions 1) ---
+  function genP4AddSub() {
+    const configs = [
+      { a: 3, b: 11, c: 5, d: 11 }, // same denom
+      { a: 2, b: 15, c: 7, d: 15 }, // same denom
+      { a: 1, b: 5, c: 3, d: 8 },   // LCM 40
+      { a: 1, b: 6, c: 5, d: 12 },  // LCM 12
+      { a: 1, b: 3, c: 2, d: 7 },   // LCM 21
+      { a: 2, b: 9, c: 5, d: 12 },  // LCM 36
+      { a: 1, b: 4, c: 2, d: 5 }    // LCM 20
+    ];
+    const cfg = pick(configs);
+    const { a, b, c, d } = cfg;
+    const totalU = lcm(b, d);
+    const u1 = a * (totalU / b);
+    const u2 = c * (totalU / d);
+    const usedU = u1 + u2;
+    const u3 = totalU - usedU;
+    const unitVal = randInt(4, 18);
+    const remCells = u3 * unitVal;
+    const totalCells = totalU * unitVal;
+    const [o1, o2, o3] = pickOrgans(3);
+
+    const step1Correct = `${F(usedU, totalU)} (${u1}u + ${u2}u)`;
+    const step1Choices = makeChoices(step1Correct, [
+      { text: `${F(a + c, b + d)} (${a}u + ${c}u)`, diag: `Trap! Never add denominators (${b} + ${d}). Convert to common denominator ${totalU} first!` },
+      { text: `${F(u3, totalU)} (${u3}u used)`, diag: `Trap! ${F(u3, totalU)} is the REMAINING fraction. Used fraction = ${F(u1, totalU)} + ${F(u2, totalU)} = ${F(usedU, totalU)}.` },
+      { text: `${F(Math.abs(u1 - u2), totalU)} (${Math.abs(u1 - u2)}u)`, diag: `Trap! Add both organs' fractions together (${u1}u + ${u2}u = ${usedU}u), don't subtract.` }
+    ]);
+
+    const step2Correct = `${F(u3, totalU)} (${u3} units)`;
+    const step2Choices = makeChoices(step2Correct, [
+      { text: `${F(usedU, totalU)} (${usedU} units)`, diag: `Trap! ${usedU} units went to ${o1.name} & ${o2.name}. Subtract from ${totalU} units to get ${u3} units left!` },
+      { text: `${F(u1, totalU)} (${u1} units)`, diag: `Trap! ${u1} units is ${o1.name}'s share. ${o3.name} gets ${totalU} - ${usedU} = ${u3} units.` },
+      { text: `${F(u3, usedU)} (${u3} out of ${usedU})`, diag: `Trap! The whole is ${totalU} units, so the remaining fraction is ${F(u3, totalU)}.` }
+    ]);
+
+    const step3Correct = `${totalCells} cells`;
+    const step3Choices = makeChoices(step3Correct, [
+      { text: `${unitVal} cells`, diag: `Trap! ${unitVal} is only 1 unit. Multiply by ${totalU} total units = ${totalCells} cells!` },
+      { text: `${usedU * unitVal} cells`, diag: `Trap! That is only ${o1.name} + ${o2.name} (${usedU}u). Total cells = ${totalU} × ${unitVal} = ${totalCells}.` },
+      { text: `${remCells * 2} cells`, diag: `Trap! Divide ${remCells} by ${u3} units to find 1 unit (${unitVal}), then multiply by ${totalU}.` }
+    ]);
+
+    return {
+      sig: `p4add-${a}-${b}-${c}-${d}`,
+      tier: 'P4: Add & Subtract Fractions',
+      organs: [o1, o2, o3],
+      text: `${F(a, b)} of healing cells go to ${o1.name} and ${F(c, d)} of the cells go to ${o2.name}. The remaining ${remCells} cells heal ${o3.name}. Find the total cells.`,
+      steps: [
+        { prompt: `STEP 1: Convert to common denominator (${totalU}) and add ${o1.name} + ${o2.name}:`, choices: step1Choices },
+        { prompt: `STEP 2: What fraction of the cells remains for ${o3.name}?`, choices: step2Choices },
+        { prompt: `STEP 3: If ${u3} units = ${remCells} cells, find total cells (${totalU}u):`, choices: step3Choices }
+      ],
+      model: {
+        type: 'partWhole',
+        labels: [o1.name, o2.name, o3.name],
+        colors: [o1.color, o2.color, o3.color],
+        initUnits: [a, Math.max(1, b - a)],
+        initLabels: [o1.name, 'Rest'],
+        balUnits: [u1, u2, u3],
+        totalU,
+        unitVal,
+        knownIdx: 2,
+        knownVal: remCells,
+        askTotal: true,
+        targetVal: totalCells
+      }
+    };
+  }
+
+  // --- P4 ARCHETYPE 2: Clean Part-Whole Remainder (P4 Fractions 2) ---
+  function genP4CleanRemainder() {
+    const configs = [
+      { a: 2, b: 5, c: 1, d: 3 }, // rem 3u -> 1u, 2u
+      { a: 4, b: 7, c: 2, d: 3 }, // rem 3u -> 2u, 1u
+      { a: 3, b: 8, c: 4, d: 5 }, // rem 5u -> 4u, 1u
+      { a: 2, b: 9, c: 4, d: 7 }, // rem 7u -> 4u, 3u
+      { a: 3, b: 8, c: 2, d: 5 }, // rem 5u -> 2u, 3u
+      { a: 1, b: 5, c: 3, d: 8 }  // rem 4 parts -> x2 => 10u: 2u, 3u, 5u
+    ];
+    const cfg = pick(configs);
+    const { a, b, c, d } = cfg;
+    const remNum = b - a;
+    const mult = d / gcd(remNum, d);
+    const totalU = b * mult;
+    const u1 = a * mult;
+    const remU = remNum * mult;
+    const u2 = (c * remU) / d;
+    const u3 = remU - u2;
+    const unitVal = randInt(5, 20);
+    const lastCells = u3 * unitVal;
+    const totalCells = totalU * unitVal;
+    const [o1, o2, o3] = pickOrgans(3);
+
+    const step1Correct = `${remNum} parts (${F(remNum, b)} left)`;
+    const step1Choices = makeChoices(step1Correct, [
+      { text: `${a} parts (${F(a, b)} left)`, diag: `Trap! ${a} parts went to ${o1.name}. Subtract from ${b} parts to get ${remNum} remaining parts.` },
+      { text: `${d} parts (${F(c, d)} left)`, diag: `Trap! Look at the first fraction ${F(a, b)}: out of ${b} parts, ${remNum} parts remain.` },
+      { text: `${b} parts (whole left)`, diag: `Trap! ${o1.name} already used ${a} of the ${b} parts, leaving ${remNum} parts.` }
+    ]);
+
+    const step2Correct = `${o1.name}:${u1}u, ${o2.name}:${u2}u, ${o3.name}:${u3}u`;
+    const step2Choices = makeChoices(step2Correct, [
+      { text: `${o1.name}:${u1}u, ${o2.name}:${u3}u, ${o3.name}:${u2}u`, diag: `Trap! ${o2.name} gets ${F(c, d)} of the remainder (${u2}u), so ${o3.name} gets the remaining ${u3}u.` },
+      { text: `${o1.name}:${a}u, ${o2.name}:${c}u, ${o3.name}:${Math.max(1, d - c)}u`, diag: `Trap! Make sure all units are equal size (${totalU} total units).` },
+      { text: `${o1.name}:${u2}u, ${o2.name}:${u1}u, ${o3.name}:${u3}u`, diag: `Trap! ${o1.name} is ${F(a, b)} of ${totalU}u = ${u1}u.` }
+    ]);
+
+    const step3Correct = `${totalCells} cells`;
+    const step3Choices = makeChoices(step3Correct, [
+      { text: `${unitVal} cells`, diag: `Trap! ${unitVal} is 1 unit. Total cells = ${totalU} × ${unitVal} = ${totalCells} cells.` },
+      { text: `${u1 * unitVal} cells`, diag: `Trap! That is only ${o1.name}'s cells (${u1}u). The question asks for total cells (${totalU}u).` },
+      { text: `${lastCells * b} cells`, diag: `Trap! ${lastCells} cells equals ${u3} units, so divide by ${u3} first to get 1 unit = ${unitVal}.` }
+    ]);
+
+    return {
+      sig: `p4rem-${a}-${b}-${c}-${d}`,
+      tier: 'P4: Remainder Bar Model',
+      organs: [o1, o2, o3],
+      text: `${F(a, b)} of cells go to ${o1.name}, ${F(c, d)} of the REMAINDER go to ${o2.name}, and the last ${lastCells} cells go to ${o3.name}. Find the total cells.`,
+      steps: [
+        { prompt: `STEP 1: After ${F(a, b)} goes to ${o1.name}, how many parts remain?`, choices: step1Choices },
+        { prompt: `STEP 2: Split into equal units (${totalU}u total) for all 3 organs:`, choices: step2Choices },
+        { prompt: `STEP 3: ${u3} units = ${lastCells} cells. Find total cells (${totalU}u):`, choices: step3Choices }
+      ],
+      model: {
+        type: 'partWhole',
+        labels: [o1.name, o2.name, o3.name],
+        colors: [o1.color, o2.color, o3.color],
+        initUnits: [a, remNum],
+        initLabels: [o1.name, 'Remainder'],
+        balUnits: [u1, u2, u3],
+        totalU,
+        unitVal,
+        knownIdx: 2,
+        knownVal: lastCells,
+        askTotal: true,
+        targetVal: totalCells
+      }
+    };
+  }
+
+  // --- P4 ARCHETYPE 3: Equalizing Transfer (P4 Fractions 3 Q11-15) ---
+  function genP4EqualTransfer() {
+    const pairs = [
+      { a: 1, b: 7 },  // total 8, half 4, give 3
+      { a: 3, b: 11 }, // total 14, half 7, give 4
+      { a: 5, b: 13 }, // total 18, half 9, give 4
+      { a: 1, b: 9 },  // total 10, half 5, give 4
+      { a: 3, b: 5 },  // total 8, half 4, give 1
+      { a: 1, b: 5 }   // total 6, half 3, give 2
+    ];
+    const p = pick(pairs);
+    const { a, b } = p;
+    const totalU = a + b;
+    const halfU = totalU / 2;
+    const giveU = b - halfU;
+    const unitVal = randInt(8, 35);
+    const totalCells = totalU * unitVal;
+    const transferCells = giveU * unitVal;
+    const [o1, o2] = pickOrgans(2);
+
+    const step1Correct = `${o1.name} = ${a}u, ${o2.name} = ${b}u (Total ${totalU}u)`;
+    const step1Choices = makeChoices(step1Correct, [
+      { text: `${o1.name} = ${b}u, ${o2.name} = ${a}u (Total ${totalU}u)`, diag: `Trap! ${o1.name} has ${F(a, b)} of ${o2.name}, so ${o1.name} = ${a}u and ${o2.name} = ${b}u.` },
+      { text: `${o1.name} = ${a}u, ${o2.name} = ${b - a}u (Total ${b}u)`, diag: `Trap! ${o1.name} is ${F(a, b)} AS MANY AS ${o2.name}, not ${F(a, b)} of the total!` },
+      { text: `${o1.name} = ${a}u, ${o2.name} = ${totalU}u`, diag: `Trap! The denominator ${b} represents ${o2.name}'s units, so total = ${a} + ${b} = ${totalU}u.` }
+    ]);
+
+    const step2Correct = `Each needs ${halfU}u → Transfer ${giveU}u`;
+    const step2Choices = makeChoices(step2Correct, [
+      { text: `Difference is ${b - a}u → Transfer ${b - a}u`, diag: `Trap! Transferring the full difference (${b - a}u) swaps them! Only transfer HALF the difference (${giveU}u).` },
+      { text: `Each needs ${b}u → Transfer ${b - a}u`, diag: `Trap! Total is ${totalU}u, so to be equal each organ must have ${totalU} ÷ 2 = ${halfU}u.` },
+      { text: `Each needs ${halfU}u → Transfer ${a}u`, diag: `Trap! ${o2.name} has ${b}u and needs ${halfU}u, so ${o2.name} transfers ${b} - ${halfU} = ${giveU}u.` }
+    ]);
+
+    const step3Correct = `${transferCells} cells`;
+    const step3Choices = makeChoices(step3Correct, [
+      { text: `${unitVal} cells`, diag: `Trap! ${unitVal} is 1 unit. Multiply by ${giveU} transferred units = ${transferCells} cells!` },
+      { text: `${(b - a) * unitVal} cells`, diag: `Trap! That is the full difference (${b - a}u). Only transfer half (${giveU}u = ${transferCells} cells).` },
+      { text: `${halfU * unitVal} cells`, diag: `Trap! ${halfU * unitVal} is what each organ will HAVE in the end, not the amount transferred.` }
+    ]);
+
+    return {
+      sig: `p4eqt-${a}-${b}`,
+      tier: 'P4: Equalizing Transfer',
+      organs: [o1, o2],
+      text: `${o1.name} has ${F(a, b)} as many cells as ${o2.name}. Together they have ${totalCells} cells. How many cells must ${o2.name} transfer to ${o1.name} so both have an equal amount?`,
+      steps: [
+        { prompt: `STEP 1: Build the unit model for ${o1.name} and ${o2.name}:`, choices: step1Choices },
+        { prompt: `STEP 2: Find equal target (${totalU}u ÷ 2) and units to transfer:`, choices: step2Choices },
+        { prompt: `STEP 3: ${totalU}u = ${totalCells} cells. Find ${giveU} transferred units:`, choices: step3Choices }
+      ],
+      model: {
+        type: 'compare',
+        labels: [o1.name, o2.name],
+        colors: [o1.color, o2.color],
+        initUnits: [a, b],
+        balUnits: [halfU, halfU],
+        unitVal,
+        targetVal: transferCells
+      }
+    };
+  }
+
+  // --- P4 ARCHETYPE 4: Grouping Pods with Fractions (P4 Fractions 3 Q1-5) ---
+  function genP4GroupsFraction() {
+    const configs = [
+      { m: 3, n: 2, a: 2, b: 5 }, // 3*2 + 2*5 = 16u
+      { m: 5, n: 4, a: 1, b: 3 }, // 5*1 + 4*3 = 17u
+      { m: 5, n: 3, a: 2, b: 7 }, // 5*2 + 3*7 = 31u
+      { m: 6, n: 2, a: 1, b: 2 }, // 6*1 + 2*2 = 10u
+      { m: 4, n: 3, a: 1, b: 4 }  // 4*1 + 3*4 = 16u
+    ];
+    const cfg = pick(configs);
+    const { m, n, a, b } = cfg; // m small pods, n large pods; 1 small = a/b of 1 large
+    const uSmall = m * a;
+    const uLarge = n * b;
+    const totalU = uSmall + uLarge;
+    const unitVal = randInt(6, 20);
+    const totalCells = totalU * unitVal;
+    const ansSmall = a * unitVal;
+    const [o1, o2] = pickOrgans(2);
+
+    const step1Correct = `1 Mini-Pod = ${a}u, 1 Mega-Pod = ${b}u`;
+    const step1Choices = makeChoices(step1Correct, [
+      { text: `1 Mini-Pod = ${b}u, 1 Mega-Pod = ${a}u`, diag: `Trap! A Mini-Pod holds ${F(a, b)} of a Mega-Pod, so Mini = ${a}u and Mega = ${b}u.` },
+      { text: `1 Mini-Pod = ${m}u, 1 Mega-Pod = ${n}u`, diag: `Trap! ${m} and ${n} are the NUMBER of pods. Use the fraction ${F(a, b)} for each pod's units.` },
+      { text: `Total = ${a + b} units`, diag: `Trap! Remember there are ${m} Mini-Pods and ${n} Mega-Pods, not 1 of each!` }
+    ]);
+
+    const step2Correct = `(${m}×${a}) + (${n}×${b}) = ${totalU} units`;
+    const step2Choices = makeChoices(step2Correct, [
+      { text: `${a} + ${b} = ${a + b} units`, diag: `Trap! Multiply by the number of pods: ${m} Mini-Pods (${uSmall}u) + ${n} Mega-Pods (${uLarge}u) = ${totalU}u.` },
+      { text: `${m} + ${n} = ${m + n} units`, diag: `Trap! Mini-Pods (${a}u) and Mega-Pods (${b}u) hold different amounts, so multiply first!` },
+      { text: `(${m}×${b}) + (${n}×${a}) = ${m * b + n * a} units`, diag: `Trap! You swapped the pod sizes! Mini-Pod = ${a}u (×${m}), Mega-Pod = ${b}u (×${n}).` }
+    ]);
+
+    const step3Correct = `${ansSmall} cells`;
+    const step3Choices = makeChoices(step3Correct, [
+      { text: `${b * unitVal} cells`, diag: `Trap! ${b * unitVal} is 1 Mega-Pod (${b}u). The question asks for 1 Mini-Pod (${a}u).` },
+      { text: `${uSmall * unitVal} cells`, diag: `Trap! That is ALL ${m} Mini-Pods combined. We need 1 Mini-Pod (${a}u = ${ansSmall}).` },
+      { text: `${Math.round(totalCells / (m + n))} cells`, diag: `Trap! Divide ${totalCells} by ${totalU} total units first to get 1u = ${unitVal}.` }
+    ]);
+
+    return {
+      sig: `p4grp-${m}-${n}-${a}-${b}`,
+      tier: 'P4: Fraction Grouping',
+      organs: [o1, o2],
+      text: `${m} Mini-Pods and ${n} Mega-Pods deliver ${totalCells} cells to ${o1.name} & ${o2.name}. Each Mini-Pod holds ${F(a, b)} as many cells as a Mega-Pod. Find the cells in 1 Mini-Pod.`,
+      steps: [
+        { prompt: `STEP 1: Assign unit sizes to 1 Mini-Pod and 1 Mega-Pod:`, choices: step1Choices },
+        { prompt: `STEP 2: Find total units for ${m} Mini-Pods + ${n} Mega-Pods:`, choices: step2Choices },
+        { prompt: `STEP 3: ${totalU}u = ${totalCells} cells. Find 1 Mini-Pod (${a}u):`, choices: step3Choices }
+      ],
+      model: {
+        type: 'compare',
+        labels: [`${m} Mini-Pods`, `${n} Mega-Pods`],
+        colors: [o1.color, o2.color],
+        initUnits: [a, b],
+        balUnits: [uSmall, uLarge],
+        unitVal,
+        targetVal: ansSmall
+      }
+    };
+  }
+
+  // --- ARCHETYPE 1: Part-Whole & Fraction of a Fraction (Rounds 1-2) ---
+  function genPartWholeRemainder() {
+    const configs = [
+      { a: 1, b: 3, c: 1, d: 4 },
+      { a: 1, b: 4, c: 2, d: 3 },
+      { a: 2, b: 5, c: 1, d: 2 },
+      { a: 1, b: 5, c: 3, d: 8 },
+      { a: 3, b: 8, c: 4, d: 5 },
+      { a: 1, b: 3, c: 2, d: 5 },
+      { a: 2, b: 7, c: 3, d: 5 }
+    ];
+    const cfg = pick(configs);
+    const { a, b, c, d } = cfg;
+    const remNum = b - a;
+    // Fraction of whole for Organ 2: (c/d) * (remNum/b)
+    const g2 = gcd(c * remNum, d * b);
+    const o2N = (c * remNum) / g2;
+    const o2D = (d * b) / g2;
+
+    const totalU = lcm(b, o2D);
+    const u1 = (a * totalU) / b;
+    const u2 = (o2N * totalU) / o2D;
+    const u3 = totalU - u1 - u2;
+
+    const unitVal = randInt(4, 15);
+    const lastCells = u3 * unitVal;
+    const totalCells = totalU * unitVal;
+
+    const [o1, o2, o3] = pickOrgans(3);
+    const askTotal = Math.random() < 0.65;
+    const targetCells = askTotal ? totalCells : u1 * unitVal;
+    const targetLabel = askTotal ? 'total healing cells' : `cells for the ${o1.name}`;
+
+    // Step 1: Remainder fraction
+    const step1Correct = `${F(remNum, b)} remaining`;
+    const step1Choices = makeChoices(step1Correct, [
+      { text: `${F(a, b)} remaining`, diag: `Trap! ${F(a, b)} went to ${o1.name}. Subtract from 1 whole to get ${F(remNum, b)} remaining.` },
+      { text: `${F(d - c, d)} remaining`, diag: `Trap! Start with the first step: after ${F(a, b)} goes to ${o1.name}, ${F(remNum, b)} remains.` },
+      { text: `${F(remNum, b + a)} remaining`, diag: `Trap! The denominator stays ${b} when subtracting ${F(a, b)} from 1 whole.` }
+    ]);
+
+    // Step 2: Balance units via fraction of a fraction
+    const step2Correct = `${o1.name}:${u1}u, ${o2.name}:${u2}u, ${o3.name}:${u3}u`;
+    // Misconception: taking c/d of the whole instead of remainder
+    const wrongU2Whole = Math.max(1, Math.round((c / d) * totalU));
+    const wrongU3Whole = Math.max(1, totalU - u1 - wrongU2Whole);
+    const step2Choices = makeChoices(step2Correct, [
+      { text: `${o1.name}:${u1}u, ${o2.name}:${wrongU2Whole}u, ${o3.name}:${wrongU3Whole}u`, diag: `Trap! ${F(c, d)} is of the REMAINDER (${F(remNum, b)}), not of the whole!` },
+      { text: `${o1.name}:${a}u, ${o2.name}:${c}u, ${o3.name}:${Math.max(1, b - a - c)}u`, diag: `Trap! You cannot mix denominators ${b} and ${d} directly. Subdivide into ${totalU} equal units!` },
+      { text: `${o1.name}:${u1}u, ${o2.name}:${u3}u, ${o3.name}:${u2}u`, diag: `Trap! ${o2.name} gets ${F(c, d)} of the remainder (${u2}u), leaving ${u3}u for ${o3.name}.` }
+    ]);
+
+    // Step 3: Solve & Deploy
+    const step3Correct = `${targetCells} cells`;
+    const step3Choices = makeChoices(step3Correct, [
+      { text: `${unitVal} cells`, diag: `Trap! ${unitVal} cells is only 1 unit. Multiply by ${askTotal ? totalU : u1} units!` },
+      { text: `${lastCells * b} cells`, diag: `Trap! ${lastCells} cells equals ${u3} balanced units, not ${F(1, b)} of the whole.` },
+      { text: `${(askTotal ? u1 + u2 : u2) * unitVal} cells`, diag: `Trap! Check which organ is asked: ${targetLabel} = ${askTotal ? totalU : u1} units × ${unitVal}.` }
+    ]);
+
+    return {
+      sig: `pw-${a}-${b}-${c}-${d}`,
+      tier: 'Part-Whole & Fraction of a Fraction',
+      organs: [o1, o2, o3],
+      text: `${F(a, b)} of healing cells go to ${o1.name}, and ${F(c, d)} of the REMAINING cells go to ${o2.name}. The last ${lastCells} cells heal ${o3.name}. Find the ${targetLabel}.`,
+      steps: [
+        { prompt: `STEP 1: After ${F(a, b)} goes to ${o1.name}, what fraction remains?`, choices: step1Choices },
+        { prompt: `STEP 2: Balance units using ${F(c, d)} of the remainder (${totalU} total units):`, choices: step2Choices },
+        { prompt: `STEP 3: If ${u3} units = ${lastCells} cells, find the ${targetLabel}:`, choices: step3Choices }
+      ],
+      model: {
+        type: 'partWhole',
+        labels: [o1.name, o2.name, o3.name],
+        colors: [o1.color, o2.color, o3.color],
+        initUnits: [a, remNum],
+        initLabels: [o1.name, 'Remainder'],
+        balUnits: [u1, u2, u3],
+        totalU,
+        unitVal,
+        knownIdx: 2,
+        knownVal: lastCells,
+        askTotal,
+        targetVal: targetCells
+      }
+    };
+  }
+
+  // --- ARCHETYPE 2A: Equal Fractions (Rounds 3-4) ---
+  function genEqualFractions() {
+    const pairs = [
+      { a: 3, b: 5, c: 2, d: 3 },
+      { a: 2, b: 3, c: 3, d: 5 },
+      { a: 3, b: 4, c: 2, d: 5 },
+      { a: 2, b: 5, c: 3, d: 4 },
+      { a: 4, b: 5, c: 2, d: 3 },
+      { a: 3, b: 7, c: 2, d: 5 }
+    ];
+    const p = pick(pairs);
+    const { a, b, c, d } = p;
+    const numLCM = lcm(a, c);
+    const u1 = b * (numLCM / a);
+    const u2 = d * (numLCM / c);
+    const diffU = Math.abs(u1 - u2);
+    if (diffU === 0) return genEqualFractions();
+
+    const unitVal = randInt(5, 16);
+    const diffVal = diffU * unitVal;
+    const totalVal = (u1 + u2) * unitVal;
+    const [o1, o2] = pickOrgans(2);
+    const o1More = u1 > u2;
+    const moreOrg = o1More ? o1 : o2;
+    const lessOrg = o1More ? o2 : o1;
+
+    const step1Correct = `Make numerators equal (${numLCM})`;
+    const step1Choices = makeChoices(step1Correct, [
+      { text: `Make denominators equal (${lcm(b, d)})`, diag: `Trap! For Equal Fractions (${F(a, b)} of A = ${F(c, d)} of B), make NUMERATORS equal, not denominators!` },
+      { text: `Add ${F(a, b)} + ${F(c, d)} directly`, diag: `Trap! The fractions belong to different organs. Equate their numerators to match unit sizes.` },
+      { text: `Total units = ${b} + ${d}`, diag: `Trap! ${F(1, b)} of ${o1.name} is not the same size as ${F(1, d)} of ${o2.name} yet.` }
+    ]);
+
+    const step2Correct = `${o1.name} = ${u1}u, ${o2.name} = ${u2}u`;
+    const step2Choices = makeChoices(step2Correct, [
+      { text: `${o1.name} = ${b}u, ${o2.name} = ${d}u`, diag: `Trap! You forgot to scale denominators when making numerators equal to ${numLCM}.` },
+      { text: `${o1.name} = ${u2}u, ${o2.name} = ${u1}u`, diag: `Trap! You swapped the two organs! ${F(numLCM, u1)} of ${o1.name} = ${F(numLCM, u2)} of ${o2.name}.` },
+      { text: `${o1.name} = ${a * d}u, ${o2.name} = ${c * b}u`, diag: `Trap! Scale ${F(a, b)} to ${F(numLCM, u1)} and ${F(c, d)} to ${F(numLCM, u2)}.` }
+    ]);
+
+    const step3Correct = `${totalVal} cells`;
+    const step3Choices = makeChoices(step3Correct, [
+      { text: `${unitVal} cells`, diag: `Trap! ${unitVal} is 1 unit. Total cells = (${u1} + ${u2}) × ${unitVal} = ${totalVal}.` },
+      { text: `${u1 * unitVal} cells`, diag: `Trap! That is only ${o1.name}'s cells (${u1}u). The question asks for total cells (${u1 + u2}u).` },
+      { text: `${diffVal * (b + d)} cells`, diag: `Trap! Divide ${diffVal} by the difference (${diffU}u) first to find 1 unit = ${unitVal}.` }
+    ]);
+
+    return {
+      sig: `eq-${a}-${b}-${c}-${d}`,
+      tier: 'Equal Fractions',
+      organs: [o1, o2],
+      text: `${F(a, b)} of ${o1.name} cells equals ${F(c, d)} of ${o2.name} cells. ${moreOrg.name} receives ${diffVal} more cells than ${lessOrg.name}. Find the total cells deployed.`,
+      steps: [
+        { prompt: `STEP 1: How do we balance ${F(a, b)} of ${o1.name} = ${F(c, d)} of ${o2.name}?`, choices: step1Choices },
+        { prompt: `STEP 2: After making numerators equal to ${numLCM}, find the balanced units:`, choices: step2Choices },
+        { prompt: `STEP 3: Difference = ${diffU}u = ${diffVal} cells. Find total cells (${u1 + u2}u):`, choices: step3Choices }
+      ],
+      model: {
+        type: 'compare',
+        labels: [o1.name, o2.name],
+        colors: [o1.color, o2.color],
+        initUnits: [b, d],
+        balUnits: [u1, u2],
+        eqNum: numLCM,
+        unitVal,
+        diffVal,
+        targetVal: totalVal
+      }
+    };
+  }
+
+  // --- ARCHETYPE 2B: Repeated Identity (Rounds 3-4) ---
+  function genRepeatedIdentity() {
+    const sets = [
+      { a: 3, b: 8, c: 5, d: 6 },
+      { a: 4, b: 5, c: 1, d: 3 },
+      { a: 1, b: 4, c: 2, d: 3 },
+      { a: 2, b: 3, c: 3, d: 4 },
+      { a: 3, b: 4, c: 5, d: 6 }
+    ];
+    const s = pick(sets);
+    const { a, b, c, d } = s;
+    const midU = lcm(b, d);
+    const u1 = a * (midU / b);
+    const u3 = c * (midU / d);
+    const totalU = u1 + midU + u3;
+    const unitVal = randInt(4, 12);
+    const totalCells = totalU * unitVal;
+    const [o1, o2, o3] = pickOrgans(3); // o2 is repeated identity
+
+    const step1Correct = `${o2.name} (LCM of ${b} & ${d} = ${midU})`;
+    const step1Choices = makeChoices(step1Correct, [
+      { text: `${o1.name} (LCM of ${a} & ${c} = ${lcm(a, c)})`, diag: `Trap! ${o2.name} is the repeated organ in both fractions, so make ${o2.name}'s units the same.` },
+      { text: `${o3.name} (Total ${b + d} units)`, diag: `Trap! Look for the organ mentioned twice: ${o2.name}. Find LCM(${b}, ${d}) = ${midU}.` },
+      { text: `Add ${b} + ${d} = ${b + d} units`, diag: `Trap! We need equivalent ratios by taking LCM(${b}, ${d}) = ${midU} for ${o2.name}.` }
+    ]);
+
+    const step2Correct = `${o1.name}:${u1}u, ${o2.name}:${midU}u, ${o3.name}:${u3}u`;
+    const step2Choices = makeChoices(step2Correct, [
+      { text: `${o1.name}:${a}u, ${o2.name}:${midU}u, ${o3.name}:${c}u`, diag: `Trap! You forgot to scale ${o1.name} and ${o3.name} when scaling ${o2.name} to ${midU}u!` },
+      { text: `${o1.name}:${a}u, ${o2.name}:${b + d}u, ${o3.name}:${c}u`, diag: `Trap! Multiply both parts of each ratio so ${o2.name} becomes ${midU}u.` },
+      { text: `${o1.name}:${u3}u, ${o2.name}:${midU}u, ${o3.name}:${u1}u`, diag: `Trap! Check which ratio belongs to ${o1.name} (${F(a, b)}) vs ${o3.name} (${F(c, d)}).` }
+    ]);
+
+    const targetCells = u1 * unitVal;
+    const step3Correct = `${targetCells} cells`;
+    const step3Choices = makeChoices(step3Correct, [
+      { text: `${unitVal} cells`, diag: `Trap! ${unitVal} is 1 unit. Multiply by ${o1.name}'s ${u1} units!` },
+      { text: `${midU * unitVal} cells`, diag: `Trap! ${midU * unitVal} is ${o2.name}'s cells. We need ${o1.name} (${u1}u).` },
+      { text: `${u3 * unitVal} cells`, diag: `Trap! ${u3 * unitVal} is ${o3.name}'s cells. We need ${o1.name} (${u1}u).` }
+    ]);
+
+    return {
+      sig: `rep-${a}-${b}-${c}-${d}`,
+      tier: 'Repeated Identity',
+      organs: [o1, o2, o3],
+      text: `${o1.name} receives ${F(a, b)} as many cells as ${o2.name}. ${o3.name} receives ${F(c, d)} as many cells as ${o2.name}. Total cells = ${totalCells}. Find ${o1.name} cells.`,
+      steps: [
+        { prompt: `STEP 1: Which organ is the Repeated Identity to balance?`, choices: step1Choices },
+        { prompt: `STEP 2: Balance all 3 organs with ${o2.name} = ${midU} units:`, choices: step2Choices },
+        { prompt: `STEP 3: Total ${totalU}u = ${totalCells} cells. Find ${o1.name} (${u1}u):`, choices: step3Choices }
+      ],
+      model: {
+        type: 'repeated',
+        labels: [o1.name, o2.name, o3.name],
+        colors: [o1.color, o2.color, o3.color],
+        initUnits: [a, b, c],
+        balUnits: [u1, midU, u3],
+        totalU,
+        unitVal,
+        targetVal: targetCells
+      }
+    };
+  }
+
+  // --- ARCHETYPE 3A: Unchanged Total (Rounds 5-6) ---
+  function genUnchangedTotal() {
+    const cases = [
+      { a: 3, b: 5, c: 1, d: 2 }, // 8 -> 3, LCM 24: 9:15 -> 8:16 (transfer 1u)
+      { a: 5, b: 7, c: 1, d: 2 }, // 12 -> 3, LCM 12: 5:7 -> 4:8 (transfer 1u)
+      { a: 2, b: 5, c: 1, d: 1 }, // 7 -> 2, LCM 14: 4:10 -> 7:7 (transfer 3u)
+      { a: 1, b: 2, c: 3, d: 1 }  // 3 -> 4, LCM 12: 4:8 -> 9:3 (transfer 5u)
+    ];
+    const cs = pick(cases);
+    const { a, b, c, d } = cs;
+    const t1 = a + b;
+    const t2 = c + d;
+    const totLCM = lcm(t1, t2);
+    const a1 = a * (totLCM / t1), b1 = b * (totLCM / t1);
+    const a2 = c * (totLCM / t2), b2 = d * (totLCM / t2);
+    const transferU = Math.abs(a1 - a2);
+    const unitVal = randInt(5, 16);
+    const transferVal = transferU * unitVal;
+    const totalCells = totLCM * unitVal;
+    const [o1, o2] = pickOrgans(2);
+    const fromOrg = a1 > a2 ? o1 : o2;
+    const toOrg = a1 > a2 ? o2 : o1;
+
+    const step1Correct = `Unchanged Total (LCM of ${t1} & ${t2} = ${totLCM})`;
+    const step1Choices = makeChoices(step1Correct, [
+      { text: `Constant Difference (LCM of ${Math.abs(b - a)} & ${Math.abs(d - c)})`, diag: `Trap! Cells move from ${fromOrg.name} to ${toOrg.name}, so the TOTAL stays unchanged!` },
+      { text: `${o1.name} Unchanged (LCM of ${a} & ${c})`, diag: `Trap! Both organs change during a transfer, so balance the TOTAL units (${t1} and ${t2}).` },
+      { text: `Total stays ${t1 + t2} units`, diag: `Trap! Find the LCM of before-total (${t1}) and after-total (${t2}) = ${totLCM}.` }
+    ]);
+
+    const step2Correct = `Before ${a1}:${b1} → After ${a2}:${b2} (Δ=${transferU}u)`;
+    const step2Choices = makeChoices(step2Correct, [
+      { text: `Before ${a}:${b} → After ${c}:${d} (Δ=${Math.abs(a - c)}u)`, diag: `Trap! Before and After totals (${t1} vs ${t2}) were not balanced to ${totLCM}u yet!` },
+      { text: `Before ${a1}:${b1} → After ${a1}:${b2} (Δ=${Math.abs(b1 - b2)}u)`, diag: `Trap! Both organs must sum to ${totLCM}u in the After state (${a2}:${b2}).` },
+      { text: `Before ${a2}:${b2} → After ${a1}:${b1} (Δ=${transferU + 1}u)`, diag: `Trap! Check the transfer difference: |${a1} - ${a2}| = ${transferU}u.` }
+    ]);
+
+    const step3Correct = `${totalCells} cells`;
+    const step3Choices = makeChoices(step3Correct, [
+      { text: `${unitVal} cells`, diag: `Trap! ${unitVal} is 1 unit. Multiply by ${totLCM} total units!` },
+      { text: `${a1 * unitVal} cells`, diag: `Trap! That is only ${o1.name} at first. Total cells = ${totLCM} × ${unitVal} = ${totalCells}.` },
+      { text: `${transferVal * t1} cells`, diag: `Trap! ${transferVal} cells = ${transferU} balanced units, not 1 original unit.` }
+    ]);
+
+    return {
+      sig: `ut-${a}-${b}-${c}-${d}`,
+      tier: 'Unchanged Total (Cell Transfer)',
+      organs: [o1, o2],
+      text: `At first, ${o1.name} had ${F(a, b)} as many cells as ${o2.name}. After ${transferVal} cells transferred from ${fromOrg.name} to ${toOrg.name}, ${o1.name} had ${F(c, d)} as many as ${o2.name}. Find total cells.`,
+      steps: [
+        { prompt: `STEP 1: Cells transferred between organs. What stays unchanged?`, choices: step1Choices },
+        { prompt: `STEP 2: Balance Before & After totals to ${totLCM} units:`, choices: step2Choices },
+        { prompt: `STEP 3: ${transferU}u transferred = ${transferVal} cells. Find total (${totLCM}u):`, choices: step3Choices }
+      ],
+      model: {
+        type: 'beforeAfter',
+        labels: [o1.name, o2.name],
+        colors: [o1.color, o2.color],
+        beforeInit: [a, b],
+        afterInit: [c, d],
+        beforeBal: [a1, b1],
+        afterBal: [a2, b2],
+        unitVal,
+        deltaU: transferU,
+        deltaVal: transferVal,
+        targetVal: totalCells
+      }
+    };
+  }
+
+  // --- ARCHETYPE 3B: External Unchanged (Rounds 5-6) ---
+  function genExternalUnchanged() {
+    const cases = [
+      { a: 2, b: 3, c: 4, d: 5 }, // O1 unchanged: 2:3 -> 4:5 => 4:6 -> 4:5 (O2 -1u)
+      { a: 3, b: 4, c: 2, d: 3 }, // O1 unchanged: 3:4 -> 2:3 => 6:8 -> 6:9 (O2 +1u)
+      { a: 2, b: 3, c: 3, d: 4 }, // O1 unchanged: 2:3 -> 3:4 => 6:9 -> 6:8 (O2 -1u)
+      { a: 4, b: 5, c: 5, d: 6 }  // O1 unchanged: 4:5 -> 5:6 => 20:25 -> 20:24 (O2 -1u)
+    ];
+    const cs = pick(cases);
+    const { a, b, c, d } = cs;
+    const o1LCM = lcm(a, c);
+    const b1 = b * (o1LCM / a);
+    const b2 = d * (o1LCM / c);
+    const diffU = Math.abs(b2 - b1);
+    const added = b2 > b1;
+    const unitVal = randInt(8, 25);
+    const changeVal = diffU * unitVal;
+    const o1Cells = o1LCM * unitVal;
+    const [o1, o2] = pickOrgans(2);
+
+    const step1Correct = `${o1.name} is Unchanged (LCM = ${o1LCM})`;
+    const step1Choices = makeChoices(step1Correct, [
+      { text: `${o2.name} is Unchanged (LCM = ${lcm(b, d)})`, diag: `Trap! Cells only ${added ? 'arrived at' : 'left'} ${o2.name}, so ${o1.name} is the unchanged organ!` },
+      { text: `Total is Unchanged`, diag: `Trap! External cells ${added ? 'entered' : 'left'} ${o2.name}, so total changed. Keep ${o1.name} unchanged!` },
+      { text: `Difference is Constant`, diag: `Trap! Only ${o2.name} changed, so the difference changed too. Balance ${o1.name} = ${o1LCM}u.` }
+    ]);
+
+    const step2Correct = `Before ${o1LCM}:${b1} → After ${o1LCM}:${b2}`;
+    const step2Choices = makeChoices(step2Correct, [
+      { text: `Before ${a}:${b} → After ${c}:${d}`, diag: `Trap! ${o1.name}'s units (${a} vs ${c}) must be made equal to ${o1LCM} first!` },
+      { text: `Before ${o1LCM}:${b} → After ${o1LCM}:${d}`, diag: `Trap! Remember to scale ${o2.name} by the same factor as ${o1.name}!` },
+      { text: `Before ${b1}:${o1LCM} → After ${b2}:${o1LCM}`, diag: `Trap! Keep ${o1.name} first (${o1LCM}u) and ${o2.name} second (${b1}u → ${b2}u).` }
+    ]);
+
+    const step3Correct = `${o1Cells} cells`;
+    const step3Choices = makeChoices(step3Correct, [
+      { text: `${unitVal} cells`, diag: `Trap! ${unitVal} is 1 unit. ${o1.name} has ${o1LCM} units = ${o1Cells} cells.` },
+      { text: `${b1 * unitVal} cells`, diag: `Trap! That is ${o2.name} at first (${b1}u). We need ${o1.name} (${o1LCM}u).` },
+      { text: `${b2 * unitVal} cells`, diag: `Trap! That is ${o2.name} in the end (${b2}u). We need ${o1.name} (${o1LCM}u).` }
+    ]);
+
+    return {
+      sig: `eu-${a}-${b}-${c}-${d}`,
+      tier: 'External Unchanged',
+      organs: [o1, o2],
+      text: `${o1.name} had ${F(a, b)} as many cells as ${o2.name}. After ${changeVal} cells ${added ? 'arrived at' : 'left'} ${o2.name}, ${o1.name} had ${F(c, d)} as many as ${o2.name}. Find ${o1.name} cells.`,
+      steps: [
+        { prompt: `STEP 1: Only ${o2.name} changed. What stays unchanged?`, choices: step1Choices },
+        { prompt: `STEP 2: Balance ${o1.name} to ${o1LCM} units in Before & After:`, choices: step2Choices },
+        { prompt: `STEP 3: ${diffU}u = ${changeVal} cells. Find ${o1.name} (${o1LCM}u):`, choices: step3Choices }
+      ],
+      model: {
+        type: 'beforeAfter',
+        labels: [o1.name, o2.name],
+        colors: [o1.color, o2.color],
+        beforeInit: [a, b],
+        afterInit: [c, d],
+        beforeBal: [o1LCM, b1],
+        afterBal: [o1LCM, b2],
+        unitVal,
+        deltaU: diffU,
+        deltaVal: changeVal,
+        targetVal: o1Cells
+      }
+    };
+  }
+
+  // --- ARCHETYPE 3C: Constant Difference (Rounds 5-6) ---
+  function genConstantDifference() {
+    const cases = [
+      { a: 3, b: 5, c: 1, d: 2 }, // diff 2 & 1 -> LCM 2: 3:5 -> 2:4 (each -1u)
+      { a: 2, b: 5, c: 1, d: 3 }, // diff 3 & 2 -> LCM 6: 4:10 -> 3:9 (each -1u)
+      { a: 1, b: 5, c: 1, d: 3 }  // diff 4 & 2 -> LCM 4: 1:5 -> 2:6 (each +1u)
+    ];
+    const cs = pick(cases);
+    const { a, b, c, d } = cs;
+    const d1 = b - a, d2 = d - c;
+    const diffLCM = lcm(d1, d2);
+    const a1 = a * (diffLCM / d1), b1 = b * (diffLCM / d1);
+    const a2 = c * (diffLCM / d2), b2 = d * (diffLCM / d2);
+    const changeU = Math.abs(a1 - a2);
+    const usedUp = a1 > a2;
+    const unitVal = randInt(6, 18);
+    const changeVal = changeU * unitVal;
+    const ansCells = a2 * unitVal;
+    const [o1, o2] = pickOrgans(2);
+
+    const step1Correct = `Constant Difference (LCM of ${d1} & ${d2} = ${diffLCM})`;
+    const step1Choices = makeChoices(step1Correct, [
+      { text: `Unchanged Total`, diag: `Trap! Both organs ${usedUp ? 'used up' : 'gained'} the SAME amount, so the DIFFERENCE stays constant!` },
+      { text: `${o1.name} Unchanged`, diag: `Trap! Both organs changed by ${changeVal} cells. Keep the DIFFERENCE constant!` },
+      { text: `Difference stays ${d1 + d2} units`, diag: `Trap! Find LCM of before-difference (${d1}) and after-difference (${d2}) = ${diffLCM}.` }
+    ]);
+
+    const step2Correct = `Before ${a1}:${b1} → After ${a2}:${b2} (Diff=${diffLCM}u)`;
+    const step2Choices = makeChoices(step2Correct, [
+      { text: `Before ${a}:${b} → After ${c}:${d}`, diag: `Trap! Differences (${d1} vs ${d2}) are not equal yet. Scale both to ${diffLCM}u!` },
+      { text: `Before ${a1}:${b1} → After ${c}:${d}`, diag: `Trap! Remember to scale the After ratio so its difference is also ${diffLCM}u.` },
+      { text: `Before ${a2}:${b2} → After ${a1}:${b1}`, diag: `Trap! Check Before (${F(a, b)}) vs After (${F(c, d)}) order.` }
+    ]);
+
+    const step3Correct = `${ansCells} cells`;
+    const step3Choices = makeChoices(step3Correct, [
+      { text: `${unitVal} cells`, diag: `Trap! ${unitVal} is 1 unit. ${o1.name} in the end has ${a2} units = ${ansCells} cells.` },
+      { text: `${a1 * unitVal} cells`, diag: `Trap! That is ${o1.name} AT FIRST (${a1}u). We need ${o1.name} IN THE END (${a2}u).` },
+      { text: `${b2 * unitVal} cells`, diag: `Trap! That is ${o2.name} in the end (${b2}u). We need ${o1.name} (${a2}u).` }
+    ]);
+
+    return {
+      sig: `cd-${a}-${b}-${c}-${d}`,
+      tier: 'Constant Difference',
+      organs: [o1, o2],
+      text: `${o1.name} had ${F(a, b)} as many cells as ${o2.name}. After BOTH organs ${usedUp ? 'used up' : 'received'} ${changeVal} cells each, ${o1.name} had ${F(c, d)} as many as ${o2.name}. Find ${o1.name} cells in the end.`,
+      steps: [
+        { prompt: `STEP 1: Both organs changed by the same amount. What stays constant?`, choices: step1Choices },
+        { prompt: `STEP 2: Balance Before & After difference to ${diffLCM} units:`, choices: step2Choices },
+        { prompt: `STEP 3: Each changed by ${changeU}u = ${changeVal} cells. Find ${o1.name} in end (${a2}u):`, choices: step3Choices }
+      ],
+      model: {
+        type: 'beforeAfter',
+        labels: [o1.name, o2.name],
+        colors: [o1.color, o2.color],
+        beforeInit: [a, b],
+        afterInit: [c, d],
+        beforeBal: [a1, b1],
+        afterBal: [a2, b2],
+        unitVal,
+        deltaU: changeU,
+        deltaVal: changeVal,
+        targetVal: ansCells
+      }
+    };
+  }
+
+  // --- ARCHETYPE 4: Number of Units x Healing Value (Rounds 7+) ---
+  function genUnitsTimesValue() {
+    const configs = [
+      { a: 1, b: 4, c: 2, d: 3, v1: 8, v2: 5, v3: 3 }, // 12u: 3,6,3 -> 1 set = 24+30+9 = 63
+      { a: 1, b: 4, c: 2, d: 5, v1: 5, v2: 4, v3: 3 }, // 20u: 5,6,9 -> 1 set = 25+24+27 = 76
+      { a: 1, b: 3, c: 1, d: 2, v1: 7, v2: 5, v3: 3 }  // 6u: 2,2,2 -> 1 set = 14+10+6 = 30
+    ];
+    const cfg = pick(configs);
+    const { a, b, c, d, v1, v2, v3 } = cfg;
+    const remNum = b - a;
+    const g2 = gcd(c * remNum, d * b);
+    const o2N = (c * remNum) / g2;
+    const o2D = (d * b) / g2;
+    const totalU = lcm(b, o2D);
+    const u1 = (a * totalU) / b;
+    const u2 = (o2N * totalU) / o2D;
+    const u3 = totalU - u1 - u2;
+
+    const setHP = u1 * v1 + u2 * v2 + u3 * v3;
+    const numSets = randInt(3, 12);
+    const totalHP = setHP * numSets;
+    const totalCells = totalU * numSets;
+    const [o1, o2, o3] = pickOrgans(3);
+
+    const step1Correct = `Alpha:${u1}u, Beta:${u2}u, Gamma:${u3}u (${totalU}u)`;
+    const step1Choices = makeChoices(step1Correct, [
+      { text: `Alpha:${a}u, Beta:${c}u, Gamma:${Math.max(1, b - a - c)}u`, diag: `Trap! Find ${F(c, d)} of the REMAINDER (${F(remNum, b)}) to get balanced units (${totalU}u total).` },
+      { text: `Alpha:${u1}u, Beta:${u3}u, Gamma:${u2}u`, diag: `Trap! Beta gets ${F(c, d)} of remainder (${u2}u) and Gamma gets the rest (${u3}u).` },
+      { text: `Alpha:${u2}u, Beta:${u1}u, Gamma:${u3}u`, diag: `Trap! Alpha is ${F(a, b)} of ${totalU}u = ${u1}u.` }
+    ]);
+
+    const step2Correct = `${setHP} HP per set`;
+    const step2Choices = makeChoices(step2Correct, [
+      { text: `${v1 + v2 + v3} HP per set`, diag: `Trap! Multiply each cell type's UNITS by its HP: (${u1}×${v1}) + (${u2}×${v2}) + (${u3}×${v3}) = ${setHP} HP.` },
+      { text: `${totalU * v1} HP per set`, diag: `Trap! Not all cells are Alpha (${v1} HP). Use ${v1}, ${v2}, and ${v3} HP for each group.` },
+      { text: `${u1 * v1 + u2 * v2} HP per set`, diag: `Trap! Don't forget Gamma cells (${u3} × ${v3} = ${u3 * v3} HP)!` }
+    ]);
+
+    const step3Correct = `${totalCells} cells`;
+    const step3Choices = makeChoices(step3Correct, [
+      { text: `${numSets} cells`, diag: `Trap! ${numSets} is the number of SETS. Multiply by ${totalU} units per set = ${totalCells} cells!` },
+      { text: `${u1 * numSets} cells`, diag: `Trap! That is only Alpha cells (${u1}u). Total cells = ${totalU} × ${numSets} = ${totalCells}.` },
+      { text: `${Math.round(totalHP / (v1 + v2 + v3))} cells`, diag: `Trap! Divide total HP (${totalHP}) by 1 set's HP (${setHP}) = ${numSets} sets, then × ${totalU}.` }
+    ]);
+
+    return {
+      sig: `uv-${a}-${b}-${c}-${d}-${v1}`,
+      tier: 'Units × Healing Value',
+      organs: [o1, o2, o3],
+      text: `${F(a, b)} of cells are Alpha (${v1} HP), ${F(c, d)} of remainder are Beta (${v2} HP), rest are Gamma (${v3} HP). Total healing = ${totalHP} HP. Find total cells.`,
+      steps: [
+        { prompt: `STEP 1: Build balanced unit counts for 1 complete set:`, choices: step1Choices },
+        { prompt: `STEP 2: Find total Healing Power of 1 set (${u1}×${v1} + ${u2}×${v2} + ${u3}×${v3}):`, choices: step2Choices },
+        { prompt: `STEP 3: ${totalHP} HP ÷ ${setHP} HP = ${numSets} sets. Find total cells:`, choices: step3Choices }
+      ],
+      model: {
+        type: 'partWhole',
+        labels: [`Alpha (${v1}HP)`, `Beta (${v2}HP)`, `Gamma (${v3}HP)`],
+        colors: ['#38bdf8', '#c084fc', '#34d399'],
+        initUnits: [a, remNum],
+        initLabels: ['Alpha', 'Remainder'],
+        balUnits: [u1, u2, u3],
+        totalU,
+        unitVal: numSets,
+        knownIdx: 2,
+        knownVal: totalHP,
+        askTotal: true,
+        targetVal: totalCells
+      }
+    };
+  }
+
+  function generateProblem(round) {
+    let prob = null;
+    for (let attempt = 0; attempt < 15; attempt++) {
+      if (state.difficulty === 'p4') {
+        if (round <= 2) {
+          prob = Math.random() < 0.5 ? genP4AddSub() : genP4CleanRemainder();
+        } else if (round <= 4) {
+          prob = Math.random() < 0.5 ? genP4EqualTransfer() : genP4GroupsFraction();
+        } else if (round <= 6) {
+          prob = Math.random() < 0.5 ? genEqualFractions() : genRepeatedIdentity();
+        } else {
+          const p4Pool = [
+            genP4AddSub, genP4CleanRemainder, genP4EqualTransfer,
+            genP4GroupsFraction, genEqualFractions, genRepeatedIdentity
+          ];
+          prob = pick(p4Pool)();
+        }
+      } else {
+        if (round <= 2) {
+          prob = genPartWholeRemainder();
+        } else if (round <= 4) {
+          prob = Math.random() < 0.5 ? genEqualFractions() : genRepeatedIdentity();
+        } else if (round <= 6) {
+          const r = Math.random();
+          if (r < 0.34) prob = genUnchangedTotal();
+          else if (r < 0.67) prob = genExternalUnchanged();
+          else prob = genConstantDifference();
+        } else {
+          const pool = [
+            genUnitsTimesValue, genUnitsTimesValue,
+            genPartWholeRemainder, genEqualFractions, genRepeatedIdentity,
+            genUnchangedTotal, genExternalUnchanged, genConstantDifference
+          ];
+          prob = pick(pool)();
+        }
+      }
+      if (!historyBuffer.includes(prob.sig)) break;
+    }
+    historyBuffer.push(prob.sig);
+    if (historyBuffer.length > 6) historyBuffer.shift();
+    return prob;
+  }
+
+  // =========================================================================
+  // 6. GAME STATE, PLAYERS & PARTICLE SYSTEM
+  // =========================================================================
+  const state = {
+    screen: 'title', // 'title' | 'playing' | 'deploying' | 'gameover'
+    mode: 'solo',    // 'solo' | 'coop' | 'duel'
+    difficulty: 'p5', // 'p4' | 'p5'
+    timerEnabled: true,
+    round: 1,
+    step: 0,         // 0, 1, 2
+    problem: null,
+    shields: 4,
+    maxShields: 4,
+    score: 0,
+    combo: 0,
+    roundStartTime: 0,
+    stepAnim: 0,     // 0..1 transition animation for bar model
+    flashRed: 0,
+    flashGreen: 0,
+    diagToast: null, // { text, timer }
+    deployTimer: 0,
+    deployDuration: 2.2,
+    deploySupercharges: 0,
+    particles: [],
+    floatingTexts: [],
+
+    // Players (P1 & P2)
+    p1: { cursor: 0, locked: false, stars: 0, step: 0 },
+    p2: { cursor: 1, locked: false, stars: 0, step: 0 },
+    duelWinner: null,
+    failReason: '',
+    time: 0
+  };
+
+  function getPatientVitality() {
+    const sum = ORGANS.reduce((acc, o) => acc + o.hp, 0);
+    return Math.round(sum / ORGANS.length);
+  }
+
+  function handleOrganDepleted(org) {
+    if (state.screen === 'gameover') return;
+    const bp = layout.bodyPanel;
+    const ox = bp.x + bp.w * org.rx;
+    const oy = bp.y + bp.h * org.ry;
+
+    if (state.mode === 'duel') {
+      org.hp = 40;
+      state.flashRed = 0.6;
+      AudioEngine.playError();
+      spawnFloatingText(`⚡ ${org.name.toUpperCase()} AUTO-STABILIZED!`, bp.x + bp.w / 2, oy, '#fbbf24');
+      return;
+    }
+
+    if (state.shields > 0) {
+      state.shields--;
+      org.hp = 40;
+      state.combo = 0;
+      state.flashRed = 0.65;
+      AudioEngine.playError();
+      spawnFloatingText(`⚡ ${org.name.toUpperCase()} STABILIZED (-1 SHIELD)`, bp.x + bp.w / 2, Math.max(bp.y + 36, oy), '#f87171');
+      state.diagToast = {
+        text: `Emergency Bio-Shield! ${org.name} hit 0% HP and used 1 Shield to stabilize at 40%. (${state.shields} left)`,
+        timer: 4.5
+      };
+    } else {
+      org.hp = 0;
+      state.failReason = `${org.name} reached 0% HP with no Bio-Shields remaining!`;
+      state.screen = 'gameover';
+      AudioEngine.playGameOver();
+    }
+  }
+
+  function startGame(mode) {
+    AudioEngine.unlock();
+    AudioEngine.playLockIn();
+    state.mode = mode;
+    state.screen = 'playing';
+    state.round = 1;
+    state.score = 0;
+    state.combo = 0;
+    state.shields = mode === 'coop' ? 5 : 4;
+    state.maxShields = state.shields;
+    state.p1 = { cursor: 0, locked: false, stars: 0, step: 0 };
+    state.p2 = { cursor: 1, locked: false, stars: 0, step: 0 };
+    state.diagToast = null;
+    state.failReason = '';
+    state.particles = [];
+    state.floatingTexts = [];
+    resetOrgans();
+    loadRound(1);
+  }
+
+  function loadRound(r) {
+    state.round = r;
+    state.step = 0;
+    state.stepAnim = 0;
+    state.roundStartTime = performance.now();
+    state.problem = generateProblem(r);
+    state.p1.locked = false;
+    state.p2.locked = false;
+    state.p1.step = 0;
+    state.p2.step = 0;
+    state.duelWinner = null;
+    state.screen = 'playing';
+
+    // Gentle initial inflammation dip on target organs
+    state.problem.organs.forEach(o => {
+      o.hp = Math.max(35, o.hp - randInt(2, 5));
+    });
+  }
+
+  function getActiveCoopPlayer() {
+    // Alternating roles on Step 0 & Step 1; both players lock in Step 2!
+    if (state.step === 2) return 'both';
+    const p1First = state.round % 2 === 1;
+    if (state.step === 0) return p1First ? 'p1' : 'p2';
+    return p1First ? 'p2' : 'p1';
+  }
+
+  function spawnFloatingText(text, x, y, color) {
+    state.floatingTexts.push({ text, x, y, vy: -42, life: 1.3, maxLife: 1.3, color });
+  }
+
+  function spawnDeployCells(count, supercharged = false) {
+    const mp = layout.modelPanel;
+    const bp = layout.bodyPanel;
+    const targets = state.problem ? state.problem.organs : [ORGANS[0]];
+    for (let i = 0; i < count; i++) {
+      const org = targets[i % targets.length];
+      const sx = mp.x + mp.w * (0.2 + Math.random() * 0.6);
+      const sy = mp.y + mp.h * (0.25 + Math.random() * 0.5);
+      const tx = bp.x + bp.w * org.rx + (Math.random() - 0.5) * 14;
+      const ty = bp.y + bp.h * org.ry + (Math.random() - 0.5) * 14;
+      state.particles.push({
+        x: sx, y: sy, sx, sy, tx, ty,
+        t: 0,
+        speed: 0.9 + Math.random() * 0.7,
+        color: supercharged ? '#fde047' : org.color,
+        size: supercharged ? 5.5 : 4,
+        organ: org
+      });
+    }
+  }
+
+  function triggerDeployment(winnerTag = null) {
+    state.screen = 'deploying';
+    state.deployTimer = state.deployDuration;
+    state.deploySupercharges = 0;
+    state.flashGreen = 0.5;
+    AudioEngine.playDeployArpeggio();
+
+    const elapsedSec = (performance.now() - state.roundStartTime) / 1000;
+    const speedBonus = state.timerEnabled
+      ? Math.max(0, Math.round(Math.max(0, 65 - elapsedSec) * 6))
+      : 100;
+    state.combo++;
+    const roundPts = 250 + speedBonus + state.combo * 40;
+    state.score += roundPts;
+
+    if (state.mode === 'duel' && winnerTag) {
+      if (winnerTag === 'p1') state.p1.stars++;
+      else state.p2.stars++;
+      state.duelWinner = winnerTag;
+    }
+
+    // Generous heal on target organs + systemic boost
+    const healAmt = 24 + Math.min(16, Math.round(speedBonus / 20));
+    state.problem.organs.forEach(o => {
+      o.hp = Math.min(100, o.hp + healAmt);
+    });
+    ORGANS.forEach(o => {
+      o.hp = Math.min(100, o.hp + 6);
+    });
+
+    spawnDeployCells(28, false);
+    const bp = layout.bodyPanel;
+    const surgeLabel = state.timerEnabled ? `+${roundPts} PTS! SPEED SURGE!` : `+${roundPts} PTS! CELLS DEPLOYED!`;
+    spawnFloatingText(surgeLabel, bp.x + bp.w / 2, bp.y + bp.h * 0.2, '#4ade80');
+  }
+
+  function handleSupercharge() {
+    if (state.screen !== 'deploying' || state.deploySupercharges >= 8) return;
+    state.deploySupercharges++;
+    AudioEngine.playSupercharge();
+    state.score += 25;
+    state.problem.organs.forEach(o => {
+      o.hp = Math.min(100, o.hp + 2.5);
+    });
+    spawnDeployCells(8, true);
+  }
+
+  function submitChoice(playerId, cardIdx) {
+    if (state.screen === 'deploying') {
+      handleSupercharge();
+      return;
+    }
+    if (state.screen !== 'playing' || !state.problem) return;
+
+    // Co-op role gating
+    if (state.mode === 'coop') {
+      const active = getActiveCoopPlayer();
+      if (active === 'p1' && playerId !== 'p1') return;
+      if (active === 'p2' && playerId !== 'p2') return;
+    }
+
+    const stepIdx = state.mode === 'duel'
+      ? (playerId === 'p1' ? state.p1.step : state.p2.step)
+      : state.step;
+
+    const stepObj = state.problem.steps[stepIdx];
+    const choice = stepObj.choices[cardIdx];
+    if (!choice) return;
+
+    if (choice.correct) {
+      if (state.mode === 'coop' && state.step === 2) {
+        if (playerId === 'p1') state.p1.locked = true;
+        if (playerId === 'p2') state.p2.locked = true;
+        AudioEngine.playLockIn();
+        if (state.p1.locked && state.p2.locked) {
+          triggerDeployment();
+        }
+        return;
+      }
+
+      if (state.mode === 'duel') {
+        const p = playerId === 'p1' ? state.p1 : state.p2;
+        p.step++;
+        if (p.step > state.step) {
+          state.step = Math.min(2, p.step);
+          state.stepAnim = 0;
+        }
+        if (p.step >= 3) {
+          triggerDeployment(playerId);
+        } else {
+          AudioEngine.playSplitShimmer();
+        }
+        return;
+      }
+
+      // Solo or Co-op Step 0/1
+      if (state.step < 2) {
+        state.step++;
+        state.stepAnim = 0;
+        state.score += 60;
+        AudioEngine.playSplitShimmer();
+        const mp = layout.modelPanel;
+        spawnFloatingText(state.step === 1 ? 'MODEL BUILT!' : 'UNITS BALANCED!', mp.x + mp.w / 2, mp.y + 44, '#38bdf8');
+      } else {
+        triggerDeployment();
+      }
+    } else {
+      // Misconception Trap!
+      AudioEngine.playError();
+      state.flashRed = 0.55;
+      state.combo = 0;
+      if (state.mode !== 'duel') {
+        state.shields = Math.max(0, state.shields - 1);
+      }
+      state.diagToast = { text: choice.diag, timer: 4.5 };
+
+      if (state.shields <= 0 && state.mode !== 'duel') {
+        state.failReason = 'All Bio-Shields were depleted by calculation traps!';
+        state.screen = 'gameover';
+        AudioEngine.playGameOver();
+        return;
+      }
+
+      // Minor wound flare-up
+      for (const o of state.problem.organs) {
+        o.hp = Math.max(0, o.hp - 4);
+        if (o.hp <= 0) {
+          handleOrganDepleted(o);
+          if (state.screen === 'gameover') return;
+        }
+      }
+    }
+  }
+
+  // =========================================================================
+  // 7. INPUT HANDLING (MOUSE, TOUCH, KEYBOARD & DUAL GAMEPADS)
+  // =========================================================================
+  const mouse = { x: -1000, y: -1000 };
+
+  function hitRect(px, py, r) {
+    return r && px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
+  }
+
+  function handlePointerDown(px, py) {
+    AudioEngine.unlock();
+    mouse.x = px;
+    mouse.y = py;
+
+    if (state.screen === 'title') {
+      for (const t of layout.titleToggles) {
+        if (hitRect(px, py, t)) {
+          if (t.id === 'level_p4') state.difficulty = 'p4';
+          else if (t.id === 'level_p5') state.difficulty = 'p5';
+          else if (t.id === 'timer_on') state.timerEnabled = true;
+          else if (t.id === 'timer_off') state.timerEnabled = false;
+          AudioEngine.playTick();
+          return;
+        }
+      }
+      for (const b of layout.titleButtons) {
+        if (hitRect(px, py, b)) {
+          startGame(b.id);
+          return;
+        }
+      }
+      return;
+    }
+
+    if (state.screen === 'gameover') {
+      for (const b of layout.gameOverButtons) {
+        if (hitRect(px, py, b)) {
+          if (b.id === 'restart') startGame(state.mode);
+          else {
+            state.screen = 'title';
+            AudioEngine.playTick();
+          }
+          return;
+        }
+      }
+      return;
+    }
+
+    // In-game HUD controls
+    if (hitRect(px, py, layout.hudButtons.level)) {
+      state.difficulty = state.difficulty === 'p5' ? 'p4' : 'p5';
+      AudioEngine.playTick();
+      loadRound(state.round);
+      return;
+    }
+    if (hitRect(px, py, layout.hudButtons.timer)) {
+      state.timerEnabled = !state.timerEnabled;
+      AudioEngine.playTick();
+      return;
+    }
+    if (hitRect(px, py, layout.hudButtons.mute)) {
+      AudioEngine.toggleMute();
+      return;
+    }
+    if (hitRect(px, py, layout.hudButtons.menu)) {
+      state.screen = 'title';
+      AudioEngine.playTick();
+      return;
+    }
+
+    if (state.screen === 'deploying') {
+      handleSupercharge();
+      return;
+    }
+
+    if (state.screen === 'playing') {
+      for (const c of layout.cards) {
+        if (hitRect(px, py, c)) {
+          state.p1.cursor = c.idx;
+          submitChoice('p1', c.idx);
+          return;
+        }
+      }
+    }
+  }
+
+  canvas.addEventListener('mousemove', e => {
+    const rect = canvas.getBoundingClientRect();
+    mouse.x = e.clientX - rect.left;
+    mouse.y = e.clientY - rect.top;
+    if (state.screen === 'playing' && state.mode === 'solo') {
+      for (const c of layout.cards) {
+        if (hitRect(mouse.x, mouse.y, c)) {
+          if (state.p1.cursor !== c.idx) {
+            state.p1.cursor = c.idx;
+            AudioEngine.playTick();
+          }
+          break;
+        }
+      }
+    }
+  });
+
+  canvas.addEventListener('mousedown', e => {
+    const rect = canvas.getBoundingClientRect();
+    handlePointerDown(e.clientX - rect.left, e.clientY - rect.top);
+  });
+
+  canvas.addEventListener('touchstart', e => {
+    e.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const t = e.touches[0];
+    handlePointerDown(t.clientX - rect.left, t.clientY - rect.top);
+  }, { passive: false });
+
+  function moveCursor(player, dx, dy) {
+    let col = player.cursor % 2;
+    let row = Math.floor(player.cursor / 2);
+    col = (col + dx + 2) % 2;
+    row = (row + dy + 2) % 2;
+    const next = row * 2 + col;
+    if (next !== player.cursor) {
+      player.cursor = next;
+      AudioEngine.playTick();
+    }
+  }
+
+  window.addEventListener('keydown', e => {
+    AudioEngine.unlock();
+    const k = e.code;
+
+    if (state.screen === 'title') {
+      if (k === 'KeyT') { state.timerEnabled = !state.timerEnabled; AudioEngine.playTick(); }
+      else if (k === 'KeyL') { state.difficulty = state.difficulty === 'p5' ? 'p4' : 'p5'; AudioEngine.playTick(); }
+      else if (k === 'Digit4') { state.difficulty = 'p4'; AudioEngine.playTick(); }
+      else if (k === 'Digit5') { state.difficulty = 'p5'; AudioEngine.playTick(); }
+      else if (k === 'Digit1' || k === 'Enter' || k === 'Space') startGame('solo');
+      else if (k === 'Digit2') startGame('coop');
+      else if (k === 'Digit3') startGame('duel');
+      return;
+    }
+
+    if (state.screen === 'gameover') {
+      if (k === 'Space' || k === 'Enter') startGame(state.mode);
+      else if (k === 'Escape') state.screen = 'title';
+      return;
+    }
+
+    if (state.screen === 'deploying') {
+      if (k === 'Space' || k === 'Enter' || k === 'KeyF') handleSupercharge();
+      return;
+    }
+
+    // P1 controls (WASD + F/Space; in Solo also Arrows + Enter)
+    if (k === 'KeyA') moveCursor(state.p1, -1, 0);
+    else if (k === 'KeyD') moveCursor(state.p1, 1, 0);
+    else if (k === 'KeyW') moveCursor(state.p1, 0, -1);
+    else if (k === 'KeyS') moveCursor(state.p1, 0, 1);
+    else if (k === 'Space' || k === 'KeyF') {
+      e.preventDefault();
+      submitChoice('p1', state.p1.cursor);
+    }
+
+    if (state.mode === 'solo') {
+      if (k === 'ArrowLeft') moveCursor(state.p1, -1, 0);
+      else if (k === 'ArrowRight') moveCursor(state.p1, 1, 0);
+      else if (k === 'ArrowUp') moveCursor(state.p1, 0, -1);
+      else if (k === 'ArrowDown') moveCursor(state.p1, 0, 1);
+      else if (k === 'Enter') submitChoice('p1', state.p1.cursor);
+    } else {
+      // P2 controls (Arrows + Enter)
+      if (k === 'ArrowLeft') moveCursor(state.p2, -1, 0);
+      else if (k === 'ArrowRight') moveCursor(state.p2, 1, 0);
+      else if (k === 'ArrowUp') moveCursor(state.p2, 0, -1);
+      else if (k === 'ArrowDown') moveCursor(state.p2, 0, 1);
+      else if (k === 'Enter') submitChoice('p2', state.p2.cursor);
+    }
+  });
+
+  // Strict edge-triggered Dual Gamepad Poller (8BitDo / Standard Gamepads)
+  const gpState = [
+    { a: false, up: false, down: false, left: false, right: false, cooldown: 0 },
+    { a: false, up: false, down: false, left: false, right: false, cooldown: 0 }
+  ];
+
+  function pollGamepads(dt) {
+    if (!navigator.getGamepads) return;
+    const pads = navigator.getGamepads();
+    for (let i = 0; i < 2; i++) {
+      const gp = pads[i];
+      const prev = gpState[i];
+      if (prev.cooldown > 0) prev.cooldown -= dt;
+      if (!gp) continue;
+
+      const axX = gp.axes[0] || 0;
+      const axY = gp.axes[1] || 0;
+      const up = (gp.buttons[12] && gp.buttons[12].pressed) || axY < -0.5;
+      const down = (gp.buttons[13] && gp.buttons[13].pressed) || axY > 0.5;
+      const left = (gp.buttons[14] && gp.buttons[14].pressed) || axX < -0.5;
+      const right = (gp.buttons[15] && gp.buttons[15].pressed) || axX > 0.5;
+      const btnA = (gp.buttons[0] && gp.buttons[0].pressed) || (gp.buttons[1] && gp.buttons[1].pressed);
+
+      const playerObj = i === 0 ? state.p1 : state.p2;
+      const playerId = i === 0 ? 'p1' : 'p2';
+
+      if (prev.cooldown <= 0) {
+        if (left && !prev.left) { moveCursor(playerObj, -1, 0); prev.cooldown = 0.16; }
+        else if (right && !prev.right) { moveCursor(playerObj, 1, 0); prev.cooldown = 0.16; }
+        else if (up && !prev.up) { moveCursor(playerObj, 0, -1); prev.cooldown = 0.16; }
+        else if (down && !prev.down) { moveCursor(playerObj, 0, 1); prev.cooldown = 0.16; }
+      }
+
+      if (btnA && !prev.a) {
+        AudioEngine.unlock();
+        if (state.screen === 'title') startGame(i === 0 ? 'solo' : 'coop');
+        else if (state.screen === 'gameover') startGame(state.mode);
+        else submitChoice(playerId, playerObj.cursor);
+      }
+
+      prev.up = up; prev.down = down; prev.left = left; prev.right = right; prev.a = btnA;
+    }
+  }
+
+  // =========================================================================
+  // 8. UPDATE LOOP (60 FPS)
+  // =========================================================================
+  function update(dt) {
+    state.time += dt;
+    pollGamepads(dt);
+
+    if (state.flashRed > 0) state.flashRed = Math.max(0, state.flashRed - dt * 1.8);
+    if (state.flashGreen > 0) state.flashGreen = Math.max(0, state.flashGreen - dt * 1.4);
+    if (state.stepAnim < 1) state.stepAnim = Math.min(1, state.stepAnim + dt * 3.2);
+
+    if (state.diagToast) {
+      state.diagToast.timer -= dt;
+      if (state.diagToast.timer <= 0) state.diagToast = null;
+    }
+
+    // Update flying healing cell particles
+    for (let i = state.particles.length - 1; i >= 0; i--) {
+      const p = state.particles[i];
+      p.t += dt * p.speed;
+      if (p.t >= 1) {
+        state.particles.splice(i, 1);
+      } else {
+        const ease = 1 - Math.pow(1 - p.t, 3);
+        const arc = Math.sin(p.t * Math.PI) * -45;
+        p.x = p.sx + (p.tx - p.sx) * ease;
+        p.y = p.sy + (p.ty - p.sy) * ease + arc;
+      }
+    }
+
+    // Update floating texts
+    for (let i = state.floatingTexts.length - 1; i >= 0; i--) {
+      const f = state.floatingTexts[i];
+      f.y += f.vy * dt;
+      f.life -= dt;
+      if (f.life <= 0) state.floatingTexts.splice(i, 1);
+    }
+
+    if (state.screen === 'playing' && state.problem) {
+      // Gentle real-time healing pressure (~3x slower so students have time to work on paper)
+      if (state.timerEnabled) {
+        const drainRate = (state.difficulty === 'p4' ? 0.16 : 0.24) + Math.min(0.45, (state.round - 1) * 0.04);
+        for (const o of state.problem.organs) {
+          o.hp = Math.max(0, o.hp - drainRate * dt);
+          if (o.hp <= 0) {
+            handleOrganDepleted(o);
+            if (state.screen === 'gameover') break;
+          }
+        }
+      }
+
+      if (state.screen === 'playing' && getPatientVitality() <= 0) {
+        state.failReason = 'Overall patient vitality dropped to 0%!';
+        state.screen = 'gameover';
+        AudioEngine.playGameOver();
+      }
+    } else if (state.screen === 'deploying') {
+      state.deployTimer -= dt;
+      if (state.deployTimer <= 0) {
+        loadRound(state.round + 1);
+      }
+    }
+  }
+
+  // =========================================================================
+  // 9. RENDERERS (4-ZONE HUD, BODY SCANNER, BAR MODEL, DECK, TITLE, GAMEOVER)
+  // =========================================================================
+  function drawBackground() {
+    const grad = ctx.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, '#071121');
+    grad.addColorStop(1, '#040914');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle bio-grid
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.04)';
+    ctx.lineWidth = 1;
+    const step = 36;
+    ctx.beginPath();
+    for (let x = 0; x < W; x += step) { ctx.moveTo(x, 0); ctx.lineTo(x, H); }
+    for (let y = 0; y < H; y += step) { ctx.moveTo(0, y); ctx.lineTo(W, y); }
+    ctx.stroke();
+  }
+
+  function drawPanel(r, stroke = 'rgba(56, 189, 248, 0.35)', fill = 'rgba(13, 25, 45, 0.85)') {
+    roundRect(r.x, r.y, r.w, r.h, 12);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+
+  // --- ZONE 1: TOP HUD BAR ---
+  function drawHUD() {
+    const r = layout.hud;
+    drawPanel(r, 'rgba(56, 189, 248, 0.4)', 'rgba(10, 20, 38, 0.92)');
+
+    const cy = r.y + r.h / 2;
+    const fs = Math.max(11, Math.min(14, W * 0.0115));
+
+    // Mode Badge + Round
+    const modeLabel = state.mode === 'solo' ? 'SOLO' : (state.mode === 'coop' ? '2P CO-OP' : '2P DUEL');
+    roundRect(r.x + 10, cy - 13, 74, 26, 7);
+    ctx.fillStyle = state.mode === 'solo' ? '#0284c7' : (state.mode === 'coop' ? '#16a34a' : '#d97706');
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.font = `800 ${Math.max(10, fs - 1)}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(modeLabel, r.x + 47, cy);
+
+    // Round & Curriculum Tier
+    ctx.textAlign = 'left';
+    ctx.fillStyle = state.difficulty === 'p4' ? '#34d399' : '#38bdf8';
+    ctx.font = `800 ${fs}px system-ui, sans-serif`;
+    ctx.fillText(`${state.difficulty.toUpperCase()} • R${state.round}`, r.x + 92, cy - 7);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = `600 ${Math.max(10, fs - 2)}px system-ui, sans-serif`;
+    const tierTxt = state.problem ? state.problem.tier : '';
+    ctx.fillText(tierTxt, r.x + 92, cy + 9);
+
+    // Patient Vitality Bar
+    const vit = getPatientVitality();
+    const vitX = r.x + r.w * 0.28;
+    const vitW = Math.min(135, r.w * 0.135);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = `700 ${Math.max(10, fs - 2)}px system-ui, sans-serif`;
+    ctx.fillText(state.timerEnabled ? `VITALITY ${vit}%` : `VITALITY ${vit}% (ZEN)`, vitX, cy - 9);
+    roundRect(vitX, cy + 1, vitW, 11, 5);
+    ctx.fillStyle = '#1e293b';
+    ctx.fill();
+    roundRect(vitX, cy + 1, vitW * (vit / 100), 11, 5);
+    ctx.fillStyle = vit > 50 ? '#22c55e' : (vit > 25 ? '#f59e0b' : '#ef4444');
+    ctx.fill();
+
+    // Shields (Solo & Co-op) or Duel Stars
+    const midX = vitX + vitW + 14;
+    if (state.mode === 'duel') {
+      ctx.font = `800 ${fs}px system-ui, sans-serif`;
+      ctx.fillStyle = '#f87171';
+      ctx.fillText(`P1 ★ ${state.p1.stars}`, midX, cy);
+      ctx.fillStyle = '#60a5fa';
+      ctx.fillText(`P2 ★ ${state.p2.stars}`, midX + 78, cy);
+    } else {
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = `700 ${Math.max(10, fs - 2)}px system-ui, sans-serif`;
+      ctx.fillText('SHIELDS', midX, cy - 9);
+      for (let i = 0; i < state.maxShields; i++) {
+        const sx = midX + i * 20 + 8;
+        const sy = cy + 7;
+        ctx.beginPath();
+        ctx.arc(sx, sy, 6.5, 0, Math.PI * 2);
+        ctx.fillStyle = i < state.shields ? '#38bdf8' : '#1e293b';
+        ctx.fill();
+        ctx.strokeStyle = i < state.shields ? '#bae6fd' : '#334155';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+    }
+
+    // Score & Combo
+    const scoreX = layout.hudButtons.level.x - 12;
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#fde047';
+    ctx.font = `800 ${fs + 1}px system-ui, sans-serif`;
+    const scoreLabel = state.mode === 'coop' ? `TEAM ${state.score}` : `SCORE ${state.score}`;
+    ctx.fillText(scoreLabel, scoreX, cy - 6);
+    ctx.fillStyle = state.combo > 1 ? '#4ade80' : '#94a3b8';
+    ctx.font = `700 ${Math.max(10, fs - 2)}px system-ui, sans-serif`;
+    ctx.fillText(`COMBO ×${state.combo}`, scoreX, cy + 9);
+
+    // Level, Timer, Mute & Menu Buttons
+    const lb = layout.hudButtons.level;
+    roundRect(lb.x, lb.y, lb.w, lb.h, 7);
+    ctx.fillStyle = state.difficulty === 'p4' ? '#059669' : '#0284c7';
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'center';
+    ctx.font = `800 ${Math.max(9, fs - 2)}px system-ui, sans-serif`;
+    ctx.fillText(state.difficulty === 'p4' ? 'LVL: P4' : 'LVL: P5', lb.x + lb.w / 2, lb.y + lb.h / 2);
+
+    const tb = layout.hudButtons.timer;
+    roundRect(tb.x, tb.y, tb.w, tb.h, 7);
+    ctx.fillStyle = state.timerEnabled ? '#b45309' : '#0f766e';
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'center';
+    ctx.font = `700 ${Math.max(9, fs - 2)}px system-ui, sans-serif`;
+    ctx.fillText(state.timerEnabled ? 'TMR: ON' : 'TMR: OFF', tb.x + tb.w / 2, tb.y + tb.h / 2);
+
+    const mb = layout.hudButtons.mute;
+    roundRect(mb.x, mb.y, mb.w, mb.h, 7);
+    ctx.fillStyle = AudioEngine.muted ? '#334155' : '#0284c7';
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'center';
+    ctx.font = `700 ${Math.max(9, fs - 2)}px system-ui, sans-serif`;
+    ctx.fillText(AudioEngine.muted ? 'MUTED' : 'AUDIO', mb.x + mb.w / 2, mb.y + mb.h / 2);
+
+    const menub = layout.hudButtons.menu;
+    roundRect(menub.x, menub.y, menub.w, menub.h, 7);
+    ctx.fillStyle = '#1e293b';
+    ctx.fill();
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillText('MENU', menub.x + menub.w / 2, menub.y + menub.h / 2);
+  }
+
+  // --- ZONE 2: UPPER BRIEFING STRIP ---
+  function drawBriefing() {
+    const r = layout.briefing;
+    drawPanel(r, 'rgba(56, 189, 248, 0.35)', 'rgba(13, 25, 45, 0.88)');
+
+    // 3-Step Progress Bar at top of Briefing
+    const steps = ['1. BUILD MODEL', '2. BALANCE UNITS', '3. SOLVE & DEPLOY'];
+    const pillW = Math.min(180, (r.w - 48) / 3);
+    const pillH = 22;
+    const pillY = r.y + 8;
+    const startX = r.x + (r.w - (pillW * 3 + 20)) / 2;
+
+    steps.forEach((s, i) => {
+      const px = startX + i * (pillW + 10);
+      const active = i === state.step && state.screen === 'playing';
+      const done = i < state.step || state.screen === 'deploying';
+      roundRect(px, pillY, pillW, pillH, 11);
+      ctx.fillStyle = done ? '#15803d' : (active ? '#0284c7' : '#1e293b');
+      ctx.fill();
+      if (active) {
+        ctx.strokeStyle = '#7dd3fc';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+      ctx.fillStyle = done || active ? '#fff' : '#64748b';
+      ctx.font = `800 ${Math.max(9, Math.min(11, W * 0.009))}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(s, px + pillW / 2, pillY + pillH / 2);
+    });
+
+    // Word Problem Text with Stacked Fractions
+    if (state.problem) {
+      const fs = Math.max(13, Math.min(17, W * 0.0135, r.h * 0.165));
+      drawRichText(state.problem.text, r.x + 18, pillY + pillH + 18, r.w - 36, fs, '#f1f5f9', 'center', 1.55);
+    }
+  }
+
+  // --- ZONE 3 LEFT: HOLOGRAPHIC BODY SCANNER ---
+  function drawBodyScanner() {
+    const r = layout.bodyPanel;
+    drawPanel(r, 'rgba(56, 189, 248, 0.35)', 'rgba(8, 19, 36, 0.9)');
+
+    // Header
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = `800 ${Math.max(10, Math.min(13, W * 0.0105))}px system-ui, sans-serif`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText('HOLOGRAPHIC BIO-SCANNER', r.x + 12, r.y + 10);
+
+    // Draw stylized holographic human silhouette
+    const cx = r.x + r.w * 0.5;
+    const topY = r.y + r.h * 0.10;
+    const bodyH = r.h * 0.82;
+    const scale = Math.min(r.w / 240, bodyH / 320);
+
+    ctx.save();
+    ctx.translate(cx, topY);
+    ctx.scale(scale, scale);
+
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+    ctx.fillStyle = 'rgba(14, 165, 233, 0.08)';
+    ctx.lineWidth = 2.5;
+
+    // Head
+    ctx.beginPath();
+    ctx.arc(0, 26, 22, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+
+    // Torso
+    roundRect(-36, 54, 72, 118, 22);
+    ctx.fill(); ctx.stroke();
+
+    // Arms
+    roundRect(-62, 60, 20, 102, 10);
+    ctx.fill(); ctx.stroke();
+    roundRect(42, 60, 20, 102, 10);
+    ctx.fill(); ctx.stroke();
+
+    // Legs
+    roundRect(-32, 178, 26, 122, 12);
+    ctx.fill(); ctx.stroke();
+    roundRect(6, 178, 26, 122, 12);
+    ctx.fill(); ctx.stroke();
+
+    // Scanning line
+    const scanY = ((state.time * 55) % 300);
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.25)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-75, scanY);
+    ctx.lineTo(75, scanY);
+    ctx.stroke();
+
+    ctx.restore();
+
+    // Draw Organ Nodes + Real-Time Injury Health Bars
+    const activeIds = new Set((state.problem ? state.problem.organs : []).map(o => o.id));
+
+    ORGANS.forEach(org => {
+      const ox = r.x + r.w * org.rx;
+      const oy = r.y + r.h * org.ry;
+      const isActive = activeIds.has(org.id);
+      const isCritical = org.hp <= 22;
+
+      // Pulse ring on active wounds or critical organs
+      if (isActive || isCritical) {
+        const pulse = (state.time * (isCritical ? 3.4 : 1.8)) % 1;
+        ctx.beginPath();
+        ctx.arc(ox, oy, 8 + pulse * (isCritical ? 20 : 15), 0, Math.PI * 2);
+        ctx.strokeStyle = isCritical
+          ? `rgba(239, 68, 68, ${1 - pulse})`
+          : `rgba(248, 113, 113, ${(1 - pulse) * 0.8})`;
+        ctx.lineWidth = isCritical ? 2.5 : 2;
+        ctx.stroke();
+      }
+
+      // Organ glowing dot
+      ctx.beginPath();
+      ctx.arc(ox, oy, isActive ? 7.5 : 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = isCritical ? '#ef4444' : org.color;
+      ctx.fill();
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Label & Mini Health Bar
+      const bw = 46;
+      const lx = ox + (org.rx > 0.52 ? 12 : -bw - 12);
+      const ly = oy - 10;
+
+      ctx.fillStyle = isCritical ? '#fca5a5' : (isActive ? '#f8fafc' : '#94a3b8');
+      ctx.font = `700 ${Math.max(9, Math.min(11, r.w * 0.032))}px system-ui, sans-serif`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(isCritical ? `${org.name}!` : org.name, lx, ly);
+
+      roundRect(lx, ly + 13, bw, 6, 3);
+      ctx.fillStyle = '#1e293b';
+      ctx.fill();
+      roundRect(lx, ly + 13, bw * (org.hp / 100), 6, 3);
+      ctx.fillStyle = org.hp > 55 ? '#22c55e' : (org.hp > 22 ? '#f59e0b' : '#ef4444');
+      ctx.fill();
+    });
+
+    // Deploy overlay banner
+    if (state.screen === 'deploying') {
+      roundRect(r.x + 12, r.y + r.h - 42, r.w - 24, 30, 8);
+      ctx.fillStyle = 'rgba(22, 163, 74, 0.92)';
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.font = `800 ${Math.max(10, Math.min(13, r.w * 0.038))}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('TAP / SPACE TO SUPERCHARGE HEALING!', r.x + r.w / 2, r.y + r.h - 27);
+    }
+  }
+
+  // --- ZONE 3 RIGHT: SINGAPORE MATH BAR MODEL VISUALIZER ---
+  function drawSegmentedBar(x, y, w, h, units, color, label, showVal = '') {
+    const segW = w / Math.max(1, units);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = `700 ${Math.max(11, Math.min(13, W * 0.011))}px system-ui, sans-serif`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(label, x, y - 4);
+
+    if (showVal) {
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#fde047';
+      ctx.fillText(showVal, x + w, y - 4);
+    }
+
+    for (let i = 0; i < units; i++) {
+      const sx = x + i * segW;
+      roundRect(sx + 1, y, Math.max(2, segW - 2), h, 4);
+      ctx.fillStyle = color;
+      ctx.globalAlpha = 0.25;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+    }
+  }
+
+  function drawBarModelPanel() {
+    const r = layout.modelPanel;
+    drawPanel(r, 'rgba(56, 189, 248, 0.35)', 'rgba(10, 21, 40, 0.9)');
+
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = `800 ${Math.max(10, Math.min(13, W * 0.0105))}px system-ui, sans-serif`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText('SINGAPORE MATH BAR MODEL', r.x + 14, r.y + 10);
+
+    if (!state.problem) return;
+    const m = state.problem.model;
+    const padX = 22;
+    const barX = r.x + padX;
+    const maxBarW = r.w - padX * 2;
+    const balanced = state.step >= 2 || state.screen === 'deploying';
+    const solved = state.screen === 'deploying';
+
+    if (m.type === 'partWhole') {
+      const barY = r.y + r.h * 0.36;
+      const barH = Math.min(44, r.h * 0.22);
+
+      if (!balanced) {
+        // Step 0/1: Initial part + remainder
+        const totalInit = m.initUnits[0] + m.initUnits[1];
+        const w1 = maxBarW * (m.initUnits[0] / totalInit);
+        const w2 = maxBarW - w1;
+        drawSegmentedBar(barX, barY, w1, barH, m.initUnits[0], m.colors[0], `${m.initLabels[0]} (${m.initUnits[0]}u)`);
+        drawSegmentedBar(barX + w1 + 4, barY, w2 - 4, barH, m.initUnits[1], '#64748b', `${m.initLabels[1]} (${m.initUnits[1]}u)`);
+      } else {
+        // Step 2+: Subdivided balanced units!
+        const w1 = maxBarW * (m.balUnits[0] / m.totalU);
+        const w2 = maxBarW * (m.balUnits[1] / m.totalU);
+        const w3 = maxBarW - w1 - w2;
+        drawSegmentedBar(barX, barY, w1, barH, m.balUnits[0], m.colors[0], `${m.labels[0]} (${m.balUnits[0]}u)`);
+        drawSegmentedBar(barX + w1, barY, w2, barH, m.balUnits[1], m.colors[1], `${m.labels[1]} (${m.balUnits[1]}u)`);
+        drawSegmentedBar(barX + w1 + w2, barY, w3, barH, m.balUnits[2], m.colors[2], `${m.labels[2]} (${m.balUnits[2]}u)`, solved ? `= ${m.targetVal}` : '');
+      }
+
+      // Summary equation below bar
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = `700 ${Math.max(12, Math.min(14, W * 0.0115))}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      const note = !balanced
+        ? 'Build the initial model, then subdivide the Remainder into equal units.'
+        : (solved ? `BALANCED! Total = ${m.totalU} units → Deployed ${m.targetVal} cells!`
+          : `Balanced Total = ${m.totalU} equal units. Find 1 unit to solve!`);
+      ctx.fillText(note, r.x + r.w / 2, barY + barH + 34);
+    } else if (m.type === 'compare' || m.type === 'repeated') {
+      const units = balanced ? m.balUnits : m.initUnits;
+      const maxU = Math.max(...units, 1);
+      const rowH = Math.min(34, (r.h - 90) / units.length - 16);
+      units.forEach((u, idx) => {
+        const by = r.y + 52 + idx * (rowH + 26);
+        const bw = Math.max(40, maxBarW * (u / maxU));
+        const valTxt = solved ? `${u * m.unitVal} cells` : `${u}u`;
+        drawSegmentedBar(barX, by, bw, rowH, u, m.colors[idx], m.labels[idx], valTxt);
+      });
+    } else if (m.type === 'beforeAfter') {
+      const bArr = balanced ? m.beforeBal : m.beforeInit;
+      const aArr = balanced ? m.afterBal : m.afterInit;
+      const maxU = Math.max(...bArr, ...aArr, 1);
+      const rowH = Math.min(26, (r.h - 110) / 4 - 10);
+
+      drawSegmentedBar(barX, r.y + 46, maxBarW * (bArr[0] / maxU), rowH, bArr[0], m.colors[0], `BEFORE ${m.labels[0]} (${bArr[0]}u)`);
+      drawSegmentedBar(barX, r.y + 46 + rowH + 22, maxBarW * (bArr[1] / maxU), rowH, bArr[1], m.colors[1], `BEFORE ${m.labels[1]} (${bArr[1]}u)`);
+
+      const afterY = r.y + 46 + (rowH + 22) * 2 + 10;
+      drawSegmentedBar(barX, afterY, maxBarW * (aArr[0] / maxU), rowH, aArr[0], m.colors[0], `AFTER ${m.labels[0]} (${aArr[0]}u)`);
+      drawSegmentedBar(barX, afterY + rowH + 22, maxBarW * (aArr[1] / maxU), rowH, aArr[1], m.colors[1], `AFTER ${m.labels[1]} (${aArr[1]}u)`, solved ? `1u = ${m.unitVal}` : '');
+    }
+
+    // Current Step Prompt at bottom of Bar Model Panel
+    if (state.screen === 'playing' && state.problem) {
+      const prompt = state.problem.steps[state.step].prompt;
+      roundRect(r.x + 10, r.y + r.h - 38, r.w - 20, 30, 8);
+      ctx.fillStyle = 'rgba(2, 132, 199, 0.22)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.5)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      const pfs = Math.max(11, Math.min(13.5, W * 0.011));
+      drawRichText(prompt, r.x + 16, r.y + r.h - 23, r.w - 32, pfs, '#e0f2fe', 'center', 1.2);
+    }
+  }
+
+  // --- ZONE 4: BOTTOM COMMAND DECK (4 TACTICAL CARDS) ---
+  function drawCommandDeck() {
+    if (!state.problem) return;
+    const stepObj = state.problem.steps[state.step];
+    const coopActive = state.mode === 'coop' ? getActiveCoopPlayer() : null;
+
+    layout.cards.forEach((c, i) => {
+      const choice = stepObj.choices[i];
+      const p1Here = state.p1.cursor === i;
+      const p2Here = state.mode !== 'solo' && state.p2.cursor === i;
+
+      let stroke = 'rgba(71, 85, 105, 0.65)';
+      let fill = 'rgba(15, 28, 50, 0.92)';
+      if (p1Here && p2Here) {
+        stroke = '#c084fc';
+        fill = 'rgba(49, 26, 72, 0.92)';
+      } else if (p1Here) {
+        stroke = state.mode === 'solo' ? '#38bdf8' : '#f87171';
+        fill = state.mode === 'solo' ? 'rgba(12, 42, 72, 0.94)' : 'rgba(58, 20, 32, 0.92)';
+      } else if (p2Here) {
+        stroke = '#60a5fa';
+        fill = 'rgba(18, 38, 72, 0.92)';
+      }
+
+      roundRect(c.x, c.y, c.w, c.h, 12);
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = (p1Here || p2Here) ? 2.8 : 1.5;
+      ctx.stroke();
+
+      // Card Index Badge (A, B, C, D)
+      const letters = ['A', 'B', 'C', 'D'];
+      roundRect(c.x + 10, c.y + 10, 24, 24, 6);
+      ctx.fillStyle = (p1Here || p2Here) ? stroke : '#1e293b';
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.font = '800 12px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(letters[i], c.x + 22, c.y + 22);
+
+      // Player Reticle Badges
+      if (state.mode !== 'solo') {
+        if (p1Here) {
+          ctx.fillStyle = '#f87171';
+          ctx.font = '800 11px system-ui, sans-serif';
+          ctx.textAlign = 'right';
+          ctx.fillText(state.p1.locked ? 'P1 LOCKED' : 'P1', c.x + c.w - 12, c.y + 18);
+        }
+        if (p2Here) {
+          ctx.fillStyle = '#60a5fa';
+          ctx.font = '800 11px system-ui, sans-serif';
+          ctx.textAlign = 'right';
+          ctx.fillText(state.p2.locked ? 'P2 LOCKED' : 'P2', c.x + c.w - 12, c.y + (p1Here ? 32 : 18));
+        }
+      }
+
+      // Choice Text (with stacked fractions)
+      if (choice) {
+        const fs = Math.max(12, Math.min(16, W * 0.013, c.h * 0.25));
+        drawRichText(choice.text, c.x + 42, c.y + c.h / 2, c.w - 56, fs, '#f8fafc', 'center', 1.35);
+      }
+    });
+
+    // Co-op turn indicator badge
+    if (coopActive) {
+      const txt = coopActive === 'both' ? 'BOTH P1 & P2 LOCK IN STEP 3!' : (coopActive === 'p1' ? 'P1 TURN (RED)' : 'P2 TURN (BLUE)');
+      const bw = 220;
+      const bx = layout.deck.x + (layout.deck.w - bw) / 2;
+      const by = layout.deck.y - 14;
+      roundRect(bx, by, bw, 22, 11);
+      ctx.fillStyle = coopActive === 'p1' ? '#dc2626' : (coopActive === 'p2' ? '#2563eb' : '#16a34a');
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.font = '800 11px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(txt, bx + bw / 2, by + 11);
+    }
+  }
+
+  // --- DIAGNOSTIC ALERT TOAST (Positioned safely without hiding cards) ---
+  function drawDiagnosticToast() {
+    if (!state.diagToast) return;
+    const r = layout.modelPanel;
+    const tw = Math.min(r.w - 24, 540);
+    const th = 58;
+    const tx = r.x + (r.w - tw) / 2;
+    const ty = r.y + r.h - th - 46;
+
+    roundRect(tx, ty, tw, th, 10);
+    ctx.fillStyle = 'rgba(127, 29, 29, 0.95)';
+    ctx.fill();
+    ctx.strokeStyle = '#f87171';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    drawRichText(state.diagToast.text, tx + 14, ty + 20, tw - 28, 12.5, '#fef2f2', 'center', 1.35);
+  }
+
+  // --- PARTICLES & FLOATING TEXTS ---
+  function drawEffects() {
+    for (const p of state.particles) {
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+      ctx.fillStyle = p.color;
+      ctx.fill();
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    for (const f of state.floatingTexts) {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, f.life / f.maxLife);
+      ctx.fillStyle = f.color;
+      ctx.font = '800 16px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(f.text, f.x, f.y);
+      ctx.restore();
+    }
+
+    if (state.flashRed > 0) {
+      ctx.fillStyle = `rgba(239, 68, 68, ${state.flashRed * 0.25})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+    if (state.flashGreen > 0) {
+      ctx.fillStyle = `rgba(34, 197, 94, ${state.flashGreen * 0.2})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+  }
+
+  // --- TITLE SCREEN ---
+  function drawTitleScreen() {
+    drawBackground();
+
+    // Glowing Bio-Cell Logo
+    const cx = W / 2;
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = `900 ${Math.max(28, Math.min(52, W * 0.05))}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('FRACTION CELLS', cx, H * 0.115);
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = `600 ${Math.max(12, Math.min(16, W * 0.0145))}px system-ui, sans-serif`;
+    ctx.fillText('Singapore Primary 4 & 5 Math • Balance Fractional Units & Heal the Patient!', cx, H * 0.18);
+
+    // 3-Step Visual Legend
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = `700 ${Math.max(10, Math.min(12.5, W * 0.011))}px system-ui, sans-serif`;
+    ctx.fillText('1. BUILD MODEL   →   2. BALANCE UNITS (LCM)   →   3. SOLVE & DEPLOY CELLS', cx, H * 0.23);
+
+    // Side-by-Side Segmented Selectors (P4 Foundation vs P5 Challenge, Timer ON vs Timer OFF)
+    layout.titleToggles.forEach(t => {
+      const hover = hitRect(mouse.x, mouse.y, t);
+      const isSelected =
+        (t.id === 'level_p4' && state.difficulty === 'p4') ||
+        (t.id === 'level_p5' && state.difficulty === 'p5') ||
+        (t.id === 'timer_on' && state.timerEnabled) ||
+        (t.id === 'timer_off' && !state.timerEnabled);
+
+      let accent = '#64748b';
+      let activeFill = 'rgba(15, 28, 50, 0.75)';
+      if (t.id === 'level_p4') {
+        accent = '#34d399';
+        activeFill = 'rgba(6, 78, 59, 0.88)';
+      } else if (t.id === 'level_p5') {
+        accent = '#38bdf8';
+        activeFill = 'rgba(12, 74, 110, 0.88)';
+      } else if (t.id === 'timer_on') {
+        accent = '#f59e0b';
+        activeFill = 'rgba(120, 53, 15, 0.88)';
+      } else if (t.id === 'timer_off') {
+        accent = '#2dd4bf';
+        activeFill = 'rgba(19, 78, 74, 0.88)';
+      }
+
+      roundRect(t.x, t.y, t.w, t.h, 11);
+      ctx.fillStyle = isSelected ? activeFill : (hover ? 'rgba(22, 40, 68, 0.9)' : 'rgba(11, 20, 38, 0.85)');
+      ctx.fill();
+      ctx.strokeStyle = isSelected ? accent : (hover ? '#94a3b8' : 'rgba(100, 116, 139, 0.45)');
+      ctx.lineWidth = isSelected ? 2.6 : 1.4;
+      ctx.stroke();
+
+      const prefix = isSelected ? '✓ ' : '';
+      ctx.fillStyle = isSelected ? '#ffffff' : '#94a3b8';
+      ctx.font = `800 ${Math.max(11, Math.min(13.5, t.w * 0.056))}px system-ui, sans-serif`;
+      ctx.fillText(prefix + t.label, t.x + t.w / 2, t.y + t.h / 2);
+    });
+
+    // Mode Selection Cards
+    layout.titleButtons.forEach(b => {
+      const hover = hitRect(mouse.x, mouse.y, b);
+      roundRect(b.x, b.y, b.w, b.h, 16);
+      ctx.fillStyle = hover ? 'rgba(20, 40, 72, 0.96)' : 'rgba(13, 25, 45, 0.9)';
+      ctx.fill();
+      ctx.strokeStyle = b.color;
+      ctx.lineWidth = hover ? 3 : 2;
+      ctx.stroke();
+
+      ctx.fillStyle = b.color;
+      ctx.font = `800 ${Math.max(14, Math.min(19, b.w * 0.08))}px system-ui, sans-serif`;
+      ctx.fillText(b.label, b.x + b.w / 2, b.y + b.h * 0.40);
+
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = `600 ${Math.max(11, Math.min(13, b.w * 0.055))}px system-ui, sans-serif`;
+      ctx.fillText(b.sub, b.x + b.w / 2, b.y + b.h * 0.68);
+    });
+
+    // Controls Footer
+    ctx.fillStyle = '#64748b';
+    ctx.font = `600 ${Math.max(10, Math.min(12.5, W * 0.011))}px system-ui, sans-serif`;
+    ctx.fillText('Keys: [4] P4 Level • [5] P5 Level • [T] Timer   |   P1: WASD + Space/F   |   P2: Arrows + Enter', cx, H * 0.88);
+  }
+
+  // --- GAME OVER SCREEN ---
+  function drawGameOverScreen() {
+    drawBackground();
+    const cx = W / 2;
+
+    ctx.fillStyle = '#f87171';
+    ctx.font = `900 ${Math.max(32, Math.min(52, W * 0.05))}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('PATIENT CRITICAL', cx, H * 0.25);
+
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = `700 ${Math.max(16, Math.min(22, W * 0.02))}px system-ui, sans-serif`;
+    ctx.fillText(`Reached Round ${state.round}  •  Final Score: ${state.score}`, cx, H * 0.36);
+
+    if (state.failReason) {
+      ctx.fillStyle = '#fca5a5';
+      ctx.font = `600 ${Math.max(13, Math.min(16, W * 0.0145))}px system-ui, sans-serif`;
+      ctx.fillText(state.failReason, cx, H * 0.44);
+    }
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = `600 ${Math.max(13, Math.min(16, W * 0.014))}px system-ui, sans-serif`;
+    ctx.fillText('Keep balancing units and deploying healing cells faster next shift!', cx, H * 0.51);
+
+    layout.gameOverButtons.forEach(b => {
+      const hover = hitRect(mouse.x, mouse.y, b);
+      roundRect(b.x, b.y, b.w, b.h, 12);
+      ctx.fillStyle = hover ? 'rgba(22, 44, 78, 0.96)' : 'rgba(13, 25, 45, 0.9)';
+      ctx.fill();
+      ctx.strokeStyle = b.color;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      ctx.fillStyle = '#fff';
+      ctx.font = '800 16px system-ui, sans-serif';
+      ctx.fillText(b.label, b.x + b.w / 2, b.y + b.h / 2);
+    });
+  }
+
+  // =========================================================================
+  // 10. MAIN 60 FPS GAME LOOP
+  // =========================================================================
+  let lastTime = performance.now();
+
+  function gameLoop(now) {
+    if (window.innerWidth !== W || window.innerHeight !== H) {
+      resizeCanvas();
+    }
+    if (W < 10 || H < 10) {
+      lastTime = now;
+      requestAnimationFrame(gameLoop);
+      return;
+    }
+
+    const dt = Math.min(0.05, (now - lastTime) / 1000);
+    lastTime = now;
+
+    update(dt);
+
+    if (state.screen === 'title') {
+      drawTitleScreen();
+    } else if (state.screen === 'gameover') {
+      drawGameOverScreen();
+    } else {
+      drawBackground();
+      drawHUD();
+      drawBriefing();
+      drawBodyScanner();
+      drawBarModelPanel();
+      drawCommandDeck();
+      drawDiagnosticToast();
+      drawEffects();
+    }
+
+    requestAnimationFrame(gameLoop);
+  }
+
+  window.onload = function () {
+    resizeCanvas();
+    lastTime = performance.now();
+    requestAnimationFrame(gameLoop);
+  };
+})();
+</script>
+</body>
+</html>
