@@ -104,7 +104,7 @@ func TestCatalogReadsRealLibrary(t *testing.T) {
 	if len(levels) != 2 {
 		t.Fatalf("levels: %+v", levels)
 	}
-	var sawAlchemy, sawSub, sawTrain bool
+	var sawAlchemy, sawSub, sawTrain, sawSlashPrimary, sawSlashSecondary bool
 	for _, level := range levels {
 		for _, topic := range level.Topics {
 			if topic.Name == "Area & Perimeter" || topic.Name == "Factors & Multiples" || topic.Name == "Angles & Polygons" {
@@ -121,10 +121,27 @@ func TestCatalogReadsRealLibrary(t *testing.T) {
 							t.Fatalf("train coupler band %q grades %q", game.Band, game.Grades)
 						}
 					}
+					if strings.Contains(game.Href, "fraction-slash") {
+						if game.Band != "P4–S2" {
+							t.Fatalf("fraction slash band %q", game.Band)
+						}
+						if level.ID == "primary" {
+							sawSlashPrimary = true
+							if game.Grades != "p4 p5 p6" {
+								t.Fatalf("fraction slash primary grades %q", game.Grades)
+							}
+						}
+						if level.ID == "secondary" {
+							sawSlashSecondary = true
+							if game.Grades != "s1 s2" {
+								t.Fatalf("fraction slash secondary grades %q", game.Grades)
+							}
+						}
+					}
 					if game.Grades == "" || game.Band == "" {
 						t.Fatalf("missing grade for %s", game.Href)
 					}
-					if strings.Contains(game.Href, "..") || !strings.HasPrefix(game.Href, "/"+level.ID+"/") {
+					if strings.Contains(game.Href, "..") || !(strings.HasPrefix(game.Href, "/primary/") || strings.HasPrefix(game.Href, "/secondary/")) {
 						t.Fatalf("bad href %s", game.Href)
 					}
 				}
@@ -133,6 +150,9 @@ func TestCatalogReadsRealLibrary(t *testing.T) {
 	}
 	if !sawAlchemy || !sawSub || !sawTrain {
 		t.Fatal("expected titled games, joined topic names, and the train coupler band")
+	}
+	if !sawSlashPrimary || !sawSlashSecondary {
+		t.Fatal("expected fraction slash in both primary and secondary")
 	}
 }
 
@@ -149,11 +169,22 @@ func TestExpandGrade(t *testing.T) {
 	if err != nil || grades != "s2 s3 s4" || band != "S2–S4" {
 		t.Fatalf("open secondary: %q %q %v", grades, band, err)
 	}
+	grades, band, _, err = expandGrade("P4-S2", "secondary")
+	if err != nil || grades != "p4 p5 p6 s1 s2" || band != "P4–S2" {
+		t.Fatalf("cross stage on secondary: %q %q %v", grades, band, err)
+	}
+	grades, band, _, err = expandGrade("P4-S3", "primary")
+	if err != nil || grades != "p4 p5 p6 s1 s2 s3" || band != "P4–S3" {
+		t.Fatalf("cross stage on primary: %q %q %v", grades, band, err)
+	}
 	if _, _, _, err = expandGrade("P2", "secondary"); err == nil {
 		t.Fatal("primary tag accepted on a secondary game")
 	}
 	if _, _, _, err = expandGrade("P5-P3", "primary"); err == nil {
 		t.Fatal("reversed range accepted")
+	}
+	if _, _, _, err = expandGrade("S2-P4", "secondary"); err == nil {
+		t.Fatal("reversed cross-stage range accepted")
 	}
 }
 
@@ -173,6 +204,46 @@ func TestCatalogReadsGradeBand(t *testing.T) {
 		counts[year.ID] = year.Count
 	}
 	if counts["p1"] != 0 || counts["p2"] != 1 || counts["p6"] != 1 || counts["s1"] != 1 || counts["s2"] != 1 || counts["s3"] != 0 {
+		t.Fatalf("counts %+v", counts)
+	}
+}
+
+func TestCatalogListsCrossStageGames(t *testing.T) {
+	root := t.TempDir()
+	writeGame(t, root, "secondary/algebraic-fractions/slash/slash.html", "P4-S2", "Slash")
+	writeGame(t, root, "primary/decimals/demo/demo.html", "P4-S3", "Decimals")
+	levels, years, total, err := buildCatalog(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 2 {
+		t.Fatalf("total %d", total)
+	}
+	if len(levels) != 2 {
+		t.Fatalf("levels: %+v", levels)
+	}
+	found := map[string]map[string]string{}
+	for _, level := range levels {
+		found[level.ID] = map[string]string{}
+		for _, topic := range level.Topics {
+			for _, group := range topic.Groups {
+				for _, game := range group.Games {
+					found[level.ID][game.Title] = game.Grades
+				}
+			}
+		}
+	}
+	if found["primary"]["Slash"] != "p4 p5 p6" || found["secondary"]["Slash"] != "s1 s2" {
+		t.Fatalf("slash listing %+v", found)
+	}
+	if found["primary"]["Decimals"] != "p4 p5 p6" || found["secondary"]["Decimals"] != "s1 s2 s3" {
+		t.Fatalf("decimals listing %+v", found)
+	}
+	counts := map[string]int{}
+	for _, year := range years {
+		counts[year.ID] = year.Count
+	}
+	if counts["p4"] != 2 || counts["p6"] != 2 || counts["s1"] != 2 || counts["s2"] != 2 || counts["s3"] != 1 || counts["s4"] != 0 {
 		t.Fatalf("counts %+v", counts)
 	}
 }

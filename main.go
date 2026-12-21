@@ -850,7 +850,6 @@ func buildCatalog(root string) ([]levelView, []yearView, int, error) {
 			base := strings.TrimSuffix(name, filepath.Ext(name))
 			grades, band, words := gradesFor(filePath, level)
 			search := strings.ToLower(strings.Join([]string{title, detail, kicker, base, band, grades, words}, " "))
-			k := key{level: level, topic: topic, sub: sub}
 			game := gameView{
 				Title:  title,
 				Detail: detail,
@@ -861,9 +860,17 @@ func buildCatalog(root string) ([]levelView, []yearView, int, error) {
 				Search: search,
 				Kicker: kicker,
 			}
-			buckets[k] = append(buckets[k], game)
 			all = append(all, game)
 			total++
+			for _, place := range catalogLevels(level, grades) {
+				listed := game
+				listed.Level = place
+				if split := gradesForLevel(grades, place); split != "" {
+					listed.Grades = split
+				}
+				k := key{level: place, topic: topic, sub: sub}
+				buckets[k] = append(buckets[k], listed)
+			}
 			return nil
 		})
 		if err != nil {
@@ -937,7 +944,8 @@ func buildCatalog(root string) ([]levelView, []yearView, int, error) {
 	return levels, yearCatalog(all), total, nil
 }
 
-// gradesFor reads <meta name="grade" content="P2"> or content="P3-P5".
+// gradesFor reads <meta name="grade" content="P2">, content="P3-P5",
+// or a cross-stage range such as content="P4-S2".
 // A single year stays available through the end of that stage: P2 means
 // P2–P6, and S2 means S2–S4. A written range stays closed.
 func gradesFor(filePath, stage string) (grades, band, words string) {
@@ -963,43 +971,54 @@ func expandGrade(raw, stage string) (grades, band, words string, err error) {
 	if cleaned == "" || (len(parts) != 1 && len(parts) != 2) {
 		return "", "", "", fmt.Errorf("unreadable grade %q", raw)
 	}
-	prefix, lo, err := parseYearToken(parts[0])
+	startPrefix, startYear, err := parseYearToken(parts[0])
 	if err != nil {
 		return "", "", "", err
 	}
-	ceiling := 6
-	word := "primary"
-	if prefix == "S" {
-		ceiling = 4
-		word = "secondary"
+	if err := validSchoolYear(startPrefix, startYear); err != nil {
+		return "", "", "", fmt.Errorf("grade %q is outside school years", raw)
 	}
-	hi := ceiling
-	if len(parts) == 2 {
-		prefix2, end, endErr := parseYearToken(parts[1])
+	start := yearIndex(startPrefix, startYear)
+	end := start
+	if len(parts) == 1 {
+		if startPrefix == "P" {
+			end = yearIndex("P", 6)
+		} else {
+			end = yearIndex("S", 4)
+		}
+	} else {
+		endPrefix, endYear, endErr := parseYearToken(parts[1])
 		if endErr != nil {
 			return "", "", "", endErr
 		}
-		if prefix2 != prefix {
-			return "", "", "", fmt.Errorf("grade %q mixes primary and secondary", raw)
+		if err := validSchoolYear(endPrefix, endYear); err != nil {
+			return "", "", "", fmt.Errorf("grade %q is outside school years", raw)
 		}
-		hi = end
+		end = yearIndex(endPrefix, endYear)
 	}
-	if (stage == "primary" && prefix != "P") || (stage == "secondary" && prefix != "S") {
+	if start > end {
+		return "", "", "", fmt.Errorf("grade %q is a reversed range", raw)
+	}
+	ids := make([]string, 0, end-start+1)
+	names := make([]string, 0, end-start+1)
+	hasPrimary, hasSecondary := false, false
+	for year := start; year <= end; year++ {
+		prefix, n, word := yearParts(year)
+		if prefix == "P" {
+			hasPrimary = true
+		} else {
+			hasSecondary = true
+		}
+		ids = append(ids, strings.ToLower(fmt.Sprintf("%s%d", prefix, n)))
+		names = append(names, fmt.Sprintf("%s %d", word, n))
+	}
+	if (stage == "primary" && !hasPrimary) || (stage == "secondary" && !hasSecondary) {
 		return "", "", "", fmt.Errorf("grade %q does not match %s", raw, stage)
 	}
-	if lo < 1 || hi > ceiling || lo > hi {
-		return "", "", "", fmt.Errorf("grade %q is outside %s %d–%d", raw, word, 1, ceiling)
-	}
-	ids := make([]string, 0, hi-lo+1)
-	names := make([]string, 0, hi-lo+1)
-	for year := lo; year <= hi; year++ {
-		ids = append(ids, strings.ToLower(fmt.Sprintf("%s%d", prefix, year)))
-		names = append(names, fmt.Sprintf("%s %d", word, year))
-	}
-	if lo == hi {
-		band = fmt.Sprintf("%s%d", prefix, lo)
+	if start == end {
+		band = yearLabel(start)
 	} else {
-		band = fmt.Sprintf("%s%d–%s%d", prefix, lo, prefix, hi)
+		band = yearLabel(start) + "–" + yearLabel(end)
 	}
 	return strings.Join(ids, " "), band, strings.Join(names, " "), nil
 }
@@ -1009,6 +1028,72 @@ func parseYearToken(token string) (string, int, error) {
 		return "", 0, fmt.Errorf("unreadable grade %q", token)
 	}
 	return token[:1], int(token[1] - '0'), nil
+}
+
+func validSchoolYear(prefix string, year int) error {
+	if prefix == "P" && year >= 1 && year <= 6 {
+		return nil
+	}
+	if prefix == "S" && year >= 1 && year <= 4 {
+		return nil
+	}
+	return fmt.Errorf("unreadable grade %q%d", prefix, year)
+}
+
+func yearIndex(prefix string, year int) int {
+	if prefix == "S" {
+		return 6 + year
+	}
+	return year
+}
+
+func yearParts(index int) (prefix string, year int, word string) {
+	if index <= 6 {
+		return "P", index, "primary"
+	}
+	return "S", index - 6, "secondary"
+}
+
+func yearLabel(index int) string {
+	prefix, year, _ := yearParts(index)
+	return fmt.Sprintf("%s%d", prefix, year)
+}
+
+func catalogLevels(folder, grades string) []string {
+	hasPrimary, hasSecondary := false, false
+	for _, id := range strings.Fields(grades) {
+		if strings.HasPrefix(id, "p") {
+			hasPrimary = true
+		}
+		if strings.HasPrefix(id, "s") {
+			hasSecondary = true
+		}
+	}
+	levels := make([]string, 0, 2)
+	if hasPrimary {
+		levels = append(levels, "primary")
+	}
+	if hasSecondary {
+		levels = append(levels, "secondary")
+	}
+	if len(levels) == 0 {
+		return []string{folder}
+	}
+	return levels
+}
+
+func gradesForLevel(grades, level string) string {
+	prefix := "p"
+	if level == "secondary" {
+		prefix = "s"
+	}
+	ids := make([]string, 0, 6)
+	for _, id := range strings.Fields(grades) {
+		if strings.HasPrefix(id, prefix) {
+			ids = append(ids, id)
+		}
+	}
+	return strings.Join(ids, " ")
 }
 
 func yearCatalog(games []gameView) []yearView {
