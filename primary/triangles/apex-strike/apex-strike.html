@@ -172,6 +172,8 @@ var game = {
   fx: [],
   floats: [],
   beam: 0,
+  strikeDrop: false,
+  strikeBoom: false,
   enemyAlpha: 1,
   newBest: false,
   endNote: '',
@@ -210,6 +212,7 @@ function shuffle(list) {
   return a;
 }
 function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+function lerp(a, b, t) { return a + (b - a) * t; }
 function isInt(n) { return typeof n === 'number' && isFinite(n) && Math.round(n) === n; }
 function P(x, y) { return { x: x, y: y }; }
 function L(a, b, role, cm, dashed, tick) {
@@ -258,16 +261,19 @@ function orientFor(level) {
   return { k: rnd(0, 3), mirror: Math.random() < 0.5 };
 }
 function tipFor(trap) { return TIPS[trap] || TIPS.generic; }
+function pairKey(b, h) { return Math.min(b, h) + 'x' + Math.max(b, h); }
+function samePair(b1, h1, b2, h2) { return pairKey(b1, h1) === pairKey(b2, h2); }
 
 function takePairs(b, h, pool) {
   if (!isInt(b) || !isInt(h) || b <= 0 || h <= 0) return null;
   var used = {};
-  used[b + 'x' + h] = true;
+  used[pairKey(b, h)] = true;
   var cards = [{ b: b, h: h, correct: true, trap: '', tip: '' }];
   for (var i = 0; i < pool.length && cards.length < 4; i++) {
     var item = pool[i];
     if (!isInt(item.b) || !isInt(item.h) || item.b <= 0 || item.h <= 0) continue;
-    var key = item.b + 'x' + item.h;
+    if (samePair(item.b, item.h, b, h)) continue;
+    var key = pairKey(item.b, item.h);
     if (used[key]) continue;
     used[key] = true;
     cards.push({ b: item.b, h: item.h, correct: false, trap: item.trap, tip: tipFor(item.trap) });
@@ -282,8 +288,9 @@ function takePairs(b, h, pool) {
   ];
   for (var f = 0; f < fillers.length && cards.length < 4; f++) {
     var item2 = fillers[f];
-    var key2 = item2.b + 'x' + item2.h;
-    if (item2.b <= 0 || item2.h <= 0 || used[key2]) continue;
+    if (item2.b <= 0 || item2.h <= 0 || samePair(item2.b, item2.h, b, h)) continue;
+    var key2 = pairKey(item2.b, item2.h);
+    if (used[key2]) continue;
     used[key2] = true;
     cards.push({ b: item2.b, h: item2.h, correct: false, trap: item2.trap, tip: tipFor(item2.trap) });
   }
@@ -316,13 +323,12 @@ function makePairs(raw) {
   var pool = [];
   function add(b, h, trap) {
     if (!isInt(b) || !isInt(h) || b <= 0 || h <= 0) return;
-    if (b === raw.b && h === raw.h) return;
+    if (samePair(b, h, raw.b, raw.h)) return;
     pool.push({ b: b, h: h, trap: trap });
   }
   var slants = raw.slants || [];
   if (slants.length) add(raw.b, slants[0], 'slant');
   if (raw.ext) add(raw.b + raw.ext, raw.h, 'ext');
-  if (raw.b !== raw.h) add(raw.h, raw.b, 'pair');
   if (raw.b2 && raw.h2) add(raw.b2, raw.h2, 'sector');
   if (raw.full && raw.full !== raw.b) add(raw.full, raw.h, 'part');
   for (var i = 0; i < slants.length; i++) add(slants[i], raw.h, 'pair');
@@ -429,8 +435,11 @@ function pack(raw) {
   var pseen = {};
   var aseen = {};
   for (var p = 0; p < raw.pairs.length; p++) {
-    if (raw.pairs[p].correct) pc += 1;
-    pseen[raw.pairs[p].b + 'x' + raw.pairs[p].h] = true;
+    if (samePair(raw.pairs[p].b, raw.pairs[p].h, raw.b, raw.h)) {
+      raw.pairs[p].correct = true;
+      pc += 1;
+    } else raw.pairs[p].correct = false;
+    pseen[pairKey(raw.pairs[p].b, raw.pairs[p].h)] = true;
   }
   for (var a = 0; a < raw.areas.length; a++) {
     if (raw.areas[a].correct) ac += 1;
@@ -1105,6 +1114,59 @@ function sfxZap() {
   o.stop(t + 0.34);
   noise(t, 0.18, 0.08, 900);
 }
+function sfxJets() {
+  if (!audio.ctx) return;
+  var t = audio.ctx.currentTime;
+  noise(t, 1.15, 0.09, 780);
+  noise(t + 0.04, 0.95, 0.055, 420);
+  var o = audio.ctx.createOscillator();
+  var g = audio.ctx.createGain();
+  o.type = 'sawtooth';
+  o.frequency.setValueAtTime(168, t);
+  o.frequency.linearRampToValueAtTime(246, t + 0.55);
+  o.frequency.linearRampToValueAtTime(132, t + 1.2);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(0.045, t + 0.08);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 1.25);
+  o.connect(g);
+  g.connect(audio.master);
+  o.start(t);
+  o.stop(t + 1.28);
+}
+function sfxDrop() {
+  if (!audio.ctx) return;
+  var t = audio.ctx.currentTime;
+  var o = audio.ctx.createOscillator();
+  var g = audio.ctx.createGain();
+  o.type = 'triangle';
+  o.frequency.setValueAtTime(920, t);
+  o.frequency.exponentialRampToValueAtTime(180, t + 0.52);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(0.04, t + 0.04);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.55);
+  o.connect(g);
+  g.connect(audio.master);
+  o.start(t);
+  o.stop(t + 0.58);
+  noise(t, 0.22, 0.035, 1600);
+}
+function sfxBoom() {
+  if (!audio.ctx) return;
+  var t = audio.ctx.currentTime;
+  noise(t, 0.42, 0.14, 280);
+  noise(t + 0.04, 0.28, 0.08, 900);
+  var o = audio.ctx.createOscillator();
+  var g = audio.ctx.createGain();
+  o.type = 'sine';
+  o.frequency.setValueAtTime(90, t);
+  o.frequency.exponentialRampToValueAtTime(38, t + 0.38);
+  g.gain.setValueAtTime(0.09, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.42);
+  o.connect(g);
+  g.connect(audio.master);
+  o.start(t);
+  o.stop(t + 0.45);
+}
 function sfxBad() {
   if (!audio.ctx) return;
   var t = audio.ctx.currentTime;
@@ -1212,6 +1274,8 @@ function beginRound() {
   game.puzzle = puz;
   game.enemyAlpha = 1;
   game.beam = 0;
+  game.strikeDrop = false;
+  game.strikeBoom = false;
   game.tip = '';
   game.tipT = 0;
   game.timeMax = TIME_MAX[game.tier];
@@ -1351,13 +1415,14 @@ function onCorrect(p, index) {
   var pts = (400 + speed) * mult;
   award(p, pts);
   if (game.mode === 'duel') game.stars[p] += 1;
-  sfxZap();
+  sfxJets();
   var spot = centroid(game.puzzle.enemies[0]);
-  burst(spot.x, spot.y, P_COL[p] || COL.gold, 28);
   var label = '+' + commas(pts) + (mult > 1 ? '  \u00d7' + mult : '');
   floatText(spot.x, spot.y - 16, label, COL.gold);
   game.beam = 1;
-  beginHold('strike', 1.35, 'next');
+  game.strikeDrop = false;
+  game.strikeBoom = false;
+  beginHold('strike', 2.55, 'next');
 }
 function onWrong(p, index, tip) {
   game.wrongs += 1;
@@ -1420,13 +1485,15 @@ function submit(p, index) {
   if (index < 0 || index >= cards.length) return;
   var card = cards[index];
   if (!card || card.dead) return;
-  if (card.correct && !lockOpen(p)) {
+  var hit = card.correct;
+  if (game.step === 1) hit = samePair(card.b, card.h, game.puzzle.b, game.puzzle.h);
+  if (hit && !lockOpen(p)) {
     floatText(640, 250, P_NAME[game.striker] + ' HOLDS THE LOCK', P_COL[game.striker]);
     sfxPing();
     return;
   }
   sfxPing();
-  if (card.correct) onCorrect(p, index);
+  if (hit) onCorrect(p, index);
   else onWrong(p, index);
 }
 function moveCursor(p, dir) {
@@ -1584,7 +1651,24 @@ function update(dt) {
   if (game.hold > 0) {
     game.hold -= dt;
     game.phaseAge += dt;
-    if (game.phase === 'strike') game.enemyAlpha = clamp(1 - game.phaseAge / 0.85, 0, 1);
+    if (game.phase === 'strike') {
+      if (!game.strikeDrop && game.phaseAge >= 0.48) {
+        game.strikeDrop = true;
+        sfxDrop();
+      }
+      if (!game.strikeBoom && game.phaseAge >= 1.08) {
+        game.strikeBoom = true;
+        sfxBoom();
+        if (game.puzzle) {
+          var blast = centroid(game.puzzle.enemies[0]);
+          burst(blast.x, blast.y, '#ffb347', 34);
+          burst(blast.x, blast.y, '#fff4c8', 18);
+          burst(blast.x, blast.y, P_COL[game.winnerP] || COL.gold, 16);
+        }
+      }
+      game.enemyAlpha = game.phaseAge < 1.08 ? 1 : clamp(1 - (game.phaseAge - 1.08) / 0.52, 0, 1);
+      if (game.phaseAge >= 1.08 && game.phaseAge < 1.36) game.shake = Math.max(game.shake, 0.9);
+    }
     if (game.hold <= 0) finishHold();
     return;
   }
@@ -2122,23 +2206,210 @@ function drawGhost(puz, t) {
   drawTag(mid.x, mid.y + 34, '\u00bd \u00d7 ' + puz.b + ' \u00d7 ' + puz.h + ' = ' + (puz.b * puz.h / 2), COL.gold);
   ctx.restore();
 }
-function drawBeam(puz, age) {
-  var m = centroid(puz.enemies[0]);
-  var col = P_COL[game.winnerP] || COL.cyan;
+function drawJet(x, y, dir, tint) {
   ctx.save();
-  var w = 22 + Math.sin(age * 24) * 8;
-  var grd = ctx.createLinearGradient(m.x, 126, m.x, m.y);
-  grd.addColorStop(0, 'rgba(255,255,255,0)');
-  grd.addColorStop(0.45, col);
-  grd.addColorStop(1, '#fff7d6');
-  ctx.globalAlpha = 0.88;
-  ctx.fillStyle = grd;
+  ctx.translate(x, y);
+  ctx.scale(dir * 1.85, 1.85);
+  var pulse = 0.62 + 0.38 * Math.sin(game.t * 46);
+  ctx.fillStyle = 'rgba(255, 118, 42, 0.92)';
   ctx.beginPath();
-  ctx.moveTo(m.x - 16, 132);
-  ctx.lineTo(m.x + 16, 132);
-  ctx.lineTo(m.x + w, m.y);
-  ctx.lineTo(m.x - w, m.y);
+  ctx.moveTo(-16, 0);
+  ctx.lineTo(-29 - pulse * 11, -3.6);
+  ctx.lineTo(-24 - pulse * 5, 0);
+  ctx.lineTo(-29 - pulse * 11, 3.6);
+  ctx.closePath();
   ctx.fill();
+  ctx.fillStyle = 'rgba(255, 236, 176, 0.95)';
+  ctx.beginPath();
+  ctx.moveTo(-16, 0);
+  ctx.lineTo(-23 - pulse * 5, -1.5);
+  ctx.lineTo(-23 - pulse * 5, 1.5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#173744';
+  ctx.beginPath();
+  ctx.moveTo(3, -2.2);
+  ctx.lineTo(-9, -19);
+  ctx.lineTo(-2, -19);
+  ctx.lineTo(11, -2.2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(3, 2.2);
+  ctx.lineTo(-9, 19);
+  ctx.lineTo(-2, 19);
+  ctx.lineTo(11, 2.2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = tint || '#e7f8ff';
+  ctx.beginPath();
+  ctx.moveTo(25, 0);
+  ctx.lineTo(11, -5.2);
+  ctx.lineTo(-14, -5.6);
+  ctx.lineTo(-20, -2.2);
+  ctx.lineTo(-20, 2.2);
+  ctx.lineTo(-14, 5.6);
+  ctx.lineTo(11, 5.2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = COL.enemy;
+  ctx.fillRect(-7, -1.5, 15, 3);
+  ctx.fillStyle = '#7fe7ff';
+  ctx.beginPath();
+  ctx.ellipse(8.5, 0, 6.2, 2.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#9ec9d8';
+  ctx.beginPath();
+  ctx.moveTo(-13, -2);
+  ctx.lineTo(-20, -11);
+  ctx.lineTo(-16, -11);
+  ctx.lineTo(-9, -2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(-13, 2);
+  ctx.lineTo(-20, 11);
+  ctx.lineTo(-16, 11);
+  ctx.lineTo(-9, 2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+function drawContrail(x, y, dir) {
+  var grd = ctx.createLinearGradient(x - dir * 18, y, x - dir * 150, y);
+  grd.addColorStop(0, 'rgba(232, 250, 255, 0.78)');
+  grd.addColorStop(1, 'rgba(232, 250, 255, 0)');
+  ctx.strokeStyle = grd;
+  ctx.lineWidth = 4.4;
+  ctx.beginPath();
+  ctx.moveTo(x - dir * 22, y);
+  ctx.lineTo(x - dir * 150, y + 1.4);
+  ctx.stroke();
+}
+function drawMissile(x, y, ang) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(ang);
+  ctx.scale(1.7, 1.7);
+  ctx.fillStyle = '#ffe08a';
+  ctx.beginPath();
+  ctx.moveTo(10, 0);
+  ctx.lineTo(-7, -2.5);
+  ctx.lineTo(-7, 2.5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#ff5d73';
+  ctx.fillRect(-8.5, -2.3, 3.2, 4.6);
+  ctx.fillStyle = '#d9fff2';
+  ctx.beginPath();
+  ctx.moveTo(-4, -2.1);
+  ctx.lineTo(-10, -6.4);
+  ctx.lineTo(-6.2, -2.1);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(-4, 2.1);
+  ctx.lineTo(-10, 6.4);
+  ctx.lineTo(-6.2, 2.1);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+function drawAirStrike(puz, age) {
+  var target = centroid(puz.enemies[0]);
+  var dir = 1;
+  var speed = 820;
+  var startX = -86;
+  var dropAge = 0.5;
+  var impact = 1.08;
+  var lane = clamp(target.y - 62, MAP.y + 34, MAP.y + MAP.h - 48);
+  var jets = [
+    { delay: 0, y: lane - 16, tint: '#eef9ff' },
+    { delay: 0.09, y: lane + 16, tint: '#c8f0ff' }
+  ];
+  ctx.save();
+  if (age < impact + 0.04) {
+    ctx.strokeStyle = 'rgba(255, 92, 112, ' + (0.42 + 0.34 * Math.sin(age * 16)) + ')';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(target.x, target.y, 15 + Math.sin(age * 11) * 3, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(target.x - 28, target.y);
+    ctx.lineTo(target.x - 12, target.y);
+    ctx.moveTo(target.x + 12, target.y);
+    ctx.lineTo(target.x + 28, target.y);
+    ctx.moveTo(target.x, target.y - 28);
+    ctx.lineTo(target.x, target.y - 12);
+    ctx.moveTo(target.x, target.y + 12);
+    ctx.lineTo(target.x, target.y + 28);
+    ctx.stroke();
+  }
+  for (var i = 0; i < jets.length; i++) {
+    var ja = age - jets[i].delay;
+    if (ja < 0) continue;
+    var jx = startX + ja * speed;
+    var jy = jets[i].y + Math.sin(ja * 7.2 + i) * 3.4;
+    drawContrail(jx, jy, dir);
+    drawJet(jx, jy, dir, jets[i].tint);
+    var localDrop = dropAge + i * 0.05;
+    if (age >= localDrop && age < impact) {
+      var dropX = startX + (localDrop - jets[i].delay) * speed;
+      var dropY = jets[i].y + 10;
+      var u = clamp((age - localDrop) / Math.max(0.12, impact - localDrop), 0, 1);
+      var mx = lerp(dropX, target.x + (i ? 7 : -7), u);
+      var my = lerp(dropY, target.y, u * u);
+      ctx.strokeStyle = 'rgba(255, 196, 110, ' + (0.88 * (1 - u * 0.25)) + ')';
+      ctx.lineWidth = 3.4;
+      ctx.beginPath();
+      ctx.moveTo(mx, my);
+      ctx.lineTo(lerp(dropX, mx, 0.42), lerp(dropY, my, 0.42));
+      ctx.stroke();
+      drawMissile(mx, my, Math.atan2(target.y - my, target.x - mx || 1));
+    }
+  }
+  if (age >= impact) {
+    var t = age - impact;
+    var flash = clamp(1 - t / 0.2, 0, 1);
+    if (flash > 0) {
+      ctx.globalAlpha = 0.5 * flash;
+      ctx.fillStyle = '#fff6d0';
+      ctx.beginPath();
+      ctx.arc(target.x, target.y, 58 + t * 62, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+    for (var ring = 0; ring < 3; ring++) {
+      var rt = t - ring * 0.09;
+      if (rt < 0 || rt > 0.72) continue;
+      ctx.strokeStyle = 'rgba(255, ' + (188 - ring * 36) + ', 78, ' + (1 - rt / 0.72) + ')';
+      ctx.lineWidth = 3.2 - ring * 0.7;
+      ctx.beginPath();
+      ctx.arc(target.x, target.y, 14 + rt * (92 + ring * 24), 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    var fire = clamp(1 - t / 0.9, 0, 1);
+    var blast = ctx.createRadialGradient(target.x, target.y, 4, target.x, target.y, 28 + t * 62);
+    blast.addColorStop(0, 'rgba(255, 250, 224, ' + (0.98 * fire) + ')');
+    blast.addColorStop(0.38, 'rgba(255, 138, 48, ' + (0.86 * fire) + ')');
+    blast.addColorStop(1, 'rgba(255, 58, 42, 0)');
+    ctx.fillStyle = blast;
+    ctx.beginPath();
+    ctx.arc(target.x, target.y, 28 + t * 62, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(36, 44, 40, ' + clamp(0.3 * (1 - t / 1.35), 0, 0.3) + ')';
+    for (var s = 0; s < 5; s++) {
+      ctx.beginPath();
+      ctx.arc(
+        target.x + Math.sin(s * 1.7 + t * 1.4) * (8 + t * 16),
+        target.y - 8 - t * 30 - s * 5,
+        9 + t * 11 + s,
+        0,
+        Math.PI * 2
+      );
+      ctx.fill();
+    }
+  }
   ctx.restore();
 }
 function drawMap() {
@@ -2206,8 +2477,8 @@ function drawMap() {
     ctx.arc(rc.x, rc.y, 22, game.t * 1.4, game.t * 1.4 + 1.1);
     ctx.stroke();
   }
-  if (game.phase === 'strike') drawBeam(puz, game.phaseAge);
   ctx.restore();
+  if (game.phase === 'strike') drawAirStrike(puz, game.phaseAge);
   ctx.save();
   roundRect(MAP.x, MAP.y, MAP.w, MAP.h, 16);
   ctx.strokeStyle = 'rgba(140, 210, 180, 0.35)';
@@ -2234,7 +2505,7 @@ function drawBanner() {
         ? 'Civilian area keeps every unshaded block. Subtract the enemy triangle from the compound.'
         : 'Call the strike. Triangle area = \u00bd \u00d7 the locked base \u00d7 the locked 90\u00b0 height.');
     if (game.phase === 'ghost') msg = 'Hologram online. The quadrilateral with this base and 90\u00b0 height splits in half. The triangle is that half.';
-    if (game.phase === 'strike') msg = 'Orbital beam away. Enemy sector neutralized. Civilian blocks untouched.';
+    if (game.phase === 'strike') msg = 'Jets inbound. Missiles away over the enemy sector. Civilian blocks stay untouched.';
     text(msg, BANNER.x + 16, BANNER.y + 24, 15, COL.ink, 'left', 700);
   }
 }
