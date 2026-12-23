@@ -1194,21 +1194,31 @@
       var savedScore = G.score;
       var savedMode = G.mode;
       var savedQ = G.question;
+      var savedWave = G.wave;
       G.mode = 'solo';
       G.question = null;
       ['easy', 'medium', 'hard', 'extreme'].forEach(function (tier) {
         G.difficulty = tier;
         G.score = 0;
+        G.wave = 1;
         if (paceT() !== 0 || Math.abs(computeSpeed() - 182) > 0.01) errors.push(tier + ' open pace ' + computeSpeed());
+        if (hazardT() !== 0) errors.push(tier + ' open hazards');
+        if (Math.abs(mixHazard(OPEN_GAP, PACE[tier].gap) - OPEN_GAP) > 0.01) errors.push(tier + ' open gap');
+        if (Math.abs(mixHazard(OPEN_BUDDY, PACE[tier].buddy) - OPEN_BUDDY) > 0.01) errors.push(tier + ' open buddy');
         G.score = PACE[tier].from;
         if (paceT() !== 0) errors.push(tier + ' gate pace');
         G.score = PACE[tier].to;
         if (Math.abs(computeSpeed() - PACE[tier].top) > 0.01) errors.push(tier + ' top ' + computeSpeed());
-        if (Math.abs(mixPace(460, PACE[tier].gap) - PACE[tier].gap) > 0.01) errors.push(tier + ' gap');
+        if (Math.abs(mixHazard(OPEN_GAP, PACE[tier].gap) - PACE[tier].gap) > 0.01) errors.push(tier + ' gap');
+        G.score = 0;
+        G.wave = 8;
+        if (hazardT() !== 1) errors.push(tier + ' wave hazards');
+        if (Math.abs(mixHazard(OPEN_GAP, PACE[tier].gap) - PACE[tier].gap) > 0.01) errors.push(tier + ' wave gap');
       });
       G.difficulty = 'hard';
       G.score = 0;
-      if (Math.abs(mixPace(460, PACE.hard.gap) - 460) > 0.01) errors.push('hard open gap');
+      G.wave = 1;
+      if (Math.abs(mixHazard(OPEN_GAP, PACE.hard.gap) - OPEN_GAP) > 0.01) errors.push('hard open gap');
       G.difficulty = 'extreme';
       G.score = 0;
       G.question = { kind: 'words' };
@@ -1217,6 +1227,7 @@
       G.score = savedScore;
       G.mode = savedMode;
       G.question = savedQ;
+      G.wave = savedWave;
       if (errors.length) console.error('JPV self-check failed', errors);
       else console.info('JPV self-check passed');
       return errors;
@@ -1591,13 +1602,17 @@
       canvas.height = Math.floor(G.height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
-    // Every tier opens at the same cadet cruise. Score then eases that tier toward its own top speed and tighter course.
+    // Every tier opens at the same cadet cruise with a sparse course. Waves and score
+    // then ease that tier toward its own top speed and a busier zapper field.
     var CRUISE = 182;
+    var OPEN_GAP = 680;
+    var OPEN_BUDDY = 0;
+    var OPEN_SKIP = 0.22;
     var PACE = {
-      easy:    { from: 2000, to: 8000, top: 236, gap: 460, buddy: 0.42, spacing: 390 },
-      medium:  { from: 1200, to: 5500, top: 308, gap: 370, buddy: 0.55, spacing: 340 },
-      hard:    { from: 700,  to: 4200, top: 380, gap: 310, buddy: 0.66, spacing: 310 },
-      extreme: { from: 400,  to: 3000, top: 470, gap: 250, buddy: 0.78, spacing: 300 }
+      easy:    { from: 2000, to: 8000, top: 236, gap: 470, buddy: 0.12, skip: 0.08, spacing: 390 },
+      medium:  { from: 1200, to: 5500, top: 308, gap: 430, buddy: 0.24, skip: 0.05, spacing: 340 },
+      hard:    { from: 700,  to: 4200, top: 380, gap: 360, buddy: 0.38, skip: 0.03, spacing: 310 },
+      extreme: { from: 400,  to: 3000, top: 470, gap: 310, buddy: 0.5,  skip: 0,    spacing: 300 }
     };
     function pacePlan() {
       return PACE[G.difficulty] || PACE.easy;
@@ -1612,16 +1627,23 @@
     function mixPace(open, full) {
       return open + (full - open) * paceT();
     }
+    function hazardT() {
+      var waveT = clamp((G.wave - 1) / 7, 0, 1);
+      return Math.max(paceT(), waveT);
+    }
+    function mixHazard(open, full) {
+      return open + (full - open) * hazardT();
+    }
     function computeSpeed() {
       var s = mixPace(CRUISE, pacePlan().top);
       if (G.question && (G.question.kind === 'words' || G.question.kind === 'numerals')) s *= 0.74;
       return s;
     }
     function notePace() {
-      if (G.paceNoted || paceT() < 0.12) return;
+      if (G.paceNoted || (paceT() < 0.12 && hazardT() < 0.28)) return;
       if (G.tipT > 0.4 && (G.tipKind === 'math' || G.tipKind === 'ok')) return;
       G.paceNoted = true;
-      setTip('The cruiser is picking up pace as your score climbs.', 'info');
+      setTip('The course is getting busier. More zappers appear as the cruise continues.', 'info');
     }
     function padDown(index) {
       var pads = navigator.getGamepads ? navigator.getGamepads() : [];
@@ -1876,21 +1898,27 @@
     }
     function spawnZapsAhead() {
       if (G.advance > 0) return;
-      var target = G.scroll + G.width + 980;
-      var gap = mixPace(460, pacePlan().gap);
-      var buddy = mixPace(0.42, pacePlan().buddy);
+      var gap = mixHazard(OPEN_GAP, pacePlan().gap);
+      var target = G.scroll + G.width + Math.max(980, gap + 280);
+      var buddy = mixHazard(OPEN_BUDDY, pacePlan().buddy);
+      var skip = mixHazard(OPEN_SKIP, pacePlan().skip);
       var guard = 0;
       while (G.zapX < target && guard < 14) {
         guard += 1;
         G.zapX += gap + randInt(-24, 46);
-        if (G.difficulty === 'easy' && Math.random() < 0.1) continue;
-        if (nearOrb(G.zapX)) G.zapX += 150;
-        if (nearOrb(G.zapX)) continue;
+        var liveHazards = G.gates.length + G.spinners.length + G.drones.length;
+        if (liveHazards > 0 && Math.random() < skip) continue;
+        var nudge = 0;
+        while (nearOrb(G.zapX) && nudge < 4) {
+          G.zapX += 150;
+          nudge += 1;
+        }
+        if (nearOrb(G.zapX) || nearHazard(G.zapX, 140)) continue;
         var kind = obstacleKind();
         placeHazard(G.zapX, kind);
-        if (Math.random() < buddy) {
-          var bx = G.zapX + randInt(150, 210);
-          if (!nearOrb(bx) && !nearHazard(bx, 120)) placeHazard(bx, kind === 'gate' ? (Math.random() < 0.55 ? 'drone' : 'spin') : 'gate');
+        if (buddy > 0 && Math.random() < buddy) {
+          var bx = G.zapX + randInt(170, 230);
+          if (!nearOrb(bx) && !nearHazard(bx, 150)) placeHazard(bx, kind === 'gate' ? (Math.random() < 0.55 ? 'drone' : 'spin') : 'gate');
         }
       }
       seedBetween();
@@ -1905,15 +1933,18 @@
       return false;
     }
     function seedBetween() {
+      var t = hazardT();
+      if (t < 0.55) return;
+      var minHole = mixHazard(700, 460);
+      var pad = mixHazard(250, 180);
       var xs = [];
       for (var i = 0; i < G.orbs.length; i++) if (!G.orbs[i].dead) xs.push(G.orbs[i].worldX);
+      if (xs.length < 2) return;
       xs.sort(function (a, b) { return a - b; });
-      var marks = [G.scroll + Math.max(240, G.width * 0.46)].concat(xs);
-      marks.push(G.scroll + G.width + 700);
-      for (var m = 0; m < marks.length - 1; m++) {
-        if (marks[m + 1] - marks[m] < 280) continue;
-        var x = (marks[m] + marks[m + 1]) / 2;
-        if (x < G.scroll + 160 || nearOrb(x) || nearHazard(x, 150)) continue;
+      for (var m = 0; m < xs.length - 1; m++) {
+        if (xs[m + 1] - xs[m] < minHole) continue;
+        var x = (xs[m] + xs[m + 1]) / 2;
+        if (x < G.scroll + 160 || nearOrb(x) || nearHazard(x, pad)) continue;
         placeHazard(x, obstacleKind());
       }
     }
@@ -2857,7 +2888,7 @@
         });
       }
       layoutPilots();
-      G.zapX = G.width + 420;
+      G.zapX = G.width - 160;
       loadQuestion(false);
       G.speed = computeSpeed();
       renderControls();
