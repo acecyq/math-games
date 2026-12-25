@@ -113,6 +113,7 @@ const PLAYERS = [
 ];
 
 const STEPS = ['Cutter', 'Reslice', 'Combine', 'Stamp'];
+const LIVES = 3;
 const BLOCK_KEYS = new Set(['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyI', 'KeyJ', 'KeyK', 'KeyL', 'KeyH', 'Enter']);
 
 const canvas = document.getElementById('game');
@@ -158,6 +159,9 @@ const game = {
   team: 0,
   served: 0,
   lost: 0,
+  lives: LIVES,
+  outOfLives: false,
+  overReason: '',
   record: 0,
   records: { p4: 0, p5: 0, p6: 0 },
   seen: new Set(),
@@ -824,8 +828,12 @@ function liveText() {
     const year = yearInfo(game.difficulty);
     return `Pizza Slicer Express. ${year.name} is selected. ${year.line}. Open the kitchen when the crew is ready.`;
   }
-  if (game.mode === 'finale') return `Kitchen closed. Team earnings $${game.team}. Record $${game.record}. ${game.served} orders served.`;
+  if (game.mode === 'finale') {
+    const close = game.overReason === 'lives' ? 'The crew ran out of lives.' : 'Three customers left hungry.';
+    return `Kitchen closed. ${close} Team earnings $${game.team}. Record $${game.record}. ${game.served} orders served.`;
+  }
   if (game.mode === 'timeout') {
+    if (game.outOfLives) return 'The crew ran out of lives. The kitchen is closed. See the team earnings.';
     if (game.lost >= 3) return 'Three customers left. The kitchen is closed. See the team earnings.';
     return `This customer had to go. ${game.lost} of 3 customers have left.`;
   }
@@ -836,6 +844,7 @@ function liveText() {
     bits.push('Choices: ' + game.options.map((o) => (o.type === 'num' ? String(o.n) : fracText(o))).join(', '));
   }
   if (game.feedback) bits.push(game.feedback);
+  bits.push(`${game.lives} ${game.lives === 1 ? 'life' : 'lives'} left.`);
   if (audio.muted) bits.push('Sound is off.');
   return bits.join(' ');
 }
@@ -896,12 +905,26 @@ function say(text, bad, seconds, fn, silent) {
   announce();
 }
 
+function closeForLives() {
+  if (game.mode !== 'play') return;
+  game.mode = 'timeout';
+  game.help = false;
+  game.busy = false;
+  game.waitT = 0;
+  game.then = null;
+  game.outOfLives = true;
+  announce();
+}
+
 function miss(base) {
-  if (game.busy) return;
+  if (game.busy || game.lives <= 0) return;
   game.stageMisses += 1;
+  game.lives = Math.max(0, game.lives - 1);
   let text = base;
-  if (game.stageMisses >= 3) text = `${base} ${revealText()}`;
-  say(text, true, game.stageMisses >= 3 ? 2.6 : 1.65, null);
+  if (game.lives <= 0) text = `${base} That was the last life.`;
+  else if (game.stageMisses >= 3) text = `${base} ${revealText()} ${game.lives} ${game.lives === 1 ? 'life' : 'lives'} left.`;
+  else text = `${base} ${game.lives} ${game.lives === 1 ? 'life' : 'lives'} left.`;
+  say(text, true, game.lives <= 0 ? 2.2 : game.stageMisses >= 3 ? 2.6 : 1.65, game.lives <= 0 ? closeForLives : null);
 }
 
 function activePart() {
@@ -1092,6 +1115,7 @@ function beginOrder() {
   game.timeMax = patienceFor(order);
   game.timeLeft = game.timeMax;
   game.mode = 'play';
+  game.outOfLives = false;
   game.help = false;
   const prev = game.orderIndex > 0 ? game.orders[game.orderIndex - 1] : null;
   if (!prev || prev.level !== order.level) {
@@ -1120,6 +1144,9 @@ function startGame() {
   game.team = 0;
   game.served = 0;
   game.lost = 0;
+  game.lives = LIVES;
+  game.outOfLives = false;
+  game.overReason = '';
   game.newRecord = false;
   game.starsTotal = 0;
   PLAYERS.forEach((p) => {
@@ -1155,6 +1182,7 @@ function endShift() {
   } else {
     game.record = best;
   }
+  game.overReason = game.outOfLives || game.lives <= 0 ? 'lives' : 'customers';
   game.mode = 'finale';
   game.help = false;
   game.busy = false;
@@ -1166,6 +1194,7 @@ function endShift() {
 function doTimeout() {
   if (game.mode !== 'play') return;
   game.lost += 1;
+  game.outOfLives = false;
   game.mode = 'timeout';
   game.help = false;
   game.busy = false;
@@ -1843,7 +1872,12 @@ function layout() {
     ui.next = { x: ui.card.x + 28, y: by, w: ui.card.w - 56, h: 52 };
   }
   if (game.help) {
-    ui.closeHelp = { x: W * 0.5 - 120, y: H * 0.5 + 150, w: 240, h: 52 };
+    const helpW = Math.min(640, W - 30);
+    const helpH = Math.min(520, H - 30);
+    const helpX = (W - helpW) / 2;
+    const helpY = (H - helpH) / 2;
+    ui.helpCard = { x: helpX, y: helpY, w: helpW, h: helpH };
+    ui.closeHelp = { x: W * 0.5 - 120, y: helpY + helpH - 64, w: 240, h: 52 };
   }
   if (mode === 'play' && !game.help) {
     if (game.stage === 2 && game.slicePhase === 'roll') {
@@ -1961,7 +1995,7 @@ function buildHotspots() {
       id: 'next',
       ...ui.next,
       onPress: () => {
-        if (game.mode === 'timeout' && game.lost >= 3) endShift();
+        if (game.mode === 'timeout' && (game.outOfLives || game.lost >= 3)) endShift();
         else nextOrder();
       },
     });
@@ -2070,6 +2104,23 @@ function narrowSize() {
   return game.ui.narrow ? 28 : 36;
 }
 
+function drawHeart(x, y, s, filled) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(s, s);
+  ctx.beginPath();
+  ctx.moveTo(0, 5);
+  ctx.bezierCurveTo(-9, -1, -6, -10, 0, -5);
+  ctx.bezierCurveTo(6, -10, 9, -1, 0, 5);
+  ctx.closePath();
+  ctx.fillStyle = filled ? TOMATO : 'rgba(255,247,234,0.22)';
+  ctx.fill();
+  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = filled ? '#fff7ea' : 'rgba(255,247,234,0.7)';
+  ctx.stroke();
+  ctx.restore();
+}
+
 function drawStar(x, y, r, color) {
   ctx.save();
   ctx.translate(x, y);
@@ -2157,8 +2208,8 @@ function drawHud() {
   const tillText = game.mode === 'title' ? `Best $${game.records[game.difficulty] || 0}` : `$${game.team}`;
   ctx.font = font(ui.narrow ? 14 : 16, 800);
   const tillW = Math.max(ui.narrow ? 78 : 108, ctx.measureText(tillText).width + 22);
-  const showStrikes = game.mode !== 'title' && ui.help.x > 280;
-  const tillX = ui.help.x - tillW - (showStrikes ? 62 : 8);
+  const showLives = game.mode !== 'title' && ui.help.x > 280;
+  const tillX = ui.help.x - tillW - (showLives ? 70 : 8);
   const tillH = ui.narrow ? 32 : ui.hud - 24;
   const tillY = ui.narrow ? 8 : 12;
   roundRect(tillX, tillY, tillW, tillH, 10);
@@ -2169,17 +2220,10 @@ function drawHud() {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(tillText, tillX + tillW / 2, tillY + tillH / 2);
-  if (showStrikes) {
+  if (showLives) {
     const cy = tillY + tillH / 2;
-    for (let i = 0; i < 3; i++) {
-      const cx = tillX - 16 - (2 - i) * 16;
-      ctx.beginPath();
-      ctx.arc(cx, cy, 6, 0, Math.PI * 2);
-      ctx.fillStyle = i < game.lost ? '#ffb4a8' : 'rgba(255,247,234,0.22)';
-      ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = i < game.lost ? '#fff7ea' : 'rgba(255,247,234,0.7)';
-      ctx.stroke();
+    for (let i = 0; i < LIVES; i++) {
+      drawHeart(tillX - 18 - (LIVES - 1 - i) * 18, cy, 1.05, i < game.lives);
     }
   }
 
@@ -2699,6 +2743,7 @@ function drawPerson(x, y, scale, person, mood, hat) {
 function moodOf() {
   if (game.mode === 'timeout') return 'sad';
   if (game.mode === 'success' || game.mode === 'finale') return 'happy';
+  if (game.lives <= 1) return 'worry';
   if (game.timeMax && game.timeLeft / game.timeMax < 0.28) return 'worry';
   return 'happy';
 }
@@ -2763,7 +2808,7 @@ function drawTicket() {
     ctx.fillText(line, t.x + 68, t.y + 34);
     ctx.fillStyle = '#7a4b32';
     ctx.font = font(12, 700);
-    ctx.fillText(`${Math.ceil(game.timeLeft)}s · ${game.lost} of 3 left`, t.x + 68, t.y + 52);
+    ctx.fillText(`${Math.ceil(game.timeLeft)}s · ${game.lives} ${game.lives === 1 ? 'life' : 'lives'} · ${game.lost} of 3 left`, t.x + 68, t.y + 52);
     return;
   }
   ctx.fillStyle = INK;
@@ -2789,7 +2834,7 @@ function drawTicket() {
   ctx.fillText(o.customer.name, t.x + t.w / 2, faceY + 46);
   ctx.font = font(13, 700);
   ctx.fillStyle = game.timeLeft < game.timeMax * 0.28 ? TOMATO : '#7a4b32';
-  ctx.fillText(`${Math.ceil(game.timeLeft)}s · ${game.lost} of 3 left`, t.x + t.w / 2, faceY + 66);
+  ctx.fillText(`${Math.ceil(game.timeLeft)}s · ${game.lives} ${game.lives === 1 ? 'life' : 'lives'}`, t.x + t.w / 2, faceY + 66);
   let ly = faceY + 96;
   const drawLine = (frac, topping, y) => {
     const txt = fracText(frac);
@@ -3772,9 +3817,10 @@ function drawTitle() {
   ctx.fillText('Fraction Pizzeria', ui.W / 2, y + (ui.narrow ? 58 : 74));
   ctx.font = font(ui.narrow ? 13 : 16, 700);
   ctx.fillStyle = '#7a4b32';
-  const sub = wrap('Pick a year. Every customer brings a new fraction. Three lost customers close the kitchen.', w - 72, font(ui.narrow ? 13 : 16, 700));
-  sub.forEach((ln, i) => ctx.fillText(ln, ui.W / 2, y + (ui.narrow ? 86 : 108) + i * 20));
-  const stepsY = y + (ui.narrow ? 132 : 156);
+  const sub = wrap('Pick a year. Every customer brings a new fraction. A mistake costs a life. Three lives, or three lost customers, close the kitchen.', w - 72, font(ui.narrow ? 13 : 16, 700));
+  const subY = y + (ui.narrow ? 86 : 108);
+  sub.forEach((ln, i) => ctx.fillText(ln, ui.W / 2, subY + i * 20));
+  const stepsY = subY + sub.length * 20 + (ui.narrow ? 10 : 16);
   const labels = ['1  Common denominator', '2  Reslice the pizzas', '3  Add or subtract tops', '4  Simplify and stamp'];
   ctx.font = font(ui.narrow ? 13 : 16, 800);
   ctx.fillStyle = INK;
@@ -3836,10 +3882,8 @@ function drawHelp() {
   const ui = game.ui;
   ctx.fillStyle = 'rgba(50, 24, 16, 0.45)';
   ctx.fillRect(0, 0, ui.W, ui.H);
-  const w = Math.min(640, ui.W - 30);
-  const h = Math.min(460, ui.H - 30);
-  const x = (ui.W - w) / 2;
-  const y = (ui.H - h) / 2;
+  const card = ui.helpCard || { x: (ui.W - Math.min(640, ui.W - 30)) / 2, y: (ui.H - Math.min(520, ui.H - 30)) / 2, w: Math.min(640, ui.W - 30), h: Math.min(520, ui.H - 30) };
+  const { x, y, w, h } = card;
   drawCard(x, y, w, h);
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
@@ -3854,18 +3898,24 @@ function drawHelp() {
     'P1 red: arrow keys and Space, or gamepad 1.  P2 blue: WASD and F, or gamepad 2.',
     'P3 yellow: I J K L and H, or gamepad 3. The bottom face button is the action button.',
     'On small orders you can drag slices into the box. A click or the action button transfers a slice too.',
-    'The till is shared. Each new customer has less time. After 3 customers leave, the kitchen closes.',
+    'The till and the 3 lives are shared. Each mistake costs a life. When the lives are gone, the kitchen closes.',
+    'Each new customer has less time. After 3 customers leave, the kitchen also closes.',
     'Choose Primary 4, 5, or 6. Every order is a new fraction, so the answer has to be worked out.',
   ];
-  ctx.font = font(14, 700);
-  let ly = y + 64;
+  const textSize = ui.H < 560 ? 13 : 14;
+  const lineH = ui.H < 560 ? 17 : 20;
+  const gap = ui.H < 560 ? 4 : 6;
+  ctx.font = font(textSize, 700);
+  let ly = y + 58;
+  const textBottom = (ui.closeHelp ? ui.closeHelp.y : y + h - 64) - 10;
   lines.forEach((line) => {
-    const wrapped = wrap(line, w - 48, font(14, 700));
+    const wrapped = wrap(line, w - 48, font(textSize, 700));
     wrapped.forEach((ln) => {
+      if (ly + lineH > textBottom) return;
       ctx.fillText(ln, x + 24, ly);
-      ly += 20;
+      ly += lineH;
     });
-    ly += 6;
+    ly += gap;
   });
   if (ui.closeHelp) {
     const lift = buttonChrome(ui.closeHelp, { accent: true });
@@ -3909,19 +3959,25 @@ function drawOverlayCard() {
     ctx.fillText(fracText(game.sol.final), ui.W / 2, y + 216);
   } else if (game.mode === 'timeout') {
     ctx.font = font(30, 800);
-    ctx.fillText(game.lost >= 3 ? 'The kitchen has to close.' : 'This customer had to go.', ui.W / 2, y + 36);
+    ctx.fillText(game.outOfLives || game.lost >= 3 ? 'The kitchen has to close.' : 'This customer had to go.', ui.W / 2, y + 36);
     ctx.font = font(16, 700);
     ctx.fillStyle = '#7a4b32';
-    const gone = game.lost >= 3
-      ? 'Three customers left. Your team earnings are ready to compare with the record.'
-      : `${game.lost} of 3 customers have left. The next order has a little less time, and the till stays.`;
+    const gone = game.outOfLives
+      ? 'The crew ran out of lives. Your team earnings are ready to compare with the record.'
+      : game.lost >= 3
+        ? 'Three customers left. Your team earnings are ready to compare with the record.'
+        : `${game.lost} of 3 customers have left. The next order has a little less time, and the till stays.`;
     const lines = wrap(gone, w - 60, font(16, 700));
     lines.forEach((ln, i) => ctx.fillText(ln, ui.W / 2, y + 90 + i * 22));
-    for (let i = 0; i < 3; i++) {
-      ctx.beginPath();
-      ctx.arc(ui.W / 2 - 36 + i * 36, y + 168, 8, 0, Math.PI * 2);
-      ctx.fillStyle = i < game.lost ? TOMATO : '#e6d3b8';
-      ctx.fill();
+    if (game.outOfLives) {
+      for (let i = 0; i < LIVES; i++) drawHeart(ui.W / 2 - 36 + i * 36, y + 168, 1.3, i < game.lives);
+    } else {
+      for (let i = 0; i < 3; i++) {
+        ctx.beginPath();
+        ctx.arc(ui.W / 2 - 36 + i * 36, y + 168, 8, 0, Math.PI * 2);
+        ctx.fillStyle = i < game.lost ? TOMATO : '#e6d3b8';
+        ctx.fill();
+      }
     }
   } else {
     ctx.font = font(32, 800);
@@ -3929,7 +3985,7 @@ function drawOverlayCard() {
     ctx.fillText('Kitchen closed', ui.W / 2, y + 28);
     ctx.fillStyle = '#7a4b32';
     ctx.font = font(16, 700);
-    ctx.fillText('Three customers left hungry.', ui.W / 2, y + 70);
+    ctx.fillText(game.overReason === 'lives' ? 'The crew ran out of lives.' : 'Three customers left hungry.', ui.W / 2, y + 70);
     ctx.fillStyle = INK;
     ctx.font = font(18, 800);
     ctx.fillText(`${game.served} orders served`, ui.W / 2, y + 112);
@@ -3949,7 +4005,7 @@ function drawOverlayCard() {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     let label = 'Next customer';
-    if (game.mode === 'timeout' && game.lost >= 3) label = 'See team earnings';
+    if (game.mode === 'timeout' && (game.outOfLives || game.lost >= 3)) label = 'See team earnings';
     else if (game.mode === 'timeout') label = 'Next customer';
     else if (game.mode === 'finale') label = 'Play again';
     ctx.fillText(label, ui.next.x + ui.next.w / 2, ui.next.y + ui.next.h / 2 - lift);
@@ -3988,7 +4044,7 @@ function draw() {
   if (game.mode === 'title') drawTitle();
   if (game.help) drawHelp();
   drawOverlayCard();
-  PLAYERS.forEach(drawReticle);
+  if (!game.help) PLAYERS.forEach(drawReticle);
   ctx.restore();
 }
 
