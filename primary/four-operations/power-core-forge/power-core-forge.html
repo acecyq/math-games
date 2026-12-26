@@ -39,7 +39,7 @@
 </style>
 </head>
 <body>
-<canvas id="game" width="1280" height="800" aria-label="Power-Core Forge. A Primary 3 and 4 comparison bar-model game. Choose a difficulty, then lock Step 1 and Step 2 on the power-core cards."></canvas>
+<canvas id="game" width="1280" height="800" aria-label="Power-Core Forge. A Primary 3 and 4 comparison bar-model game. Choose a difficulty, pick the correct bar model, then lock the helper step and the mission answer."></canvas>
 <div id="live" class="sr" aria-live="polite"></div>
 <script>
 'use strict';
@@ -49,14 +49,15 @@ const VH = 800;
 const FONT = '"Avenir Next", "Trebuchet MS", "Segoe UI", sans-serif';
 const UI = {
   hud: 52,
-  bannerX: 16, bannerY: 56, bannerW: 1248, bannerH: 164,
-  mechY: 224, mechH: 102,
-  barX: 16, barY: 330, barW: 1248, barH: 186,
-  tipX: 16, tipY: 522, tipW: 1248, tipH: 42,
-  soloY: 570, soloH: 212,
-  duelY1: 570, duelH: 98, duelY2: 676
+  bannerX: 16, bannerY: 54, bannerW: 1248, bannerH: 186,
+  mechY: 242, mechH: 100,
+  barX: 16, barY: 352, barW: 1248, barH: 160,
+  tipX: 16, tipY: 516, tipW: 1248, tipH: 48,
+  soloY: 568, soloH: 216,
+  duelY0: 508, duelY1: 604, duelY2: 700, duelH: 90
 };
-const TIMER = { easy: 90, medium: 70, hard: 55, extreme: 34 };
+const TIMER = { easy: 108, medium: 86, hard: 68, extreme: 46 };
+const LAST_STEP = 2;
 const ROUNDS = 8;
 const BEST_SOLO = 'pcf-best-solo';
 const BEST_COOP = 'pcf-best-coop';
@@ -120,11 +121,44 @@ const FLAVORS = [
 ];
 
 const DIFFS = [
-  { id: 'easy', label: 'EASY', rank: 'Cadet Engineer', blurb: 'More and fewer add-ons, a known machine, or a transfer that evens both bars.' },
-  { id: 'medium', label: 'MEDIUM', rank: 'Systems Specialist', blurb: 'Times as many, plus a more-than or fewer-than block.' },
-  { id: 'hard', label: 'HARD', rank: 'Tactical Commander', blurb: 'Internal transfers. The total never leaves the hangar.' },
-  { id: 'extreme', label: 'EXTREME', rank: 'Supreme Architect', blurb: 'Multi-unit comparisons, transfers, and a combo reactor timer.' }
+  { id: 'easy', label: 'EASY', rank: 'Cadet Engineer', blurb: 'Choose the correct bar model, then solve more / fewer bars or a match-up transfer.' },
+  { id: 'medium', label: 'MEDIUM', rank: 'Systems Specialist', blurb: 'Choose the correct bar model, then count times-as-many units and any extra block.' },
+  { id: 'hard', label: 'HARD', rank: 'Tactical Commander', blurb: 'Choose the correct bar model. Internal transfers keep the hangar total fixed.' },
+  { id: 'extreme', label: 'EXTREME', rank: 'Supreme Architect', blurb: 'Choose the correct bar model. Copies, transfers, and a combo reactor timer.' }
 ];
+
+const MODELS = {
+  compare: {
+    id: 'compare',
+    name: 'MORE / FEWER',
+    blurb: 'Shared 1-unit bars with gold extras',
+    miss: 'This mission is not a more / fewer comparison.'
+  },
+  times: {
+    id: 'times',
+    name: 'TIMES AS MANY',
+    blurb: 'One bar holds several equal units',
+    miss: 'The story does not say times as many.'
+  },
+  equalize: {
+    id: 'equalize',
+    name: 'MAKE EQUAL',
+    blurb: 'Transfer until both bars match',
+    miss: 'Nothing is being moved so the two bars match.'
+  },
+  transfer: {
+    id: 'transfer',
+    name: 'BEFORE / AFTER',
+    blurb: 'Fixed total, new ending bars',
+    miss: 'This is not a before-and-after hangar transfer.'
+  },
+  group: {
+    id: 'group',
+    name: 'MANY COPIES',
+    blurb: 'Several identical machines in each row',
+    miss: 'The mission is not about several copies of each machine.'
+  }
+};
 
 const REDUCE = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 
@@ -163,7 +197,8 @@ const G = {
   correctSteps: 0,
   wrongSteps: 0,
   puzzle: null,
-  step: 1,
+  step: 0,
+  optionsModel: [],
   options1: [],
   options2: [],
   cursor: 0,
@@ -411,7 +446,7 @@ function toWorld(cx, cy) {
 function hit(r, p) {
   return !!r && !!p && p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
 }
-function muteRect() { return { x: 1186, y: 10, w: 78, h: 32 }; }
+function muteRect() { return { x: 1178, y: 10, w: 86, h: 32 }; }
 
 window.addEventListener('resize', resize);
 window.addEventListener('keydown', function (e) {
@@ -570,7 +605,8 @@ function findTotalLine(flavor, who) {
 function factLine(text) { return { text: text, ask: false }; }
 function askLine(text) { return { text: text, ask: true }; }
 function joinPoints(points) {
-  return points.map(function (p) { return p.text; }).join('. ') + '.';
+  const text = points.map(function (p) { return p.text; }).join('. ');
+  return /\?$/.test(text) ? text : (text.replace(/\.$/, '') + '.');
 }
 function copyLabel(n, machine) {
   const name = machineLabel(machine);
@@ -1065,6 +1101,8 @@ function basePuzzle(raw, extra) {
     points: extra.points || [],
     directive: extra.directive,
     missionBadge: extra.missionBadge,
+    modelId: extra.modelId,
+    modelWhy: extra.modelWhy,
     step1: extra.step1,
     step2: extra.step2,
     bars: extra.bars,
@@ -1130,7 +1168,7 @@ function anchorUnitCoach(raw, values) {
   const extra = raw.extras[raw.anchor];
   const known = values[raw.anchor];
   if (extra > 0) return name + ' = 1 unit + ' + fmt(extra) + '. ' + fmt(known) + ' − ' + fmt(extra) + ' = ' + fmt(raw.unit) + '.';
-  return name + ' is ' + fmt(-extra) + ' fewer than 1 unit. ' + fmt(known) + ' + ' + fmt(-extra) + ' = ' + fmt(raw.unit) + '.';
+  return name + ' is the shortest bar, so 1 unit = ' + fmt(known) + '.';
 }
 
 function compareFacts(raw, names) {
@@ -1160,6 +1198,51 @@ function compareFacts(raw, names) {
   return points;
 }
 
+function add3Values(raw) {
+  return raw.extras.map(function (e) { return raw.unit + e; });
+}
+
+function alignAdd3(raw) {
+  const values = add3Values(raw);
+  let unit = values[0];
+  let unitIndex = 0;
+  for (let i = 1; i < values.length; i++) {
+    if (values[i] < unit) {
+      unit = values[i];
+      unitIndex = i;
+    }
+  }
+  return {
+    unit: unit,
+    unitIndex: unitIndex,
+    values: values,
+    extras: values.map(function (v) { return v - unit; })
+  };
+}
+
+function effectiveAdd3Ask(raw, values, unit) {
+  let ask = raw.ask;
+  if (ask !== 'total' && values[ask] === unit) {
+    ask = 'total';
+    for (let i = 0; i < values.length; i++) {
+      if (values[i] !== unit && !((raw.given || 'total') === 'anchor' && i === raw.anchor)) {
+        ask = i;
+        break;
+      }
+    }
+  }
+  if ((raw.given || 'total') === 'anchor' && ask === raw.anchor) {
+    ask = 'total';
+    for (let i = 0; i < values.length; i++) {
+      if (i !== raw.anchor && values[i] !== unit) {
+        ask = i;
+        break;
+      }
+    }
+  }
+  return ask;
+}
+
 function add3Step1Traps(raw, values, total) {
   const n = raw.extras.length;
   const unit = raw.unit;
@@ -1168,11 +1251,12 @@ function add3Step1Traps(raw, values, total) {
     const name = raw.machines[i].name;
     const extra = raw.extras[i];
     const known = values[i];
-    const traps = [trap(known, fmt(known) + ' is ' + name + ', which is already numbered. Undo its add-on to get 1 unit.')];
+    const traps = [];
+    if (extra > 0) traps.push(trap(known, fmt(known) + ' is ' + name + ', which is already numbered. Take off its gold extra to get 1 unit.'));
+    else traps.push(trap(total, fmt(total) + ' is the total. ' + name + ' is already 1 unit.'));
     const abs = Math.abs(extra);
-    if (abs > 0 && abs !== unit) traps.push(trap(abs, fmt(abs) + ' is only the add-on, not 1 unit.'));
-    if (extra > 0) traps.push(trap(known + extra, 'That add-on is already inside ' + name + '. Subtract it: ' + fmt(known) + ' − ' + fmt(extra) + ' = ' + fmt(unit) + '.'));
-    else if (extra < 0 && known - abs > 0) traps.push(trap(known - abs, name + ' is short of 1 unit. Add the missing block: ' + fmt(known) + ' + ' + fmt(abs) + ' = ' + fmt(unit) + '.'));
+    if (abs > 0 && abs !== unit) traps.push(trap(abs, fmt(abs) + ' is only the gold extra, not 1 unit.'));
+    if (extra > 0) traps.push(trap(known + extra, 'That extra is already inside ' + name + '. Subtract it: ' + fmt(known) + ' − ' + fmt(extra) + ' = ' + fmt(unit) + '.'));
     return traps;
   }
   const added = [];
@@ -1255,88 +1339,86 @@ function add3Step2Traps(raw, names, values, f) {
 
 function add3Strategy(raw) {
   const n = raw.extras.length;
-  const fewer = raw.extras.some(function (e) { return e < 0; });
-  const more = raw.extras.some(function (e) { return e > 0; });
-  if (raw.given === 'anchor') return 'One machine is already numbered. Clear its add-on to get 1 unit, then build the bar the mission names.';
-  if (fewer && more) return 'Same machine. Subtract extra blocks and add missing blocks back, then divide by ' + n + ' equal bars.';
-  if (fewer) return 'Same machine. Add every missing block back onto the total, then divide by ' + n + ' equal bars.';
-  if (n === 3) return 'Same machine. Subtract every add-on from the total, then divide by 3 equal bars.';
-  return 'Same machine. Subtract the add-on from the total, then divide by 2 equal bars.';
+  if (raw.given === 'anchor') return 'One machine is already numbered. Clear its gold extra to get 1 unit, then build the bar the mission names.';
+  if (n === 3) return 'Same machine. 1 unit is the shortest bar. Subtract every gold extra from the total, then divide by 3.';
+  return 'Same machine. 1 unit is the shortest bar. Subtract the gold extra from the total, then divide by 2.';
 }
 
 function add3Footnote(raw) {
-  const fewer = raw.extras.some(function (e) { return e < 0; });
-  const more = raw.extras.some(function (e) { return e > 0; });
-  if (raw.given === 'anchor') return 'One bar is numbered. Undo its add-on to get 1 unit.';
-  if (fewer && more) return 'Gold is extra. The hatch is missing. Put both back, then divide.';
-  if (fewer) return 'Same machine. The hatched block is missing. Add it back before you divide.';
-  return 'Same machine. Each gold block is an add-on. Every equal block is 1 unit.';
+  if (raw.given === 'anchor') return '1 unit is the shortest bar. Undo a gold extra if the numbered bar is longer.';
+  return '1 unit is the shortest bar. Each gold block is the extra sitting on a longer bar.';
 }
 
 function composeAdd3(raw) {
   const f = raw.flavor;
   const names = raw.machines.map(function (m) { return m.name; });
-  const values = raw.extras.map(function (e) { return raw.unit + e; });
+  const aligned = alignAdd3(raw);
+  const values = aligned.values;
+  const extras = aligned.extras;
+  const unit = aligned.unit;
+  const unitName = names[aligned.unitIndex];
   const total = values.reduce(function (a, b) { return a + b; }, 0);
   const given = raw.given || 'total';
+  const ask = effectiveAdd3Ask(raw, values, unit);
+  const view = {
+    kind: raw.kind, flavor: raw.flavor, machines: raw.machines, extras: extras,
+    unit: unit, ask: ask, template: raw.template, given: given, anchor: raw.anchor, style: raw.style
+  };
   const points = compareFacts(raw, names);
   if (given === 'anchor') points.push(factLine(amountLine(f, raw.machines[raw.anchor], values[raw.anchor])));
   else points.push(factLine(totalLine(f, total)));
-  const askTotal = raw.ask === 'total';
+  const askTotal = ask === 'total';
   if (askTotal) points.push(askLine(findTotalLine(f)));
-  else points.push(askLine(findLine(f, names[raw.ask])));
-  const coach1 = given === 'anchor' ? anchorUnitCoach(raw, values) : totalUnitCoach(raw.extras, total, raw.unit);
-  const coach2 = askTotal ? sumSentence(values, f.unit) : machineCoach(names[raw.ask], raw.unit, raw.extras[raw.ask], values[raw.ask], f.unit);
-  const answer2 = askTotal ? total : values[raw.ask];
-  const fewer = raw.extras.some(function (e) { return e < 0; });
+  else points.push(askLine(findLine(f, names[ask])));
+  const coach1 = given === 'anchor' ? anchorUnitCoach(view, values) : totalUnitCoach(extras, total, unit);
+  const coach2 = askTotal ? sumSentence(values, f.unit) : machineCoach(names[ask], unit, extras[ask], values[ask], f.unit);
+  const answer2 = askTotal ? total : values[ask];
   const step1Tip = given === 'anchor'
-    ? 'Start from the numbered machine and undo its add-on. That gives 1 unit.'
-    : (fewer
-      ? 'Add every missing block back, take off any extra, then divide by the number of bars.'
-      : (raw.extras.length === 3
-        ? 'Recount the equal bars. 1 unit is the total after the add-ons are removed, divided by 3.'
-        : 'Subtract the add-on from the total, then divide by 2.'));
+    ? 'Start from the numbered machine. 1 unit is the shortest bar, so undo a gold extra if that bar is longer.'
+    : (raw.extras.length === 3
+      ? '1 unit is the shortest bar. Take every gold extra off the total, then divide by 3.'
+      : '1 unit is the shortest bar. Subtract the gold extra from the total, then divide by 2.');
   const step2Tip = askTotal
     ? 'Add the value of every machine.'
-    : (raw.extras[raw.ask] < 0
-      ? 'Use the 1-unit value, then take off only the missing block on ' + names[raw.ask] + '.'
-      : 'Use the 1-unit value, then add only the add-on that belongs to ' + names[raw.ask] + '.');
+    : 'Use the 1-unit value, then add only the gold extra that belongs to ' + names[ask] + '.';
   return basePuzzle(raw, {
     machines: raw.machines.map(function (m, i) { return presentMachine(m, { value: values[i] }); }),
-    glow: askTotal ? names.map(function (_, i) { return i; }) : [raw.ask],
+    glow: askTotal ? names.map(function (_, i) { return i; }) : [ask],
     points: points,
     directive: joinPoints(points),
     missionBadge: askTotal ? 'FIND TOTAL POWER' : 'FIND MACHINE POWER',
-    strategy: add3Strategy(raw),
+    modelId: 'compare',
+    modelWhy: 'The story compares machines with more or fewer, so every bar shares one unit and longer bars carry a gold extra.',
+    strategy: add3Strategy(view),
     step1: {
       badge: 'FIND 1 UNIT',
-      subtitle: 'Enter 1 unit. That is ' + names[0] + '.',
-      answer: raw.unit,
+      subtitle: 'Enter 1 unit. That is ' + unitName + ', the shortest bar.',
+      answer: unit,
       coach: coach1,
-      traps: add3Step1Traps(raw, values, total),
+      traps: add3Step1Traps(view, values, total),
       fallbackTip: step1Tip
     },
     step2: {
       badge: askTotal ? 'FIND TOTAL POWER' : 'FIND MACHINE POWER',
-      subtitle: askTotal ? 'Enter the total of every machine.' : enterMachine(f, raw.machines[raw.ask]),
+      subtitle: askTotal ? 'Enter the total of every machine.' : enterMachine(f, raw.machines[ask]),
       answer: answer2,
       coach: coach2,
-      traps: add3Step2Traps(raw, names, values, f),
+      traps: add3Step2Traps(view, names, values, f),
       fallbackTip: step2Tip
     },
     bars: {
       mode: 'compare',
-      unitValue: raw.unit,
+      unitValue: unit,
+      unitName: unitName,
       rows: raw.machines.map(function (m, i) {
-        const extra = raw.extras[i];
+        const extra = extras[i];
         const segments = [{ t: 'unit', n: 1 }];
         if (extra > 0) segments.push({ t: 'more', v: extra });
-        if (extra < 0) segments.push({ t: 'less', v: -extra });
         return rowTitle(m, { accent: m.accent, segments: segments });
       }),
-      footnote: add3Footnote(raw)
+      footnote: add3Footnote(view)
     },
-    sig: ['add3', names.join('+'), raw.unit, raw.extras.join(','), raw.ask, raw.template, given, raw.anchor || 0, raw.style || 'more'].join(':')
+    sig: ['add3', names.join('+'), raw.unit, raw.extras.join(','), ask, raw.template, given, raw.anchor || 0, raw.style || 'more'].join(':')
   });
 }
 
@@ -1367,7 +1449,7 @@ function composeTimes(raw) {
   } else {
     if (raw.fewer) {
       const filled = sum + raw.extraAmt;
-      coach1 = 'The short block is ' + fmt(raw.extraAmt) + '. Add it back: ' + fmt(sum) + ' + ' + fmt(raw.extraAmt) + ' = ' + fmt(filled) + '. ' + fmt(filled) + ' ÷ ' + sumMult + ' = ' + fmt(raw.unit) + '.';
+      coach1 = 'The gold block completes the equal units. Add ' + fmt(raw.extraAmt) + ': ' + fmt(sum) + ' + ' + fmt(raw.extraAmt) + ' = ' + fmt(filled) + '. ' + fmt(filled) + ' ÷ ' + sumMult + ' = ' + fmt(raw.unit) + '.';
     } else {
       const bare = sum - raw.extraAmt;
       coach1 = 'Count ' + sumMult + ' equal units. Subtract the extra ' + fmt(raw.extraAmt) + ': ' + fmt(sum) + ' − ' + fmt(raw.extraAmt) + ' = ' + fmt(bare) + '. ' + fmt(bare) + ' ÷ ' + sumMult + ' = ' + fmt(raw.unit) + '.';
@@ -1410,7 +1492,7 @@ function composeTimes(raw) {
   const wrongMore = raw.unit + 2 * raw.M;
   const traps1 = [];
   if (raw.fewer) {
-    traps1.push(trap(wrongFewer, host + ' has ' + fmt(raw.extraAmt) + ' FEWER than a full set of equal units! Add ' + fmt(raw.extraAmt) + ' to the given amount (' + fmt(raw.given === 'last' ? values[raw.extraIndex] : sum) + ' + ' + fmt(raw.extraAmt) + ' = ' + fmt((raw.given === 'last' ? values[raw.extraIndex] : sum) + raw.extraAmt) + ') to complete the equal units before dividing.'));
+    traps1.push(trap(wrongFewer, host + ' needs the gold ' + fmt(raw.extraAmt) + ' block to complete its equal units. Add ' + fmt(raw.extraAmt) + ' to the given amount (' + fmt(raw.given === 'last' ? values[raw.extraIndex] : sum) + ' + ' + fmt(raw.extraAmt) + ' = ' + fmt((raw.given === 'last' ? values[raw.extraIndex] : sum) + raw.extraAmt) + ') before dividing.'));
   } else {
     traps1.push(trap(wrongMore, 'The extra block is already inside the given amount. Subtract ' + fmt(raw.extraAmt) + ' before you divide, instead of adding it again.'));
   }
@@ -1433,7 +1515,7 @@ function composeTimes(raw) {
   const rows = names.map(function (name, i) {
     const segs = [{ t: 'unit', n: raw.mults[i] }];
     if (raw.extras[i] > 0) segs.push({ t: 'more', v: raw.extras[i] });
-    if (raw.extras[i] < 0) segs.push({ t: 'less', v: -raw.extras[i] });
+    if (raw.extras[i] < 0) segs.push({ t: 'complete', v: -raw.extras[i] });
     return rowTitle(raw.machines[i], { accent: raw.machines[i].accent, segments: segs });
   });
   return basePuzzle(raw, {
@@ -1442,9 +1524,11 @@ function composeTimes(raw) {
     points: points,
     directive: directive,
     missionBadge: badge,
+    modelId: 'times',
+    modelWhy: 'The story says times as many, so one bar is several equal units of the smaller machine.',
     strategy: raw.fewer
-      ? 'A “fewer” block is missing from the units. Add it back, then divide.'
-      : 'Count every 1-unit block. Subtract the gold “more” block, then divide.',
+      ? 'The gold block completes the equal units. Add it, then divide.'
+      : 'Count every 1-unit block. Subtract the gold extra, then divide.',
     step1: {
       badge: 'FIND 1 UNIT',
       subtitle: 'Enter 1 unit (' + baseName + ').',
@@ -1465,7 +1549,7 @@ function composeTimes(raw) {
       mode: 'compare',
       unitValue: raw.unit,
       rows: rows,
-      footnote: raw.fewer ? 'Same machine. The hatched block is a missing add-on. Add it back before you divide.' : 'Same machine. Gold is the add-on sitting outside the equal units.'
+      footnote: raw.fewer ? 'Gold completes the equal units. Add that block, then divide.' : 'Same machine. Gold is the extra sitting outside the equal units.'
     },
     sig: ['times', names.join('+'), raw.unit, raw.mults.join(','), raw.extras.join(','), raw.ask, raw.askIndex, raw.given].join(':')
   });
@@ -1505,6 +1589,8 @@ function composeEqualize(raw) {
     points: points,
     directive: directive,
     missionBadge: askEnding ? 'FIND MATCHED POWER' : 'FIND POWER TRANSFERRED',
+    modelId: 'equalize',
+    modelWhy: 'The mission asks the machines to match, so draw both bars and move half the gap.',
     strategy: askEnding
       ? 'Find the gap first. Half of it moves across, and both machines finish in the middle.'
       : 'Find the gap first. The transfer is half the gap — the whole gap would swap who has more.',
@@ -1547,13 +1633,14 @@ function composeEqualize(raw) {
     },
     bars: {
       mode: 'equalize',
+      times: raw.times || 0,
       high: rowTitle(high, { value: raw.high, accent: high.accent }),
       low: rowTitle(low, { value: raw.low, accent: low.accent }),
       diff: diff,
       half: half,
       footnote: askEnding
-        ? 'The gold stretch is the gap. Half of it moves, and both machines finish in the middle.'
-        : 'The gold stretch is the gap. Half of it moves across.'
+        ? 'The longer bar is the shorter bar plus the gold gap. Half the gap moves, and both finish in the middle.'
+        : 'The longer bar is the shorter bar plus the gold gap. Half of that gap moves across.'
     },
     sig: ['equalize', high.name, low.name, raw.high, raw.low, raw.times, raw.ask || 'transfer'].join(':')
   });
@@ -1625,6 +1712,8 @@ function composeRatio(raw) {
     points: points,
     directive: directive,
     missionBadge: badge,
+    modelId: 'transfer',
+    modelWhy: 'A transfer inside the hangar keeps the total fixed, so draw NOW bars and END bars.',
     strategy: 'No power leaves the hangar. Add both starts, then split that fixed total into the END bars.',
     step1: {
       badge: 'FIND THE TOTAL',
@@ -1716,6 +1805,8 @@ function composeDiff(raw) {
     points: points,
     directive: directive,
     missionBadge: badge,
+    modelId: 'transfer',
+    modelWhy: 'A transfer inside the hangar keeps the total fixed, so draw NOW bars and END bars with the ending gap.',
     strategy: 'The total stays fixed. Draw the END bars with one gap block, then split what remains into two equal parts.',
     step1: {
       badge: 'FIND THE TOTAL',
@@ -1756,26 +1847,40 @@ function composeDiff(raw) {
   });
 }
 
+function groupUnit(raw) {
+  return raw.fewer ? raw.B : raw.A;
+}
+
+function effectiveGroupAsk(raw) {
+  if (raw.fewer && raw.ask === 'B') return 'sumB';
+  if (!raw.fewer && raw.ask !== 'B' && raw.ask !== 'sumB' && raw.ask !== 'sumA') return raw.ask;
+  return raw.ask;
+}
+
 function composeGroup(raw) {
   const plain = raw.machines[0];
   const fitted = raw.machines[1];
   const f = raw.flavor;
   const N = raw.nA + raw.nB;
   const total = raw.nA * raw.A + raw.nB * raw.B;
-  const removed = raw.nB * raw.diff;
+  const unit = groupUnit(raw);
+  const unitMachine = raw.fewer ? fitted : plain;
+  const longCount = raw.fewer ? raw.nA : raw.nB;
+  const extrasTotal = longCount * raw.diff;
+  const ask = effectiveGroupAsk(raw);
   const fittedOne = fitted.base + ' with ' + article(fitted.addonName) + ' ' + fitted.addonName;
   let answer2;
   let badge;
   let subtitle2;
   let coach2;
   let glow;
-  if (raw.ask === 'B') {
+  if (ask === 'B') {
     answer2 = raw.B;
     badge = 'FIND MACHINE POWER';
     subtitle2 = enterMachine(f, fitted);
-    coach2 = cap(phrase(fitted)) + ' = ' + fmt(raw.A) + (raw.fewer ? ' − ' : ' + ') + fmt(raw.diff) + ' = ' + fmt(raw.B) + ' ' + f.unit + '.';
+    coach2 = cap(phrase(fitted)) + ' = 1 unit + ' + fmt(raw.diff) + ' = ' + fmt(unit) + ' + ' + fmt(raw.diff) + ' = ' + fmt(raw.B) + ' ' + f.unit + '.';
     glow = [1];
-  } else if (raw.ask === 'sumB') {
+  } else if (ask === 'sumB') {
     answer2 = raw.nB * raw.B;
     badge = 'FIND TOTAL POWER';
     subtitle2 = 'Enter the total of the ' + copyLabel(raw.nB, fitted) + '.';
@@ -1785,13 +1890,15 @@ function composeGroup(raw) {
     answer2 = raw.nA * raw.A;
     badge = 'FIND TOTAL POWER';
     subtitle2 = 'Enter the total of the ' + copyLabel(raw.nA, plain) + '.';
-    coach2 = raw.nA + ' × ' + fmt(raw.A) + ' = ' + fmt(answer2) + ' ' + f.unit + '.';
+    coach2 = raw.fewer
+      ? (raw.nA + ' × (' + fmt(unit) + ' + ' + fmt(raw.diff) + ') = ' + raw.nA + ' × ' + fmt(raw.A) + ' = ' + fmt(answer2) + ' ' + f.unit + '.')
+      : (raw.nA + ' × ' + fmt(raw.A) + ' = ' + fmt(answer2) + ' ' + f.unit + '.');
     glow = [0];
   }
   const eachLine = 'Each ' + fitted.name + ' — ' + gapBits(f, raw.diff, raw.fewer ? 'less' : 'more') + ' than ' + plain.name;
-  const askText = raw.ask === 'B'
+  const askText = ask === 'B'
     ? findLine(f, fitted.name)
-    : findTotalLine(f, copyLabel(raw.ask === 'sumB' ? raw.nB : raw.nA, raw.ask === 'sumB' ? fitted : plain));
+    : findTotalLine(f, copyLabel(ask === 'sumB' ? raw.nB : raw.nA, ask === 'sumB' ? fitted : plain));
   const points = [
     factLine(copyLabel(raw.nA, plain) + '   ·   ' + copyLabel(raw.nB, fitted)),
     factLine(totalLine(f, total)),
@@ -1799,21 +1906,20 @@ function composeGroup(raw) {
     askLine(askText)
   ];
   const directive = joinPoints(points);
-  const coach1 = raw.fewer
-    ? 'Add the missing add-ons: ' + raw.nB + ' × ' + fmt(raw.diff) + ' = ' + fmt(removed) + '. ' + fmt(total) + ' + ' + fmt(removed) + ' = ' + fmt(N * raw.A) + '. ' + fmt(N * raw.A) + ' ÷ ' + N + ' = ' + fmt(raw.A) + '.'
-    : 'Remove the add-ons: ' + raw.nB + ' × ' + fmt(raw.diff) + ' = ' + fmt(removed) + '. ' + fmt(total) + ' − ' + fmt(removed) + ' = ' + fmt(N * raw.A) + '. ' + fmt(N * raw.A) + ' ÷ ' + N + ' = ' + fmt(raw.A) + '.';
-  const wrongDir = raw.fewer ? (total - removed) / N : (total + removed) / N;
+  const coach1 = '1 unit is ' + unitMachine.name + ', the shorter copy. Remove the gold extras: ' + longCount + ' × ' + fmt(raw.diff) + ' = ' + fmt(extrasTotal) + '. ' + fmt(total) + ' − ' + fmt(extrasTotal) + ' = ' + fmt(N * unit) + '. ' + fmt(N * unit) + ' ÷ ' + N + ' = ' + fmt(unit) + '.';
+  let wrongDir = (total + extrasTotal) / N;
+  if (!isInt(wrongDir) || wrongDir === unit) wrongDir = total / N;
+  if (!isInt(wrongDir) || wrongDir === unit) wrongDir = unit + raw.diff;
   const traps1 = [
-    trap(wrongDir, raw.fewer
-      ? 'Each ' + fittedOne + ' is ' + fmt(raw.diff) + ' LESS than ' + plainPhrase(plain) + '. Add the missing add-ons (' + raw.nB + ' × ' + fmt(raw.diff) + ' = ' + fmt(removed) + ') before you divide.'
-      : 'Each ' + fittedOne + ' is ' + fmt(raw.diff) + ' MORE than ' + plainPhrase(plain) + '. Subtract ' + raw.nB + ' × ' + fmt(raw.diff) + ' = ' + fmt(removed) + ' before you divide.'),
-    trap(removed, fmt(removed) + ' is only the pile of add-on blocks. It still has to come off the total, and then you divide by ' + N + '.'),
-    trap(N * raw.A, fmt(N * raw.A) + ' is ' + N + ' plain units together. Divide by ' + N + ' to get 1 ' + plain.base + '.')
+    trap(wrongDir, 'The gold extras sit on the longer copies. Subtract ' + longCount + ' × ' + fmt(raw.diff) + ' = ' + fmt(extrasTotal) + ' before you divide.'),
+    trap(extrasTotal, fmt(extrasTotal) + ' is only the pile of gold extras. Take them off the total, then divide by ' + N + '.'),
+    trap(N * unit, fmt(N * unit) + ' is ' + N + ' equal units together. Divide by ' + N + ' to get 1 unit.')
   ];
+  const otherRow = ask === 'B' ? raw.A : (raw.fewer ? raw.A : raw.B);
   const traps2 = [
-    unitTrap(raw.A, plain.base, f, coach2),
-    trap(raw.diff, fmt(raw.diff) + ' is the add-on on one ' + fittedOne + ', not the mission target.'),
-    trap(raw.ask === 'B' ? raw.A : raw.B, 'Read the badge. Step 2 is not the same row you found for 1 unit.')
+    unitTrap(unit, unitMachine.name, f, coach2),
+    trap(raw.diff, fmt(raw.diff) + ' is the gold extra on one longer copy, not the mission target.'),
+    trap(otherRow === unit ? raw.A + raw.B : otherRow, 'Read the badge. The mission step is not the same row you found for 1 unit.')
   ];
   return basePuzzle(raw, {
     machines: [
@@ -1824,16 +1930,16 @@ function composeGroup(raw) {
     points: points,
     directive: directive,
     missionBadge: badge,
-    strategy: raw.fewer
-      ? 'Same machine. Add back the missing add-ons so every row matches the plain one, then divide.'
-      : 'Same machine. Remove the add-ons so every row matches the plain one, then divide.',
+    modelId: 'group',
+    modelWhy: 'The story counts several copies of each machine, so draw one short bar for every copy.',
+    strategy: '1 unit is the shorter copy. Take every gold extra off the total, then divide by the number of copies.',
     step1: {
       badge: 'FIND 1 UNIT',
-      subtitle: enterMachine(f, plain),
-      answer: raw.A,
+      subtitle: 'Enter 1 unit. That is ' + unitMachine.name + ', the shorter copy.',
+      answer: unit,
       coach: coach1,
       traps: traps1,
-      fallbackTip: 'Turn every add-on copy back into the plain machine, then divide.'
+      fallbackTip: 'Make every copy match the shorter machine, then divide by the total number of copies.'
     },
     step2: {
       badge: badge,
@@ -1841,31 +1947,33 @@ function composeGroup(raw) {
       answer: answer2,
       coach: coach2,
       traps: traps2,
-      fallbackTip: 'Start from 1 plain machine, then build the add-on or the group the mission names.'
+      fallbackTip: 'Start from 1 unit, then build the copy or the group the mission names.'
     },
     bars: {
       mode: 'group',
       total: total,
-      unitValue: raw.A,
-      fewer: raw.fewer,
+      unitValue: unit,
+      fewer: false,
       diff: raw.diff,
       groups: [
-        rowTitle(plain, { count: raw.nA, accent: plain.accent, extra: 0 }),
-        rowTitle(fitted, { count: raw.nB, accent: fitted.accent, extra: raw.diff, fewer: raw.fewer })
+        rowTitle(plain, { count: raw.nA, accent: plain.accent, extra: raw.fewer ? raw.diff : 0 }),
+        rowTitle(fitted, { count: raw.nB, accent: fitted.accent, extra: raw.fewer ? 0 : raw.diff })
       ],
-      footnote: eachLine + '.'
+      footnote: '1 unit is the shorter copy. Gold extras sit on the longer copies.'
     },
-    sig: ['group', plain.base, fitted.name, raw.nA, raw.nB, raw.A, raw.B, raw.ask, raw.fewer ? 1 : 0].join(':')
+    sig: ['group', plain.base, fitted.name, raw.nA, raw.nB, raw.A, raw.B, ask, raw.fewer ? 1 : 0].join(':')
   });
 }
 
 function valuesOf(raw) {
   if (!raw) return null;
   if (raw.kind === 'add3') {
-    const values = raw.extras.map(function (e) { return raw.unit + e; });
+    const aligned = alignAdd3(raw);
+    const values = aligned.values;
     const total = values.reduce(function (a, b) { return a + b; }, 0);
-    const step2 = raw.ask === 'total' ? total : values[raw.ask];
-    return { step1: raw.unit, step2: step2, total: total, values: values };
+    const ask = effectiveAdd3Ask(raw, values, aligned.unit);
+    const step2 = ask === 'total' ? total : values[ask];
+    return { step1: aligned.unit, step2: step2, total: total, values: values, ask: ask };
   }
   if (raw.kind === 'times') {
     const values = raw.mults.map(function (m, i) { return m * raw.unit + raw.extras[i]; });
@@ -1886,8 +1994,10 @@ function valuesOf(raw) {
     return { step1: total, step2: step2 };
   }
   if (raw.kind === 'group') {
-    const step2 = raw.ask === 'B' ? raw.B : (raw.ask === 'sumB' ? raw.nB * raw.B : raw.nA * raw.A);
-    return { step1: raw.A, step2: step2, total: raw.nA * raw.A + raw.nB * raw.B };
+    const ask = effectiveGroupAsk(raw);
+    const unit = groupUnit(raw);
+    const step2 = ask === 'B' ? raw.B : (ask === 'sumB' ? raw.nB * raw.B : raw.nA * raw.A);
+    return { step1: unit, step2: step2, total: raw.nA * raw.A + raw.nB * raw.B, ask: ask };
   }
   return null;
 }
@@ -1900,6 +2010,8 @@ function invariantError(puzzle) {
   if (!isInt(got.step1) || !isInt(got.step2) || got.step1 <= 0 || got.step2 <= 0) return 'non integer answer';
   if (got.step1 === got.step2) return 'steps match';
   if (puzzle.step1.answer !== got.step1 || puzzle.step2.answer !== got.step2) return 'answer drift';
+  if (!puzzle.modelId || !MODELS[puzzle.modelId] || !puzzle.modelWhy) return 'model';
+  if (!puzzle.bars || modelDistractors(puzzle).length < 3) return 'model distractors';
   if (!puzzle.directive || puzzle.directive.length < 20) return 'directive';
   if (!puzzle.points || puzzle.points.length < 2 || puzzle.points.length > 4) return 'points';
   if (puzzle.points.some(function (p) { return !p || !p.text || p.text.indexOf('undefined') >= 0 || p.text.indexOf('NaN') >= 0; })) return 'bad point';
@@ -1928,7 +2040,9 @@ function invariantError(puzzle) {
       if (!(raw.anchor > 0 && raw.anchor < n)) return 'add3 anchor';
       if (raw.ask === raw.anchor) return 'add3 asks the given bar';
     }
-    if (raw.ask !== 'total' && !(raw.ask >= 1 && raw.ask < n)) return 'add3 ask';
+    const ask = got.ask;
+    if (ask !== 'total' && !(ask >= 0 && ask < n)) return 'add3 ask';
+    if (got.values.some(function (v) { return v < got.step1; })) return 'add3 align';
   }
   if (raw.kind === 'times') {
     const values = got.values;
@@ -1968,8 +2082,10 @@ function invariantError(puzzle) {
     if (raw.fewer && (total + raw.nB * raw.diff) / N !== raw.A) return 'group fewer';
     if (!raw.fewer && raw.B !== raw.A + raw.diff) return 'group link';
     if (raw.fewer && raw.A !== raw.B + raw.diff) return 'group link fewer';
-    const wrong = raw.fewer ? (total - raw.nB * raw.diff) / N : (total + raw.nB * raw.diff) / N;
-    if (!isInt(wrong)) return 'group trap fraction';
+    const unit = groupUnit(raw);
+    const longCount = raw.fewer ? raw.nA : raw.nB;
+    if ((total - longCount * raw.diff) / N !== unit) return 'group unit';
+    if ((total - longCount * raw.diff) % N !== 0) return 'group trap fraction';
   }
   if (!puzzle.bars || !puzzle.bars.mode) return 'bars';
   const texts = [puzzle.directive, puzzle.step1.coach, puzzle.step2.coach]
@@ -1980,6 +2096,216 @@ function invariantError(puzzle) {
     if (bad) return 'bad equation ' + bad;
   }
   return '';
+}
+
+function cloneBars(bars) {
+  return JSON.parse(JSON.stringify(bars));
+}
+
+function rowSig(row) {
+  if (!row) return '';
+  const segs = (row.segments || []).map(function (s) {
+    return s.t + (s.n || s.v || '');
+  }).join('+');
+  return (row.tag || row.label || '') + '#' + (row.count || 0) + '+' + (row.extra || 0) + '=' + segs + ':' + (row.value || '');
+}
+
+function modelSignature(bars) {
+  if (!bars) return '';
+  if (bars.mode === 'compare') {
+    return 'compare:' + (bars.rows || []).map(rowSig).slice().sort().join('|') + ':' + (bars.hideMore ? 1 : 0);
+  }
+  if (bars.mode === 'equalize') {
+    return 'equalize:' + rowSig(bars.high) + ':' + rowSig(bars.low) + ':' + (bars.diff || 0) + ':' + (bars.equal ? 1 : 0) + ':' + (bars.halfGap ? 1 : 0) + ':' + (bars.swapped ? 1 : 0);
+  }
+  if (bars.mode === 'transfer') {
+    return 'transfer:' + (bars.now || []).map(rowSig).join('|') + '>' + (bars.end || []).map(rowSig).join('|') + ':' + (bars.hideEnd ? 1 : 0);
+  }
+  if (bars.mode === 'group') {
+    return 'group:' + (bars.groups || []).map(rowSig).join('|') + ':' + (bars.flat ? 1 : 0);
+  }
+  return bars.mode || '';
+}
+
+function compareRowsFrom(puzzle, extras, units) {
+  return puzzle.machines.map(function (m, i) {
+    const segments = [{ t: 'unit', n: units ? units[i] : 1 }];
+    if (extras && extras[i] > 0) segments.push({ t: 'more', v: extras[i] });
+    if (extras && extras[i] < 0) segments.push({ t: 'complete', v: -extras[i] });
+    return rowTitle(m, { accent: m.accent, segments: segments });
+  });
+}
+
+function swapEqualizeNames(bars) {
+  const next = cloneBars(bars);
+  ['label', 'tag', 'base', 'addon', 'accent'].forEach(function (key) {
+    const tmp = next.high[key];
+    next.high[key] = next.low[key];
+    next.low[key] = tmp;
+  });
+  next.swapped = true;
+  return next;
+}
+
+function modelFallbacks(puzzle) {
+  const bars = puzzle.bars;
+  const list = [];
+  if (bars.mode === 'compare') {
+    list.push({
+      bars: { mode: 'compare', rows: compareRowsFrom(puzzle, puzzle.machines.map(function () { return 0; })) },
+      tip: 'The story says the machines are different. Equal bars hide the comparison.'
+    });
+    const shifted = cloneBars(bars);
+    if (shifted.rows && shifted.rows.length > 1) {
+      const segs = shifted.rows.map(function (row) { return row.segments; });
+      shifted.rows.forEach(function (row, i) {
+        row.segments = segs[(i + 1) % segs.length];
+      });
+      list.push({ bars: shifted, tip: 'Each bar belongs to the machine named beside it. The lengths are on the wrong rows.' });
+    }
+  } else if (bars.mode === 'equalize') {
+    list.push({ bars: swapEqualizeNames(bars), tip: 'The longer bar belongs to the machine with more. Check which machine the story says has more.' });
+    const equal = cloneBars(bars);
+    equal.equal = true;
+    list.push({ bars: equal, tip: 'The machines start unequal. Draw the longer bar with a gold gap.' });
+  } else if (bars.mode === 'transfer') {
+    const noEnd = cloneBars(bars);
+    noEnd.hideEnd = true;
+    list.push({ bars: noEnd, tip: 'A transfer changes the bars. Draw the END model as well as the NOW bars.' });
+    const reversed = cloneBars(bars);
+    reversed.end = reversed.end.slice().reverse();
+    list.push({ bars: reversed, tip: 'The END bars are on the wrong machines. Match each ending bar to the machine named in the story.' });
+  } else if (bars.mode === 'group') {
+    const equal = cloneBars(bars);
+    equal.groups.forEach(function (g) { g.extra = 0; });
+    list.push({ bars: equal, tip: 'The two kinds of copies are not equal. The longer copies carry a gold extra.' });
+    const swapped = cloneBars(bars);
+    const extra0 = swapped.groups[0].extra;
+    swapped.groups[0].extra = swapped.groups[1].extra;
+    swapped.groups[1].extra = extra0;
+    list.push({ bars: swapped, tip: 'The gold extras sit on the wrong copies. Put them on the longer machines.' });
+  }
+  return list;
+}
+
+function uniqueDistractors(puzzle, items) {
+  const seen = {};
+  seen[modelSignature(puzzle.bars)] = true;
+  return items.filter(function (item) {
+    const sig = modelSignature(item.bars);
+    if (!sig || seen[sig]) return false;
+    seen[sig] = true;
+    return true;
+  });
+}
+
+function modelDistractors(puzzle) {
+  const bars = puzzle.bars;
+  const raw = puzzle.raw;
+  const list = [];
+  function add(next, tip) {
+    if (next) list.push({ bars: next, tip: tip });
+  }
+
+  if (bars.mode === 'compare' && raw.kind === 'add3') {
+    const aligned = alignAdd3(raw);
+    const swapped = aligned.extras.slice().reverse();
+    add({ mode: 'compare', rows: compareRowsFrom(puzzle, swapped), unitValue: aligned.unit }, 'The gold extras sit on the wrong machines. Match each extra to the longer bar named in the story.');
+    add({ mode: 'compare', rows: compareRowsFrom(puzzle, aligned.extras.map(function () { return 0; })), unitValue: aligned.unit }, 'The story says the machines are different. Equal bars hide the more / fewer amounts.');
+    add({ mode: 'compare', rows: compareRowsFrom(puzzle, aligned.extras, aligned.extras.map(function (_, i) { return i === 0 ? 1 : 2; })), unitValue: aligned.unit }, 'This story compares with more or fewer, so the bars share one unit. They are not times-as-many blocks.');
+    add({ mode: 'compare', rows: compareRowsFrom(puzzle, aligned.extras.map(function (e) { return e ? 0 : Math.max.apply(null, aligned.extras); })), unitValue: aligned.unit }, '1 unit is the shortest bar. The longest machine should carry the gold extra.');
+  } else if (bars.mode === 'compare' && raw.kind === 'times') {
+    const wrongUnits = raw.mults.map(function (n) { return n === 1 ? 1 : (n === 2 ? 3 : n - 1); });
+    add({ mode: 'compare', rows: compareRowsFrom(puzzle, raw.extras, wrongUnits), unitValue: raw.unit }, 'Count the times-as-many units again. One bar must show the full number of equal units.');
+    add({ mode: 'compare', rows: compareRowsFrom(puzzle, raw.extras.map(function () { return 0; }), raw.mults.map(function () { return 1; })), unitValue: raw.unit }, 'The story says times as many, so one bar holds several equal units.');
+    const extrasOnBase = raw.extras.map(function (_, i) { return i === 0 ? (raw.fewer ? -raw.extraAmt : raw.extraAmt) : 0; });
+    add({ mode: 'compare', rows: compareRowsFrom(puzzle, extrasOnBase, raw.mults), unitValue: raw.unit }, 'The extra block belongs on the machine named in the more / fewer clause.');
+    add({ mode: 'compare', rows: compareRowsFrom(puzzle, raw.extras.map(function (e) { return e ? 0 : raw.extraAmt; }), raw.mults.map(function () { return 1; })), unitValue: raw.unit }, 'A more / fewer extra alone misses the times-as-many units.');
+  } else if (bars.mode === 'equalize') {
+    add(swapEqualizeNames(bars), 'The longer bar belongs to the machine with more. Check which machine the story says has more.');
+    const equal = cloneBars(bars);
+    equal.equal = true;
+    add(equal, 'The machines start unequal. Draw the longer bar with a gold gap.');
+    const halfGap = cloneBars(bars);
+    halfGap.halfGap = true;
+    add(halfGap, 'The gold gap is the full difference, not half of it. Half the gap is the transfer.');
+    add({
+      mode: 'compare',
+      hideMore: true,
+      rows: [
+        rowTitle(puzzle.machines[0], { accent: puzzle.machines[0].accent, segments: [{ t: 'unit', n: 1 }, { t: 'more', v: 1 }] }),
+        rowTitle(puzzle.machines[1], { accent: puzzle.machines[1].accent, segments: [{ t: 'unit', n: 1 }] })
+      ]
+    }, 'This mission asks the machines to match, so the model needs both starting bars and the gap that will be shared.');
+  } else if (bars.mode === 'transfer') {
+    const noEnd = cloneBars(bars);
+    noEnd.hideEnd = true;
+    add(noEnd, 'A transfer changes the bars. Draw the END model as well as the NOW bars.');
+    const equalEnd = cloneBars(bars);
+    equalEnd.end = bars.end.map(function (row) {
+      return Object.assign({}, row, { segments: [{ t: 'unit', n: 1 }] });
+    });
+    add(equalEnd, 'The END bars are not equal. Follow the ending comparison in the story.');
+    const reversed = cloneBars(bars);
+    reversed.end = bars.end.slice().reverse();
+    add(reversed, 'The END bars are on the wrong machines. Match each ending bar to the machine named in the story.');
+    add({
+      mode: 'equalize',
+      high: bars.now[0].value >= bars.now[1].value ? bars.now[0] : bars.now[1],
+      low: bars.now[0].value >= bars.now[1].value ? bars.now[1] : bars.now[0],
+      diff: Math.abs(bars.now[0].value - bars.now[1].value),
+      times: 0
+    }, 'The hangar total stays fixed, but the mission is about the END bars after the transfer.');
+  } else if (bars.mode === 'group') {
+    const swapped = cloneBars(bars);
+    const extra0 = swapped.groups[0].extra;
+    swapped.groups[0].extra = swapped.groups[1].extra;
+    swapped.groups[1].extra = extra0;
+    add(swapped, 'The gold extras sit on the wrong copies. Put them on the longer machines.');
+    const equal = cloneBars(bars);
+    equal.groups.forEach(function (g) { g.extra = 0; });
+    add(equal, 'The two kinds of copies are not equal. The longer copies carry a gold extra.');
+    add({
+      mode: 'compare',
+      rows: [
+        rowTitle(puzzle.machines[0], { accent: puzzle.machines[0].accent, segments: [{ t: 'unit', n: 1 }] }),
+        rowTitle(puzzle.machines[1], { accent: puzzle.machines[1].accent, segments: [{ t: 'unit', n: 1 }, { t: 'more', v: bars.diff }] })
+      ]
+    }, 'The story counts several copies of each machine, so draw one bar for every copy.');
+    const flat = cloneBars(bars);
+    flat.flat = true;
+    flat.groups = flat.groups.map(function (g) { return Object.assign({}, g, { count: 1 }); });
+    add(flat, 'Each row needs one bar for every copy, not a single bar for the whole group.');
+  }
+
+  return uniqueDistractors(puzzle, list.concat(modelFallbacks(puzzle)));
+}
+
+function buildModelOptions(puzzle) {
+  const chosen = [{
+    bars: cloneBars(puzzle.bars),
+    correct: true,
+    tip: '',
+    label: ''
+  }];
+  const seen = {};
+  seen[modelSignature(puzzle.bars)] = true;
+  const distractors = shuffle(modelDistractors(puzzle));
+  for (let i = 0; i < distractors.length && chosen.length < 4; i++) {
+    const sig = modelSignature(distractors[i].bars);
+    if (seen[sig]) continue;
+    seen[sig] = true;
+    chosen.push({
+      bars: distractors[i].bars,
+      correct: false,
+      tip: distractors[i].tip,
+      label: ''
+    });
+  }
+  return shuffle(chosen).map(function (opt, i) {
+    opt.label = 'MODEL ' + String.fromCharCode(65 + i);
+    return opt;
+  });
 }
 
 function buildOptions(step) {
@@ -2084,12 +2410,23 @@ function nextMult() {
 }
 function activePilot() {
   if (G.mode !== 'coop') return 0;
-  return G.step === 1 ? G.pilots[0] : G.pilots[1];
+  return (G.round - 1 + G.step) % G.playersN;
 }
 function makeDuelists(n) {
   const list = [];
-  for (let i = 0; i < n; i++) list.push({ step: 1, lives: 3, stars: 0, score: 0, stun: 0, cursor: 0, locked1: false, done: false, out: false });
+  for (let i = 0; i < n; i++) list.push({ step: 0, lives: 3, stars: 0, score: 0, stun: 0, cursor: 0, lockedModel: false, locked1: false, done: false, out: false });
   return list;
+}
+function currentOptions(step) {
+  if (step === 0) return G.optionsModel;
+  if (step === 1) return G.options1;
+  return G.options2;
+}
+function stepMeta(step) {
+  if (!G.puzzle) return { badge: '', subtitle: '' };
+  if (step === 0) return { badge: 'WHICH MODEL IS CORRECT?', subtitle: 'Look at the four bar models. Choose the drawing that matches this mission.' };
+  if (step === 1) return G.puzzle.step1;
+  return G.puzzle.step2;
 }
 
 function startRun() {
@@ -2114,7 +2451,8 @@ function startRun() {
 
 function beginRound() {
   G.puzzle = createPuzzle(G.difficulty);
-  G.step = 1;
+  G.step = 0;
+  G.optionsModel = buildModelOptions(G.puzzle);
   G.options1 = buildOptions(G.puzzle.step1);
   G.options2 = buildOptions(G.puzzle.step2);
   G.cursor = 0;
@@ -2126,18 +2464,14 @@ function beginRound() {
   G.timerMax = TIMER[G.difficulty];
   G.timer = G.timerMax;
   G.timerOn = false;
-  G.tip = G.puzzle.strategy;
+  G.tip = 'Read the mission, then choose the bar model that matches the story.';
   G.tipColor = COL.dim;
   G.after = 'arm';
   G.gate = 0.4;
-  if (G.mode === 'coop') {
-    const n = G.playersN;
-    const i = G.round - 1;
-    G.pilots = [i % n, (i + 1) % n];
-  }
   if (G.mode === 'duel') {
     G.duelists.forEach(function (d) {
-      d.step = 1;
+      d.step = 0;
+      d.lockedModel = false;
       d.locked1 = false;
       d.done = false;
       d.cursor = 0;
@@ -2150,7 +2484,7 @@ function beginRound() {
       return;
     }
   }
-  announce('Round ' + G.round + '. ' + G.puzzle.missionBadge + '. ' + G.puzzle.directive + ' ' + G.puzzle.step1.subtitle);
+  announce('Round ' + G.round + '. ' + G.puzzle.missionBadge + '. ' + G.puzzle.directive + ' Choose the correct bar model.');
 }
 
 function spawnBurst(x, y, color, n) {
@@ -2173,6 +2507,16 @@ function floatText(text, x, y, color) {
   G.floaters.push({ text: text, x: x, y: y, color: color, age: 0, life: 1.25 });
 }
 
+function modelReady() {
+  if (!G.puzzle) return false;
+  if (G.mode === 'duel') {
+    if (G.winner >= 0) return true;
+    const live = G.duelists.filter(function (d) { return !d.out; });
+    return live.length > 0 && live.some(function (d) { return d.lockedModel || d.locked1 || d.done; });
+  }
+  return G.step >= 1 || G.after === 'helper' || G.after === 'step2' || G.surge > 0;
+}
+
 function step1Done() {
   if (!G.puzzle) return false;
   if (G.mode === 'duel') {
@@ -2189,20 +2533,28 @@ function choose(playerIndex, cardIndex) {
   if (G.mode === 'duel') {
     const d = G.duelists[playerIndex];
     if (!d || d.out || d.done || d.stun > 0 || G.winner >= 0) return;
-    const options = d.step === 1 ? G.options1 : G.options2;
+    const options = currentOptions(d.step);
     const opt = options[cardIndex];
     if (!opt) return;
     if (opt.correct) {
       G.correctSteps++;
       sfx.snap();
-      if (d.step === 1) {
+      if (d.step === 0) {
+        d.step = 1;
+        d.lockedModel = true;
+        d.cursor = 0;
+        sfx.charge();
+        spawnBurst(640, 360, PILOT[playerIndex].color, 14);
+        G.tip = PILOT[playerIndex].call + ' locked the model. ' + G.puzzle.modelWhy;
+        G.tipColor = PILOT[playerIndex].color;
+      } else if (d.step === 1) {
         d.step = 2;
         d.locked1 = true;
         d.cursor = 0;
         sfx.charge();
         G.charge = Math.max(G.charge, 0.45);
         spawnBurst(640, 400, PILOT[playerIndex].color, 16);
-        G.tip = PILOT[playerIndex].call + ' locked Step 1. Race the mission target.';
+        G.tip = PILOT[playerIndex].call + ' locked the helper step. Race the mission target.';
         G.tipColor = PILOT[playerIndex].color;
       } else {
         d.done = true;
@@ -2256,12 +2608,22 @@ function choose(playerIndex, cardIndex) {
   }
 
   if (G.mode === 'coop' && playerIndex !== activePilot()) return;
-  const options = G.step === 1 ? G.options1 : G.options2;
+  const options = currentOptions(G.step);
   const opt = options[cardIndex];
   if (!opt) return;
   if (opt.correct) {
     G.correctSteps++;
-    if (G.step === 1) {
+    if (G.step === 0) {
+      sfx.snap();
+      sfx.charge();
+      G.tip = G.puzzle.modelWhy;
+      G.tipColor = COL.green;
+      G.after = 'helper';
+      G.gate = 1.05;
+      G.timerOn = false;
+      spawnBurst(640, 360, COL.cyan, 20);
+      G.badFlash = null;
+    } else if (G.step === 1) {
       sfx.snap();
       sfx.charge();
       G.charge = 1;
@@ -2390,17 +2752,27 @@ function resolveGate() {
     G.timerOn = true;
     return;
   }
+  if (action === 'helper') {
+    G.step = 1;
+    G.cursor = 0;
+    G.timerOn = true;
+    G.tip = G.puzzle ? G.puzzle.strategy : '';
+    G.tipColor = '#d7e8ff';
+    if (G.puzzle) announce(G.puzzle.step1.subtitle);
+    return;
+  }
   if (action === 'step2') {
     G.step = 2;
     G.cursor = 0;
     G.timerOn = true;
-    G.tip = 'Step 2 is live. ' + (G.puzzle ? G.puzzle.step2.subtitle : '');
+    G.tip = 'Mission step is live. ' + (G.puzzle ? G.puzzle.step2.subtitle : '');
     G.tipColor = '#d7e8ff';
     if (G.puzzle) announce(G.puzzle.step2.subtitle);
     return;
   }
   if (action === 'reshuffle') {
-    if (G.step === 1) G.options1 = buildOptions(G.puzzle.step1);
+    if (G.step === 0) G.optionsModel = buildModelOptions(G.puzzle);
+    else if (G.step === 1) G.options1 = buildOptions(G.puzzle.step1);
     else G.options2 = buildOptions(G.puzzle.step2);
     G.cursor = 0;
     G.badFlash = null;
@@ -2546,7 +2918,7 @@ function activateTitle(item) {
       return;
     }
     G.mode = item.mode;
-    G.note = item.mode === 'coop' ? 'One team score. Pilots rotate Step 1 and Step 2.' : (item.mode === 'duel' ? 'Fastest pilot to lock both steps wins the star.' : 'Solo forge. Chase the high score.');
+    G.note = item.mode === 'coop' ? 'One team score. Pilots rotate the model, helper, and mission steps.' : (item.mode === 'duel' ? 'Fastest pilot to lock the model, helper, and mission wins the star.' : 'Solo forge. Chase the high score.');
     sfx.tick();
   } else if (item.type === 'diff') {
     G.difficulty = item.d;
@@ -2693,8 +3065,9 @@ function fillLines(lines, x, y, lineH, align) {
 }
 function cardRects(step) {
   const duel = G.mode === 'duel';
-  const h = duel ? UI.duelH : UI.soloH;
-  const y = duel ? (step === 1 ? UI.duelY1 : UI.duelY2) : UI.soloY;
+  const box = playBox();
+  const h = duel ? (step === 0 ? (box.duelModelH || 128) : (box.duelH || UI.duelH)) : UI.soloH;
+  const y = duel ? (step === 0 ? box.duelY0 : (step === 1 ? box.duelY1 : box.duelY2)) : UI.soloY;
   const gap = 14;
   const inset = 18;
   const w = (VW - inset * 2 - gap * 3) / 4;
@@ -2703,6 +3076,7 @@ function cardRects(step) {
   return rects;
 }
 function machineSlots(puzzle) {
+  const box = playBox();
   const n = puzzle.machines.length;
   const gap = n === 2 ? 180 : 70;
   const span = n === 2 ? 560 : 860;
@@ -2711,7 +3085,7 @@ function machineSlots(puzzle) {
   for (let i = 0; i < n; i++) {
     slots.push({
       x: x0 + (n === 1 ? span / 2 : (span / (n - 1)) * i),
-      y: UI.mechY + 58,
+      y: box.mechY + 58,
       s: n === 2 ? 0.78 : 0.68,
       machine: puzzle.machines[i],
       index: i
@@ -2724,136 +3098,196 @@ function machineSlots(puzzle) {
   return slots;
 }
 
+function hullGrad(accent, y0, y1) {
+  const g = ctx.createLinearGradient(0, y0, 0, y1);
+  g.addColorStop(0, '#f7fdff');
+  g.addColorStop(0.16, accent);
+  g.addColorStop(0.58, accent);
+  g.addColorStop(1, '#101826');
+  return g;
+}
+
 function drawJet(accent) {
-  const flicker = REDUCE ? 8 : 8 + Math.sin(G.time * 18) * 6;
-  ctx.fillStyle = hexAlpha(accent, 0.85);
+  const flicker = REDUCE ? 10 : 10 + Math.sin(G.time * 18) * 7;
+  ctx.fillStyle = hullGrad(accent, -30, 30);
   ctx.beginPath();
-  ctx.moveTo(18, -4);
-  ctx.lineTo(-8, -28);
-  ctx.lineTo(-22, -8);
+  ctx.moveTo(22, -6);
+  ctx.lineTo(-6, -34);
+  ctx.lineTo(-28, -12);
+  ctx.lineTo(-10, -6);
   ctx.closePath();
   ctx.fill();
   ctx.beginPath();
-  ctx.moveTo(18, 4);
-  ctx.lineTo(-8, 28);
-  ctx.lineTo(-22, 8);
+  ctx.moveTo(22, 6);
+  ctx.lineTo(-6, 34);
+  ctx.lineTo(-28, 12);
+  ctx.lineTo(-10, 6);
   ctx.closePath();
   ctx.fill();
-  ctx.fillStyle = accent;
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  ctx.fillStyle = hullGrad(accent, -12, 12);
   ctx.beginPath();
-  ctx.moveTo(50, 0);
-  ctx.lineTo(18, -9);
-  ctx.lineTo(-30, -7);
-  ctx.lineTo(-36, 0);
-  ctx.lineTo(-30, 7);
-  ctx.lineTo(18, 9);
+  ctx.moveTo(56, 0);
+  ctx.lineTo(24, -11);
+  ctx.lineTo(-28, -8);
+  ctx.lineTo(-40, 0);
+  ctx.lineTo(-28, 8);
+  ctx.lineTo(24, 11);
   ctx.closePath();
   ctx.fill();
-  ctx.fillStyle = 'rgba(0,0,0,0.28)';
+  ctx.strokeStyle = 'rgba(8,16,28,0.45)';
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(6, 14, 26, 0.35)';
   ctx.beginPath();
-  ctx.moveTo(8, -7);
-  ctx.lineTo(-34, -16);
-  ctx.lineTo(-28, 0);
-  ctx.lineTo(-34, 16);
-  ctx.lineTo(8, 7);
+  ctx.moveTo(10, -7);
+  ctx.lineTo(-30, -18);
+  ctx.lineTo(-34, 0);
+  ctx.lineTo(-30, 18);
+  ctx.lineTo(10, 7);
   ctx.closePath();
   ctx.fill();
-  ctx.fillStyle = '#d9fbff';
+  const canopy = ctx.createLinearGradient(16, -6, 30, 6);
+  canopy.addColorStop(0, '#f4feff');
+  canopy.addColorStop(1, '#3aa0c8');
+  ctx.fillStyle = canopy;
   ctx.beginPath();
-  ctx.ellipse(22, 0, 8, 4.5, 0, 0, Math.PI * 2);
+  ctx.ellipse(24, 0, 10, 5.2, 0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = 'rgba(8, 20, 36, 0.45)';
+  ctx.fillStyle = 'rgba(8, 20, 36, 0.4)';
   ctx.beginPath();
-  ctx.ellipse(24, -1, 4, 2, 0, 0, Math.PI * 2);
+  ctx.ellipse(26, -1, 4.5, 2.2, 0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = '#ffb020';
+  ctx.fillStyle = '#ff9a2a';
   ctx.beginPath();
-  ctx.moveTo(-30, -4);
-  ctx.lineTo(-46 - flicker, 0);
-  ctx.lineTo(-30, 4);
+  ctx.moveTo(-34, -5);
+  ctx.lineTo(-52 - flicker, 0);
+  ctx.lineTo(-34, 5);
   ctx.closePath();
   ctx.fill();
   ctx.fillStyle = '#fff4c4';
   ctx.beginPath();
-  ctx.moveTo(-30, -2);
-  ctx.lineTo(-38 - flicker * 0.45, 0);
-  ctx.lineTo(-30, 2);
+  ctx.moveTo(-34, -2.4);
+  ctx.lineTo(-42 - flicker * 0.45, 0);
+  ctx.lineTo(-34, 2.4);
   ctx.closePath();
   ctx.fill();
+  ctx.fillStyle = hexAlpha('#9ff6ff', 0.85);
+  ctx.fillRect(8, -2, 8, 4);
 }
 function drawTank(accent) {
-  plate(-42, 12, 84, 16, 5, '#121a28');
-  ctx.fillStyle = '#2a3548';
-  for (let i = 0; i < 5; i++) {
+  plate(-46, 10, 92, 20, 6, '#101826');
+  ctx.fillStyle = '#1b2738';
+  roundRect(-44, 14, 88, 14, 5);
+  ctx.fill();
+  const spin = REDUCE ? 0 : G.time * 3;
+  for (let i = 0; i < 6; i++) {
     ctx.beginPath();
-    ctx.arc(-28 + i * 14, 20, 4.2, 0, Math.PI * 2);
+    ctx.arc(-32 + i * 13, 21, 5, 0, Math.PI * 2);
+    ctx.fillStyle = '#2c3b50';
     ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.35)';
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-32 + i * 13, 21);
+    ctx.lineTo(-32 + i * 13 + Math.cos(spin + i) * 3.4, 21 + Math.sin(spin + i) * 3.4);
     ctx.stroke();
   }
-  plate(-36, -14, 72, 28, 5, accent);
+  ctx.fillStyle = hullGrad(accent, -18, 16);
+  roundRect(-38, -16, 76, 30, 6);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
   rivet(-28, -8);
   rivet(26, -8);
-  plate(-8, -30, 34, 18, 6, '#101820');
-  ctx.fillStyle = accent;
-  roundRect(16, -26, 40, 8, 2);
+  ctx.fillStyle = '#101820';
+  roundRect(-10, -34, 36, 20, 7);
   ctx.fill();
-  const muzzle = REDUCE ? 4 : 4 + Math.sin(G.time * 6) * 1.1;
+  ctx.fillStyle = hullGrad(accent, -30, -16);
+  roundRect(18, -28, 46, 9, 3);
+  ctx.fill();
+  const muzzle = REDUCE ? 4.2 : 4.2 + Math.sin(G.time * 6) * 1.2;
   ctx.fillStyle = '#fff6c2';
   ctx.beginPath();
-  ctx.arc(56, -22, muzzle, 0, Math.PI * 2);
+  ctx.arc(66, -23.5, muzzle, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = '#e9fbff';
-  ctx.fillRect(-24, -6, 14, 3);
+  ctx.fillStyle = '#9ff6ff';
+  ctx.fillRect(-26, -8, 16, 4);
   ctx.fillStyle = COL.gold;
-  ctx.fillRect(-6, -4, 8, 6);
+  roundRect(-6, -6, 10, 8, 2);
+  ctx.fill();
+  ctx.fillStyle = hexAlpha('#ffffff', 0.18);
+  ctx.fillRect(-34, -14, 68, 4);
 }
 function drawMech(accent) {
-  plate(-15, 8, 12, 24, 3, '#101820');
-  plate(3, 8, 12, 24, 3, '#101820');
-  ctx.fillStyle = accent;
-  ctx.fillRect(-15, 26, 12, 6);
-  ctx.fillRect(3, 26, 12, 6);
-  plate(-22, -22, 44, 34, 6, accent);
-  ctx.fillStyle = 'rgba(0,0,0,0.28)';
+  ctx.fillStyle = '#101820';
+  roundRect(-18, 8, 14, 26, 3);
+  ctx.fill();
+  roundRect(4, 8, 14, 26, 3);
+  ctx.fill();
+  ctx.fillStyle = hullGrad(accent, 24, 36);
+  ctx.fillRect(-18, 28, 14, 7);
+  ctx.fillRect(4, 28, 14, 7);
+  ctx.fillStyle = hullGrad(accent, -26, 16);
+  roundRect(-24, -24, 48, 38, 8);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(6, 14, 26, 0.55)';
   roundRect(-14, -16, 28, 18, 4);
   ctx.fill();
   rivet(-16, -16);
   rivet(16, -16);
-  const pulse = REDUCE ? 4.5 : 4.2 + Math.sin(G.time * 5) * 1.1;
-  ctx.fillStyle = '#fff6c8';
+  const pulse = REDUCE ? 5 : 4.4 + Math.sin(G.time * 5) * 1.2;
+  const core = ctx.createRadialGradient(0, -6, 1, 0, -6, 10);
+  core.addColorStop(0, '#fffbe0');
+  core.addColorStop(1, '#ffb020');
+  ctx.fillStyle = core;
   ctx.beginPath();
   ctx.arc(0, -6, pulse, 0, Math.PI * 2);
   ctx.fill();
   ctx.strokeStyle = '#ffd76a';
   ctx.lineWidth = 1.4;
   ctx.stroke();
-  plate(-12, -40, 24, 16, 4, '#101820');
+  ctx.fillStyle = '#101820';
+  roundRect(-14, -44, 28, 18, 5);
+  ctx.fill();
   ctx.fillStyle = '#9ff6ff';
-  ctx.fillRect(-8, -34, 16, 3);
+  ctx.fillRect(-9, -38, 18, 4);
   ctx.strokeStyle = accent;
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(8, -40);
-  ctx.lineTo(16, -48);
+  ctx.moveTo(10, -44);
+  ctx.lineTo(18, -54);
   ctx.stroke();
   ctx.fillStyle = COL.gold;
   ctx.beginPath();
-  ctx.arc(16, -48, 2.2, 0, Math.PI * 2);
+  ctx.arc(18, -54, 2.6, 0, Math.PI * 2);
   ctx.fill();
-  plate(-36, -24, 16, 12, 3, accent);
-  plate(20, -24, 16, 12, 3, accent);
-  plate(-48, -16, 16, 8, 2, hexAlpha(accent, 0.92));
-  plate(32, -16, 18, 8, 2, hexAlpha(accent, 0.92));
+  ctx.fillStyle = hullGrad(accent, -28, -10);
+  roundRect(-42, -26, 18, 14, 4);
+  ctx.fill();
+  roundRect(24, -26, 18, 14, 4);
+  ctx.fill();
+  ctx.fillStyle = hexAlpha(accent, 0.95);
+  roundRect(-54, -16, 16, 9, 2);
+  ctx.fill();
+  roundRect(38, -16, 20, 9, 2);
+  ctx.fill();
   ctx.fillStyle = '#fff6c8';
-  ctx.fillRect(48, -14, 4, 4);
+  ctx.fillRect(56, -14, 5, 5);
+  ctx.fillStyle = hexAlpha('#9ff6ff', 0.7);
+  ctx.fillRect(-8, 4, 16, 3);
 }
 function drawDrone(accent) {
-  const spin = REDUCE ? 0.6 : G.time * 8;
-  const arms = [[-26, -16], [26, -16], [-26, 16], [26, 16]];
-  ctx.strokeStyle = hexAlpha(accent, 0.9);
-  ctx.lineWidth = 3;
+  const spin = REDUCE ? 0.6 : G.time * 10;
+  const arms = [[-30, -18], [30, -18], [-30, 18], [30, 18]];
+  ctx.strokeStyle = hexAlpha(accent, 0.95);
+  ctx.lineWidth = 3.4;
   arms.forEach(function (arm) {
     ctx.beginPath();
     ctx.moveTo(0, 0);
@@ -2862,66 +3296,80 @@ function drawDrone(accent) {
     ctx.save();
     ctx.translate(arm[0], arm[1]);
     ctx.rotate(spin);
-    ctx.strokeStyle = 'rgba(230, 250, 255, 0.75)';
+    ctx.fillStyle = 'rgba(180, 230, 255, 0.16)';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 13, 4, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(230, 250, 255, 0.85)';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(-9, 0);
-    ctx.lineTo(9, 0);
-    ctx.moveTo(0, -9);
-    ctx.lineTo(0, 9);
+    ctx.moveTo(-12, 0);
+    ctx.lineTo(12, 0);
+    ctx.moveTo(0, -12);
+    ctx.lineTo(0, 12);
     ctx.stroke();
     ctx.restore();
+    ctx.fillStyle = '#1a2838';
+    ctx.beginPath();
+    ctx.arc(arm[0], arm[1], 3.2, 0, Math.PI * 2);
+    ctx.fill();
   });
-  ctx.fillStyle = accent;
+  ctx.fillStyle = hullGrad(accent, -12, 12);
   ctx.beginPath();
-  ctx.ellipse(0, 0, 16, 11, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, 0, 18, 13, 0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+  ctx.strokeStyle = 'rgba(255,255,255,0.45)';
   ctx.lineWidth = 1.4;
   ctx.stroke();
-  const pulse = REDUCE ? 4 : 3.4 + Math.sin(G.time * 5) * 1.2;
+  const pulse = REDUCE ? 4.4 : 3.6 + Math.sin(G.time * 5) * 1.3;
   ctx.fillStyle = '#fff6c8';
   ctx.beginPath();
   ctx.arc(0, 0, pulse, 0, Math.PI * 2);
   ctx.fill();
+  ctx.fillStyle = '#9ff6ff';
+  ctx.fillRect(-6, 8, 12, 3);
 }
 function drawCruiser(accent) {
-  ctx.fillStyle = accent;
+  ctx.fillStyle = hullGrad(accent, -16, 16);
   ctx.beginPath();
-  ctx.moveTo(52, 0);
-  ctx.lineTo(22, -12);
-  ctx.lineTo(-28, -14);
-  ctx.lineTo(-46, -6);
-  ctx.lineTo(-46, 6);
-  ctx.lineTo(-28, 14);
-  ctx.lineTo(22, 12);
+  ctx.moveTo(58, 0);
+  ctx.lineTo(26, -14);
+  ctx.lineTo(-30, -16);
+  ctx.lineTo(-50, -7);
+  ctx.lineTo(-50, 7);
+  ctx.lineTo(-30, 16);
+  ctx.lineTo(26, 14);
   ctx.closePath();
   ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
-  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+  ctx.lineWidth = 1.3;
   ctx.stroke();
-  plate(-6, -26, 24, 14, 3, '#101820');
+  ctx.fillStyle = 'rgba(8,16,28,0.28)';
+  ctx.fillRect(-18, -4, 40, 8);
+  plate(-8, -30, 28, 16, 4, '#101820');
   ctx.fillStyle = '#9ff6ff';
-  ctx.fillRect(-2, -22, 5, 4);
-  ctx.fillRect(6, -22, 5, 4);
-  ctx.fillStyle = hexAlpha(accent, 0.75);
+  ctx.fillRect(-3, -25, 6, 5);
+  ctx.fillRect(7, -25, 6, 5);
+  ctx.fillStyle = hullGrad(accent, -26, -8);
   ctx.beginPath();
-  ctx.moveTo(-10, -12);
-  ctx.lineTo(-34, -24);
-  ctx.lineTo(-18, -8);
+  ctx.moveTo(-8, -14);
+  ctx.lineTo(-38, -28);
+  ctx.lineTo(-20, -8);
   ctx.closePath();
   ctx.fill();
   ctx.beginPath();
-  ctx.moveTo(-10, 12);
-  ctx.lineTo(-34, 24);
-  ctx.lineTo(-18, 8);
+  ctx.moveTo(-8, 14);
+  ctx.lineTo(-38, 28);
+  ctx.lineTo(-20, 8);
   ctx.closePath();
   ctx.fill();
-  const glow = REDUCE ? 0.8 : 0.55 + Math.sin(G.time * 6) * 0.35;
+  const glow = REDUCE ? 0.85 : 0.55 + Math.sin(G.time * 6) * 0.35;
   ctx.fillStyle = hexAlpha('#7af0ff', glow);
-  ctx.fillRect(-48, -5, 12, 10);
-  rivet(8, -4);
-  rivet(8, 4);
+  ctx.fillRect(-56, -6, 14, 12);
+  ctx.fillStyle = '#fff4c4';
+  ctx.fillRect(40, -2, 8, 4);
+  rivet(10, -5);
+  rivet(10, 5);
 }
 function drawAddon(id) {
   if (!id) return;
@@ -2989,21 +3437,25 @@ function drawMachine(kind, x, y, s, accent, hot, addon) {
   ctx.save();
   ctx.translate(x, y + (REDUCE ? 0 : Math.sin(G.time * 2 + x * 0.01) * 2.4));
   ctx.scale(s, s);
-  ctx.fillStyle = 'rgba(0,0,0,0.38)';
+  ctx.fillStyle = 'rgba(0,0,0,0.42)';
   ctx.beginPath();
-  ctx.ellipse(0, 34, 34, 7, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, 38, 40, 8, 0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = hexAlpha(accent, hot ? 0.95 : 0.55);
-  ctx.lineWidth = 2;
+  ctx.strokeStyle = hexAlpha(accent, hot ? 0.95 : 0.6);
+  ctx.lineWidth = 2.2;
   ctx.beginPath();
-  ctx.ellipse(0, 30, 26, 6, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, 32, 30, 7, 0, 0, Math.PI * 2);
   ctx.stroke();
-  const glow = ctx.createRadialGradient(0, 0, 4, 0, 4, 52);
-  glow.addColorStop(0, hexAlpha(accent, hot ? 0.62 : 0.22));
+  ctx.strokeStyle = hexAlpha('#ffd76a', hot ? 0.7 : 0.28);
+  ctx.beginPath();
+  ctx.ellipse(0, 32, 22, 5, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  const glow = ctx.createRadialGradient(0, 0, 4, 0, 4, 62);
+  glow.addColorStop(0, hexAlpha(accent, hot ? 0.7 : 0.28));
   glow.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = glow;
   ctx.beginPath();
-  ctx.arc(0, 4, 52, 0, Math.PI * 2);
+  ctx.arc(0, 4, 62, 0, Math.PI * 2);
   ctx.fill();
   if (kind === 'jet') drawJet(accent);
   else if (kind === 'tank') drawTank(accent);
@@ -3021,42 +3473,72 @@ function drawMachine(kind, x, y, s, accent, hot, addon) {
 
 function drawBackground() {
   const g = ctx.createLinearGradient(0, 0, 0, VH);
-  g.addColorStop(0, '#071018');
-  g.addColorStop(0.28, '#123056');
-  g.addColorStop(0.62, '#0b1830');
-  g.addColorStop(1, '#1c120c');
+  g.addColorStop(0, '#050b16');
+  g.addColorStop(0.22, '#0d2748');
+  g.addColorStop(0.58, '#0a1730');
+  g.addColorStop(1, '#1a100c');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, VW, VH);
-  ctx.fillStyle = 'rgba(90, 150, 190, 0.07)';
-  for (let i = 0; i < 6; i++) {
-    ctx.fillRect(70 + i * 210, 0, 10, VH);
+
+  ctx.fillStyle = 'rgba(8, 18, 34, 0.55)';
+  ctx.fillRect(0, 0, 46, VH);
+  ctx.fillRect(VW - 46, 0, 46, VH);
+  ctx.fillStyle = 'rgba(62, 224, 255, 0.08)';
+  for (let i = 0; i < 9; i++) {
+    ctx.fillRect(10, 70 + i * 78, 26, 8);
+    ctx.fillRect(VW - 36, 70 + i * 78, 26, 8);
   }
-  ctx.strokeStyle = 'rgba(62, 224, 255, 0.16)';
+
+  ctx.strokeStyle = 'rgba(90, 160, 210, 0.1)';
+  ctx.lineWidth = 1;
+  for (let i = 0; i < 8; i++) {
+    ctx.beginPath();
+    ctx.moveTo(80 + i * 150, 48);
+    ctx.lineTo(40 + i * 170, VH);
+    ctx.stroke();
+  }
+
+  const shaft = ctx.createLinearGradient(VW / 2, 40, VW / 2, 320);
+  shaft.addColorStop(0, 'rgba(120, 210, 255, 0.12)');
+  shaft.addColorStop(1, 'rgba(120, 210, 255, 0)');
+  ctx.fillStyle = shaft;
+  ctx.beginPath();
+  ctx.moveTo(VW / 2 - 80, 48);
+  ctx.lineTo(VW / 2 + 80, 48);
+  ctx.lineTo(VW / 2 + 260, 340);
+  ctx.lineTo(VW / 2 - 260, 340);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = 'rgba(62, 224, 255, 0.2)';
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(0, 48);
   ctx.lineTo(VW, 48);
   ctx.stroke();
-  const core = ctx.createRadialGradient(VW / 2, VH + 30, 20, VW / 2, VH + 30, 460);
-  core.addColorStop(0, 'rgba(255, 150, 48, 0.34)');
-  core.addColorStop(0.45, 'rgba(255, 90, 30, 0.08)');
+
+  const core = ctx.createRadialGradient(VW / 2, VH + 20, 16, VW / 2, VH + 20, 500);
+  core.addColorStop(0, 'rgba(255, 168, 56, 0.42)');
+  core.addColorStop(0.4, 'rgba(255, 90, 30, 0.12)');
   core.addColorStop(1, 'rgba(255, 80, 20, 0)');
   ctx.fillStyle = core;
-  ctx.fillRect(0, 420, VW, 380);
-  ctx.strokeStyle = 'rgba(62, 224, 255, 0.08)';
-  for (let i = 0; i < 7; i++) {
-    const y = 540 + i * 32;
+  ctx.fillRect(0, 400, VW, 400);
+
+  ctx.strokeStyle = 'rgba(255, 196, 90, 0.1)';
+  for (let i = 0; i < 8; i++) {
+    const y = 530 + i * 30;
     ctx.beginPath();
     ctx.moveTo(0, y);
     ctx.lineTo(VW, y);
     ctx.stroke();
   }
-  const embers = REDUCE ? 10 : 18;
+
+  const embers = REDUCE ? 12 : 24;
   for (let i = 0; i < embers; i++) {
-    const x = (i * 137 + 30) % VW;
-    const y = 70 + ((i * 67) % 420);
-    const tw = REDUCE ? 0.45 : 0.35 + Math.sin(G.time * 2.2 + i) * 0.35;
-    ctx.globalAlpha = 0.2 + tw;
+    const x = (i * 97 + 40 + (REDUCE ? 0 : Math.sin(G.time * 0.6 + i) * 8)) % VW;
+    const y = 64 + ((i * 53 + (REDUCE ? 0 : G.time * 12)) % 460);
+    const tw = REDUCE ? 0.45 : 0.3 + Math.sin(G.time * 2.4 + i) * 0.35;
+    ctx.globalAlpha = 0.18 + tw;
     ctx.fillStyle = i % 3 === 0 ? '#ffd76a' : '#9ff6ff';
     ctx.fillRect(x, y, 2, 2);
   }
@@ -3082,23 +3564,24 @@ function drawHUD() {
   ctx.fillStyle = 'rgba(62, 224, 255, 0.55)';
   ctx.fillRect(28, 42, 88, 2);
   ctx.textBaseline = 'middle';
-  ctx.font = '700 13px ' + FONT;
+  ctx.font = '700 16px ' + FONT;
   ctx.fillStyle = COL.gold;
   ctx.textAlign = 'left';
   ctx.fillText('FORGE', 26, 28);
   if (G.scene === 'title') {
     ctx.fillStyle = COL.dim;
-    ctx.font = '700 12px ' + FONT;
-    ctx.fillText('WAR-MACHINE BAR-MODEL ARENA', 86, 28);
+    ctx.font = '700 15px ' + FONT;
+    ctx.fillText('WAR-MACHINE BAR-MODEL ARENA', 96, 28);
   } else {
     const modeLabel = G.mode === 'coop' ? 'TEAM CO-OP' : (G.mode === 'duel' ? 'MECHA DUEL' : 'SOLO');
+    ctx.font = '700 16px ' + FONT;
     ctx.fillStyle = COL.cyan;
-    ctx.fillText(modeLabel, 86, 28);
+    ctx.fillText(modeLabel, 96, 28);
     const diff = DIFFS.filter(function (d) { return d.id === G.difficulty; })[0];
     ctx.fillStyle = COL.ink;
-    ctx.fillText(diff.label, G.mode === 'coop' ? 220 : 190, 28);
+    ctx.fillText(diff.label, G.mode === 'coop' ? 240 : 210, 28);
     ctx.fillStyle = COL.dim;
-    ctx.fillText('ROUND ' + G.round + ' / ' + ROUNDS, G.mode === 'coop' ? 310 : 280, 28);
+    ctx.fillText('ROUND ' + G.round + ' / ' + ROUNDS, G.mode === 'coop' ? 340 : 310, 28);
   }
 
   if (G.mode === 'duel' && (G.scene === 'play' || G.scene === 'results')) {
@@ -3106,55 +3589,55 @@ function drawHUD() {
     for (let i = 0; i < G.playersN; i++) {
       const d = G.duelists[i];
       ctx.fillStyle = PILOT[i].color;
-      ctx.font = '700 13px ' + FONT;
+      ctx.font = '700 15px ' + FONT;
       ctx.textAlign = 'left';
       const stun = d && d.stun > 0;
       ctx.globalAlpha = d && d.out ? 0.35 : 1;
       ctx.fillText(PILOT[i].name, x, 28);
       ctx.fillStyle = COL.gold;
-      ctx.fillText('★' + (d ? d.stars : 0), x + 28, 28);
+      ctx.fillText('★' + (d ? d.stars : 0), x + 34, 28);
       ctx.fillStyle = stun ? '#ff8aa0' : '#ff6b81';
       let hearts = '';
       const lives = d ? Math.max(0, d.lives) : 0;
       for (let h = 0; h < lives; h++) hearts += '♥';
-      ctx.fillText(hearts || '—', x + 58, 28);
+      ctx.fillText(hearts || '—', x + 68, 28);
       ctx.globalAlpha = 1;
       x += 150;
     }
     if (G.difficulty === 'extreme' && nextMult() > 1) {
       ctx.fillStyle = COL.amber;
-      ctx.font = '700 13px ' + FONT;
+      ctx.font = '700 15px ' + FONT;
       ctx.textAlign = 'left';
       ctx.fillText('COMBO ×' + nextMult(), 960, 28);
     }
   } else if (G.scene === 'play' || G.scene === 'results') {
     ctx.textAlign = 'left';
     ctx.fillStyle = COL.dim;
-    ctx.font = '700 12px ' + FONT;
-    ctx.fillText(G.mode === 'coop' ? 'TEAM SCORE' : 'SCORE', 500, 22);
+    ctx.font = '700 14px ' + FONT;
+    ctx.fillText(G.mode === 'coop' ? 'TEAM SCORE' : 'SCORE', 520, 20);
     ctx.fillStyle = COL.gold;
-    ctx.font = '700 16px ' + FONT;
-    ctx.fillText(fmt(G.score), 500, 38);
+    ctx.font = '700 20px ' + FONT;
+    ctx.fillText(fmt(G.score), 520, 38);
     let sx = 640;
     for (let i = 0; i < G.shieldsMax; i++) {
       drawHex(sx + i * 22, 28, 8, i < G.shields ? '#3ee0ff' : 'transparent', i < G.shields ? '#bff6ff' : 'rgba(255,255,255,0.2)');
     }
     if (G.difficulty === 'extreme' && nextMult() > 1 && G.scene === 'play') {
       ctx.fillStyle = COL.amber;
-      ctx.font = '700 13px ' + FONT;
-      ctx.fillText('COMBO ×' + nextMult(), 780, 28);
+      ctx.font = '700 15px ' + FONT;
+      ctx.fillText('COMBO ×' + nextMult(), 790, 28);
     }
   } else {
     ctx.fillStyle = COL.dim;
-    ctx.font = '700 12px ' + FONT;
+    ctx.font = '700 15px ' + FONT;
     ctx.textAlign = 'left';
-    ctx.fillText('BEST ' + fmt(Math.max(G.bestSolo, G.bestCoop)), 500, 28);
+    ctx.fillText('BEST ' + fmt(Math.max(G.bestSolo, G.bestCoop)), 520, 28);
   }
 
   if (G.scene === 'play') {
     const t = Math.max(0, G.timer);
     ctx.textAlign = 'right';
-    ctx.font = '700 16px ' + FONT;
+    ctx.font = '700 20px ' + FONT;
     ctx.fillStyle = t < 10 ? COL.red : COL.ink;
     ctx.fillText(clock(t), 1168, 24);
     roundRect(1048, 34, 120, 6, 3);
@@ -3172,7 +3655,7 @@ function drawHUD() {
   ctx.strokeStyle = G.muted ? COL.red : COL.cyan;
   ctx.stroke();
   ctx.fillStyle = COL.ink;
-  ctx.font = '700 12px ' + FONT;
+  ctx.font = '700 15px ' + FONT;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(G.muted ? 'MUTED' : 'MUTE', mr.x + mr.w / 2, mr.y + mr.h / 2);
@@ -3186,8 +3669,21 @@ function clock(t) {
   return m + ':' + (r < 10 ? '0' : '') + r;
 }
 
+function playBox() {
+  if (G.scene === 'play' && G.mode === 'duel') {
+    return {
+      bannerX: 16, bannerY: 54, bannerW: 1248, bannerH: 156,
+      mechY: 212,
+      barX: 16, barY: 312, barW: 1248, barH: 144,
+      tipX: 16, tipY: 460, tipW: 1248, tipH: 40,
+      duelY0: 504, duelY1: 638, duelY2: 718, duelH: 76, duelModelH: 130
+    };
+  }
+  return UI;
+}
+
 function drawBanner() {
-  const b = UI;
+  const b = playBox();
   panel(b.bannerX, b.bannerY, b.bannerW, b.bannerH, 12);
   if (!G.puzzle) return;
   ctx.save();
@@ -3195,9 +3691,11 @@ function drawBanner() {
   ctx.rect(b.bannerX, b.bannerY, b.bannerW, b.bannerH);
   ctx.clip();
   const badge = G.puzzle.missionBadge;
-  ctx.font = '700 12px ' + FONT;
-  const bw = ctx.measureText(badge).width + 22;
-  roundRect(28, b.bannerY + 10, bw, 24, 12);
+  ctx.font = '700 16px ' + FONT;
+  const bw = ctx.measureText(badge).width + 26;
+  const badgeH = 28;
+  const badgeMid = b.bannerY + 26;
+  roundRect(28, b.bannerY + 12, bw, badgeH, 14);
   ctx.fillStyle = 'rgba(255,215,106,0.16)';
   ctx.fill();
   ctx.strokeStyle = COL.gold;
@@ -3205,124 +3703,133 @@ function drawBanner() {
   ctx.fillStyle = COL.gold;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillText(badge, 39, b.bannerY + 22);
+  ctx.fillText(badge, 41, badgeMid);
 
+  const meta = stepMeta(G.step);
   const stepBadge = G.mode === 'duel'
-    ? 'RACE · STEP 1 THEN STEP 2'
-    : ('STEP ' + G.step + ' / 2 · ' + (G.step === 1 ? G.puzzle.step1.badge : G.puzzle.step2.badge));
-  ctx.font = '700 12px ' + FONT;
-  const sw = ctx.measureText(stepBadge).width + 22;
+    ? 'RACE · MODEL, THEN HELPER, THEN MISSION'
+    : ('STEP ' + (G.step + 1) + ' / 3 · ' + meta.badge);
+  ctx.font = '700 16px ' + FONT;
+  const sw = ctx.measureText(stepBadge).width + 26;
   const sx = 28 + bw + 10;
-  roundRect(sx, b.bannerY + 10, sw, 24, 12);
+  roundRect(sx, b.bannerY + 12, sw, badgeH, 14);
   ctx.fillStyle = 'rgba(62,224,255,0.12)';
   ctx.fill();
   ctx.strokeStyle = COL.cyan;
   ctx.stroke();
   ctx.fillStyle = COL.cyan;
-  ctx.fillText(stepBadge, sx + 11, b.bannerY + 22);
+  ctx.fillText(stepBadge, sx + 13, badgeMid);
 
   if (G.mode === 'coop') {
     const p = activePilot();
     const label = PILOT[p].name + ' ' + PILOT[p].call + ' LOCKS THIS STEP';
-    ctx.font = '700 12px ' + FONT;
-    const lw = ctx.measureText(label).width + 22;
+    ctx.font = '700 16px ' + FONT;
+    const lw = ctx.measureText(label).width + 26;
     const lx = sx + sw + 10;
-    roundRect(lx, b.bannerY + 10, lw, 24, 12);
+    roundRect(lx, b.bannerY + 12, lw, badgeH, 14);
     ctx.fillStyle = hexAlpha(PILOT[p].color, 0.18);
     ctx.fill();
     ctx.strokeStyle = PILOT[p].color;
     ctx.stroke();
     ctx.fillStyle = PILOT[p].color;
-    ctx.fillText(label, lx + 11, b.bannerY + 22);
+    ctx.fillText(label, lx + 13, badgeMid);
   }
 
   const sub = G.mode === 'duel'
-    ? 'Lock Step 1, then Step 2. First through both wins the star.'
-    : (G.step === 1 ? G.puzzle.step1.subtitle : G.puzzle.step2.subtitle);
+    ? 'Pick the correct bar model, then the helper step, then the mission. First through all three wins the star.'
+    : meta.subtitle;
   ctx.fillStyle = '#d7e8f8';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
-  let subSize = 15;
+  let subSize = G.mode === 'duel' ? 18 : 20;
+  const subMin = G.mode === 'duel' ? 16 : 17;
   ctx.font = '700 ' + subSize + 'px ' + FONT;
-  while (subSize > 12 && ctx.measureText(sub).width > b.bannerW - 64) {
+  while (subSize > subMin && ctx.measureText(sub).width > b.bannerW - 64) {
     subSize -= 1;
     ctx.font = '700 ' + subSize + 'px ' + FONT;
   }
-  ctx.fillText(sub, 36, b.bannerY + 50);
+  ctx.fillText(sub, 36, b.bannerY + (G.mode === 'duel' ? 58 : 62));
   ctx.fillStyle = 'rgba(62, 224, 255, 0.9)';
-  ctx.fillRect(b.bannerX + 14, b.bannerY + 62, 3, b.bannerH - 76);
-  drawPoints(G.puzzle.points || [], 36, b.bannerY + 80, b.bannerW - 70);
+  ctx.fillRect(b.bannerX + 14, b.bannerY + 72, 3, b.bannerH - 86);
+  drawPoints(G.puzzle.points || [], 36, b.bannerY + (G.mode === 'duel' ? 84 : 90), b.bannerW - 70);
   ctx.restore();
 }
 function drawPoints(points, x, y, maxW) {
   const list = points.slice(0, 4);
-  const lineH = list.length > 3 ? 20 : 22;
+  const duel = G.mode === 'duel';
+  const lineH = duel ? 19 : (list.length > 3 ? 23 : 26);
+  const minSize = duel ? 15 : 18;
   list.forEach(function (p, i) {
     const yy = y + i * lineH;
     ctx.beginPath();
     if (p.ask) {
-      ctx.moveTo(x, yy - 9);
-      ctx.lineTo(x + 8, yy - 4);
+      ctx.moveTo(x, yy - 11);
+      ctx.lineTo(x + 10, yy - 5);
       ctx.lineTo(x, yy + 1);
       ctx.closePath();
       ctx.fillStyle = COL.gold;
     } else {
-      ctx.arc(x + 3, yy - 4, 3.2, 0, Math.PI * 2);
+      ctx.arc(x + 4, yy - 5, 4, 0, Math.PI * 2);
       ctx.fillStyle = COL.cyan;
     }
     ctx.fill();
-    let size = list.length > 3 ? 15 : 16;
+    let size = duel ? 17 : (list.length > 3 ? 19 : 21);
     ctx.font = (p.ask ? '700 ' : '600 ') + size + 'px ' + FONT;
-    while (size > 12 && ctx.measureText(p.text).width > maxW) {
+    while (size > minSize && ctx.measureText(p.text).width > maxW) {
       size -= 1;
       ctx.font = (p.ask ? '700 ' : '600 ') + size + 'px ' + FONT;
     }
     ctx.fillStyle = p.ask ? COL.gold : '#e8f3ff';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
-    ctx.fillText(p.text, x + 16, yy);
+    ctx.fillText(p.text, x + 18, yy);
   });
 }
 
 function drawMachines() {
   if (!G.puzzle) return;
+  const box = playBox();
   const slots = machineSlots(G.puzzle);
   slots.forEach(function (slot) {
     const hot = G.surge > 0 && G.puzzle.glow.indexOf(slot.index) >= 0;
-    const beam = ctx.createLinearGradient(slot.x, UI.mechY, slot.x, UI.mechY + 78);
+    const beam = ctx.createLinearGradient(slot.x, box.mechY, slot.x, box.mechY + 78);
     beam.addColorStop(0, hexAlpha(slot.machine.accent, hot ? 0.28 : 0.12));
     beam.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = beam;
     ctx.beginPath();
-    ctx.moveTo(slot.x - 8, UI.mechY + 2);
-    ctx.lineTo(slot.x + 8, UI.mechY + 2);
-    ctx.lineTo(slot.x + 36, UI.mechY + 78);
-    ctx.lineTo(slot.x - 36, UI.mechY + 78);
+    ctx.moveTo(slot.x - 8, box.mechY + 2);
+    ctx.lineTo(slot.x + 8, box.mechY + 2);
+    ctx.lineTo(slot.x + 36, box.mechY + 78);
+    ctx.lineTo(slot.x - 36, box.mechY + 78);
     ctx.closePath();
     ctx.fill();
-    const scale = slots.length > 2 ? 0.74 : 0.8;
-    drawMachine(slot.machine.kind, slot.x, UI.mechY + 36, scale, slot.machine.accent, hot, slot.machine.addon);
+    const scale = G.mode === 'duel' ? (slots.length > 2 ? 0.58 : 0.66) : (slots.length > 2 ? 0.72 : 0.82);
+    drawMachine(slot.machine.kind, slot.x, box.mechY + (G.mode === 'duel' ? 22 : 26), scale, slot.machine.accent, hot, slot.machine.addon);
     const baseName = slot.machine.base || slot.machine.name;
     const tag = (slot.machine.tag || slot.machine.name) + (slot.machine.count ? '  ×' + slot.machine.count : '');
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
-    ctx.font = '700 13px ' + FONT;
+    const nameSize = G.mode === 'duel' ? 15 : 17;
+    const tagSize = G.mode === 'duel' ? 14 : 16;
+    const plateY = box.mechY + (G.mode === 'duel' ? 50 : 52);
+    const plateH = G.mode === 'duel' ? 36 : 40;
+    ctx.font = '700 ' + nameSize + 'px ' + FONT;
     const nameW = Math.max(ctx.measureText(baseName).width, ctx.measureText(tag).width);
-    roundRect(slot.x - nameW / 2 - 10, UI.mechY + 64, nameW + 20, 38, 8);
+    roundRect(slot.x - nameW / 2 - 12, plateY, nameW + 24, plateH, 8);
     ctx.fillStyle = 'rgba(4, 10, 20, 0.78)';
     ctx.fill();
     ctx.strokeStyle = hexAlpha(slot.machine.accent, 0.7);
     ctx.lineWidth = 1.2;
     ctx.stroke();
-    ctx.font = '700 13px ' + FONT;
+    ctx.font = '700 ' + nameSize + 'px ' + FONT;
     ctx.fillStyle = COL.ink;
-    ctx.fillText(baseName, slot.x, UI.mechY + 78);
-    ctx.font = '700 12px ' + FONT;
+    ctx.fillText(baseName, slot.x, plateY + (G.mode === 'duel' ? 15 : 16));
+    ctx.font = '700 ' + tagSize + 'px ' + FONT;
     ctx.fillStyle = slot.machine.addon ? COL.gold : COL.dim;
-    ctx.fillText(tag, slot.x, UI.mechY + 94);
+    ctx.fillText(tag, slot.x, plateY + (G.mode === 'duel' ? 30 : 33));
     const tagW = ctx.measureText(tag).width;
-    const coreX = slot.x - tagW / 2 - 12;
-    const coreY = UI.mechY + 90;
+    const coreX = slot.x - tagW / 2 - 14;
+    const coreY = plateY + (G.mode === 'duel' ? 26 : 29);
     ctx.beginPath();
     ctx.arc(coreX, coreY, 5, 0, Math.PI * 2);
     ctx.strokeStyle = COL.gold;
@@ -3337,7 +3844,7 @@ function drawMachines() {
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(slot.x, slot.y - 18);
-      ctx.lineTo(slot.x + Math.sin(G.time * 20) * 8, UI.mechY + 18);
+      ctx.lineTo(slot.x + Math.sin(G.time * 20) * 8, box.mechY + 18);
       ctx.stroke();
     }
   });
@@ -3347,8 +3854,8 @@ function drawMachines() {
     ctx.setLineDash([6, 6]);
     ctx.lineDashOffset = -G.time * 30;
     ctx.beginPath();
-    ctx.moveTo(slots[0].x + 70, UI.mechY + 30);
-    ctx.lineTo(slots[1].x - 70, UI.mechY + 30);
+    ctx.moveTo(slots[0].x + 70, box.mechY + 30);
+    ctx.lineTo(slots[1].x - 70, box.mechY + 30);
     ctx.stroke();
     ctx.setLineDash([]);
   }
@@ -3357,13 +3864,13 @@ function drawMachines() {
 function measureSegments(row) {
   let units = 0;
   let more = 0;
-  let less = 0;
+  let complete = 0;
   row.segments.forEach(function (s) {
     if (s.t === 'unit') units += s.n;
     if (s.t === 'more') more += s.v;
-    if (s.t === 'less') less += s.v;
+    if (s.t === 'complete') complete += s.v;
   });
-  return { units: units, more: more, less: less };
+  return { units: units, more: more, complete: complete };
 }
 function planRows(rows, unitValue, trackW) {
   const measured = rows.map(measureSegments);
@@ -3372,18 +3879,18 @@ function planRows(rows, unitValue, trackW) {
     return m.units + (m.more > 0 ? m.more / safeUnit : 0);
   });
   const longest = Math.max.apply(null, weights.concat([1]));
-  let unitW = Math.min(52, trackW / longest);
-  if (unitW < 24) unitW = 24;
+  let unitW = Math.min(58, trackW / longest);
+  if (unitW < 26) unitW = 26;
   return measured.map(function (m) {
     let moreW = m.more > 0 ? (m.more / safeUnit) * unitW : 0;
     const used = m.units * unitW + moreW;
-    if (used > trackW && moreW > 0) moreW = Math.max(10, trackW - m.units * unitW);
-    const lessW = m.less > 0 ? Math.min(unitW * 0.82, Math.max(12, (m.less / safeUnit) * unitW)) : 0;
-    return { units: m.units, unitW: unitW, moreW: moreW, lessW: lessW, more: m.more, less: m.less };
+    if (used > trackW && moreW > 0) moreW = Math.max(12, trackW - m.units * unitW);
+    const completeW = m.complete > 0 ? Math.min(unitW * 0.72, Math.max(16, (m.complete / safeUnit) * unitW)) : 0;
+    return { units: m.units, unitW: unitW, moreW: moreW, completeW: completeW, more: m.more, complete: m.complete };
   });
 }
 function paintBarTag(x, y, w, h, text, ink, outside) {
-  ctx.font = '700 12px ' + FONT;
+  ctx.font = '700 15px ' + FONT;
   ctx.textBaseline = 'middle';
   const tw = ctx.measureText(text).width;
   if (w >= tw + 8) {
@@ -3407,7 +3914,7 @@ function drawUnitBlocks(x, y, h, plan, accent, known) {
     ctx.stroke();
     if (plan.unitW > 28) {
       ctx.fillStyle = '#07111f';
-      ctx.font = '700 12px ' + FONT;
+      ctx.font = '700 14px ' + FONT;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText('1u', cursor + (plan.unitW - 4) / 2, y + h / 2);
@@ -3421,44 +3928,54 @@ function drawRowTitle(row, x, midY) {
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   if (!row.base) {
-    ctx.font = '700 13px ' + FONT;
+    ctx.font = '700 16px ' + FONT;
     ctx.fillStyle = COL.ink;
     ctx.fillText(row.label || '', x, midY);
     return;
   }
-  ctx.font = '700 11px ' + FONT;
+  ctx.font = '700 14px ' + FONT;
   ctx.fillStyle = COL.dim;
-  ctx.fillText(row.base, x, midY - 9);
-  ctx.font = '700 13px ' + FONT;
+  ctx.fillText(row.base, x, midY - 10);
+  ctx.font = '700 16px ' + FONT;
   ctx.fillStyle = row.addon ? COL.gold : COL.ink;
   const tag = row.tag || row.label || '';
   ctx.fillText(row.count ? (tag + '  ×' + row.count) : tag, x, midY + 8);
 }
+function drawGoldBlock(x, y, w, h, label) {
+  roundRect(x, y, w, h, 5);
+  const g = ctx.createLinearGradient(x, y, x, y + h);
+  g.addColorStop(0, '#ffe7a0');
+  g.addColorStop(1, '#e0a21a');
+  ctx.fillStyle = g;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+  ctx.stroke();
+  paintBarTag(x, y, w, h, label, '#2a2108', COL.gold);
+}
+
 function drawCompareRows(area, bars) {
   const known = step1Done();
   const rows = bars.rows;
-  const trackW = area.w - 260;
+  const trackW = area.w - 300;
   const plans = planRows(rows, bars.unitValue, trackW);
-  const top = area.y + 14;
-  const rowH = Math.min(52, (area.h - 42) / rows.length);
+  const top = area.y + 10;
+  const rowH = Math.min(48, (area.h - 38) / rows.length);
+  const barH = Math.max(24, Math.min(30, rowH - 12));
   rows.forEach(function (row, i) {
     const y = top + i * rowH;
-    drawRowTitle(row, area.x + 16, y + 14);
-    const trackX = area.x + 230;
+    drawRowTitle(row, area.x + 16, y + 15);
+    const trackX = area.x + 248;
     const plan = plans[i];
-    const end = drawUnitBlocks(trackX, y, 28, plan, row.accent, known);
-    if (plan.more > 0) {
-      const bw = Math.max(plan.moreW, 8);
-      roundRect(end, y, bw, 28, 5);
-      ctx.fillStyle = COL.gold;
-      ctx.fill();
-      paintBarTag(end, y, bw, 28, '+' + fmt(plan.more), '#2a2108', COL.gold);
+    const end = drawUnitBlocks(trackX, y, barH, plan, row.accent, known);
+    if (plan.complete > 0) {
+      const cw = Math.max(plan.completeW, 14);
+      drawGoldBlock(end - cw, y, cw, barH, '+' + fmt(plan.complete));
+      if (y + barH + 22 < area.y + area.h - 18) {
+        drawBracket(trackX, y + barH + 2, plan.units * plan.unitW - 4, plan.units + (plan.units === 1 ? ' unit' : ' units'));
+      }
     }
-    if (plan.less > 0) {
-      const lw = Math.max(plan.lessW, 10);
-      const hx = end - lw;
-      hatch(hx, y, lw, 28);
-      paintBarTag(hx, y, lw, 28, '−' + fmt(plan.less), '#fff4f6', COL.red);
+    if (plan.more > 0) {
+      drawGoldBlock(end, y, Math.max(plan.moreW, 12), barH, '+' + fmt(plan.more));
     }
   });
   ctx.textBaseline = 'alphabetic';
@@ -3490,176 +4007,256 @@ function drawBracket(x, y, w, label) {
   ctx.lineTo(x + w, y);
   ctx.stroke();
   ctx.fillStyle = COL.gold;
-  ctx.font = '700 12px ' + FONT;
+  ctx.font = '700 15px ' + FONT;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'alphabetic';
   ctx.fillText(label, x + w / 2, y + 20);
 }
 
+function drawValueChip(x, y, text) {
+  ctx.font = '700 16px ' + FONT;
+  const w = ctx.measureText(text).width + 18;
+  roundRect(x, y, w, 26, 8);
+  ctx.fillStyle = 'rgba(8, 16, 30, 0.92)';
+  ctx.fill();
+  ctx.strokeStyle = COL.gold;
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  ctx.fillStyle = COL.ink;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, x + w / 2, y + 13);
+  return w;
+}
+
 function drawEqualize(area, bars) {
   const known = step1Done();
-  const solved = G.surge > 0 && (G.mode === 'duel' ? G.winner >= 0 : G.step >= 2);
+  const solved = G.surge > 0 && (G.mode === 'duel' ? G.winner >= 0 : G.step >= LAST_STEP);
   const maxV = Math.max(bars.high.value, bars.low.value);
-  const trackX = area.x + 230;
-  const trackW = area.w - 280;
-  [{ item: bars.high, y: area.y + 36 }, { item: bars.low, y: area.y + 92 }].forEach(function (row) {
-    drawRowTitle(row.item, area.x + 16, row.y + 16);
-    const w = Math.max(20, trackW * (row.item.value / maxV));
-    roundRect(trackX, row.y, w, 32, 6);
-    ctx.fillStyle = hexAlpha(row.item.accent, 0.9);
-    ctx.fill();
-    ctx.fillStyle = '#07111f';
-    ctx.font = '700 13px ' + FONT;
-    ctx.textAlign = 'center';
-    ctx.fillText(fmt(row.item.value), trackX + Math.min(w - 30, w / 2), row.y + 16);
-  });
-  const highW = trackW * (bars.high.value / maxV);
-  const lowW = trackW * (bars.low.value / maxV);
+  const compact = area.h < 170;
+  const trackX = area.x + 248;
+  const trackW = area.w - 390;
+  const highW = Math.max(36, trackW * (bars.high.value / maxV));
+  const lowW = Math.max(28, trackW * (bars.low.value / maxV));
+  const highY = area.y + (compact ? 16 : 26);
+  const lowY = area.y + (compact ? 74 : 104);
+  const unit = G.puzzle ? G.puzzle.flavor.unit : '';
+
+  drawRowTitle(bars.high, area.x + 16, highY + 16);
+  roundRect(trackX, highY, lowW, 32, 6);
+  ctx.fillStyle = hexAlpha(bars.high.accent, 0.92);
+  ctx.fill();
   const gapX = trackX + lowW;
-  const gapW = Math.max(8, highW - lowW);
-  ctx.fillStyle = hexAlpha(COL.gold, 0.45);
-  ctx.fillRect(gapX, area.y + 36, gapW, 32);
-  drawBracket(gapX, area.y + 70, gapW, known ? ('gap ' + fmt(bars.diff)) : 'gap ?');
+  const gapW = Math.max(18, highW - lowW);
+  drawGoldBlock(gapX, highY, gapW, 32, known ? fmt(bars.diff) : 'gap ?');
+  const highLabel = (!known && bars.times) ? (bars.times + ' units') : (fmt(bars.high.value) + ' ' + unit);
+  const highBracket = (!known && bars.times) ? (bars.times + ' units') : fmt(bars.high.value);
+  drawValueChip(trackX + highW + 12, highY + 4, highLabel);
+  drawBracket(trackX, highY + 36, highW, highBracket);
+  if (!compact) drawBracket(gapX, highY - 16, gapW, known ? ('gap ' + fmt(bars.diff)) : 'gap ?');
+
+  drawRowTitle(bars.low, area.x + 16, lowY + 16);
+  roundRect(trackX, lowY, lowW, 32, 6);
+  ctx.fillStyle = hexAlpha(bars.low.accent, 0.92);
+  ctx.fill();
+  drawValueChip(trackX + lowW + 12, lowY + 4, fmt(bars.low.value) + ' ' + unit);
+  drawBracket(trackX, lowY + 36, lowW, fmt(bars.low.value));
+
+  ctx.strokeStyle = 'rgba(158, 220, 255, 0.35)';
+  ctx.setLineDash([4, 4]);
+  ctx.beginPath();
+  ctx.moveTo(trackX + lowW, highY);
+  ctx.lineTo(trackX + lowW, lowY + 32);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
   if (solved) {
     ctx.fillStyle = COL.green;
-    ctx.font = '700 14px ' + FONT;
+    ctx.font = '700 16px ' + FONT;
     ctx.textAlign = 'left';
-    ctx.fillText('Transfer ' + fmt(bars.half) + '  ·  both end equal', trackX, area.y + 168);
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText('Transfer ' + fmt(bars.half) + '  ·  both end at ' + fmt(bars.low.value + bars.half), trackX, area.y + area.h - 14);
   }
   ctx.textBaseline = 'alphabetic';
 }
 
 function drawTransfer(area, bars) {
   const known = step1Done();
-  const solved = G.surge > 0 && (G.mode === 'duel' ? G.winner >= 0 : G.step >= 2);
-  ctx.font = '700 12px ' + FONT;
+  const solved = G.surge > 0 && (G.mode === 'duel' ? G.winner >= 0 : G.step >= LAST_STEP);
+  const compact = area.h < 180;
+  const tight = area.h < 156;
+  ctx.font = '700 16px ' + FONT;
   ctx.fillStyle = COL.dim;
   ctx.textAlign = 'left';
-  ctx.fillText('NOW', area.x + 16, area.y + 18);
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText('NOW', area.x + 16, area.y + (compact ? 16 : 18));
   ctx.fillStyle = COL.cyan;
-  ctx.fillText('END', area.x + 16, area.y + 84);
+  ctx.fillText('END', area.x + 16, area.y + (tight ? 66 : (compact ? 70 : 80)));
   const maxNow = Math.max(bars.now[0].value, bars.now[1].value);
   bars.now.forEach(function (row, i) {
-    const y = area.y + 28 + i * 28;
-    drawRowTitle(row, area.x + 16, y + 9);
-    const w = Math.max(16, 360 * (row.value / maxNow));
-    roundRect(area.x + 250, y, w, 18, 4);
-    ctx.fillStyle = hexAlpha(row.accent, 0.75);
+    const y = area.y + (compact ? 22 : 26) + i * (tight ? 20 : (compact ? 22 : 24));
+    ctx.font = '700 16px ' + FONT;
+    ctx.fillStyle = row.addon ? COL.gold : COL.ink;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(row.tag || row.label || '', area.x + 64, y + 9);
+    const w = Math.max(16, 340 * (row.value / maxNow));
+    roundRect(area.x + 268, y, w, 18, 4);
+    ctx.fillStyle = hexAlpha(row.accent, 0.8);
     ctx.fill();
     ctx.fillStyle = COL.ink;
     ctx.textAlign = 'left';
-    ctx.fillText(fmt(row.value), area.x + 258 + w, y + 9);
+    ctx.fillText(fmt(row.value), area.x + 276 + w, y + 9);
   });
-  const endPlans = planRows(bars.end, bars.unitValue || 40, area.w - 280);
+  const endTrack = area.x + (compact ? 292 : 248);
+  const endPlans = planRows(bars.end, bars.unitValue || 40, area.w - (compact ? 340 : 300));
   bars.end.forEach(function (row, i) {
-    const y = area.y + 92 + i * 36;
-    drawRowTitle(row, area.x + 16, y + 14);
-    const plan = endPlans[i];
-    const end = drawUnitBlocks(area.x + 230, y, 28, plan, row.accent, true);
-    if (plan.more > 0) {
-      const bw = Math.max(plan.moreW, 8);
-      roundRect(end, y, bw, 28, 4);
-      ctx.fillStyle = COL.gold;
-      ctx.fill();
-      paintBarTag(end, y, bw, 28, '+' + fmt(plan.more), '#2a2108', COL.gold);
+    const y = area.y + (tight ? 72 : (compact ? 78 : 88)) + i * (tight ? 34 : (compact ? 38 : 40));
+    if (compact) {
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.font = '700 16px ' + FONT;
+      ctx.fillStyle = row.addon ? COL.gold : COL.ink;
+      const title = (row.base ? row.base + ' · ' : '') + (row.tag || row.label || '');
+      ctx.fillText(clipText(title, 264), area.x + 16, y + 12);
+    } else {
+      drawRowTitle(row, area.x + 16, y + 12);
     }
+    const plan = endPlans[i];
+    const endH = compact ? 24 : 28;
+    const end = drawUnitBlocks(endTrack, y, endH, plan, row.accent, true);
+    if (plan.more > 0) drawGoldBlock(end, y, Math.max(plan.moreW, 12), endH, '+' + fmt(plan.more));
   });
   ctx.textBaseline = 'alphabetic';
-  ctx.font = '700 13px ' + FONT;
+  ctx.font = '700 16px ' + FONT;
   ctx.fillStyle = known ? COL.gold : COL.dim;
   ctx.textAlign = 'left';
-  const footY = area.y + area.h - 14;
-  ctx.fillText(known ? ('Total stays ' + fmt(bars.total)) : 'Total stays  ?', area.x + 16, footY);
+  const footY = area.y + area.h - 10;
+  ctx.fillText(known ? ('Total stays ' + fmt(bars.total)) : 'Total stays ?', area.x + 16, footY);
   ctx.fillStyle = COL.dim;
-  const goalLines = wrap(bars.goal, solved ? area.w - 460 : area.w - 290);
-  ctx.fillText(goalLines[0] || '', area.x + 250, footY);
+  ctx.textAlign = 'right';
+  const goalLines = wrap(bars.goal, area.w - 280);
+  ctx.fillText(goalLines[0] || '', area.x + area.w - 16, footY);
   if (solved) {
     ctx.fillStyle = COL.green;
-    ctx.textAlign = 'right';
-    ctx.fillText('END locked', area.x + area.w - 16, footY);
-    ctx.textAlign = 'left';
+    ctx.fillText('END locked', area.x + area.w - 16, footY - 16);
   }
+  ctx.textAlign = 'left';
 }
 
 function drawGroup(area, bars) {
   const known = step1Done();
+  const compact = area.h < 160;
+  const blockH = compact ? 28 : 32;
   bars.groups.forEach(function (group, i) {
-    const y = area.y + 20 + i * 72;
-    drawRowTitle(group, area.x + 16, y + 16);
+    const y = area.y + (compact ? 10 : 18) + i * (compact ? 50 : 70);
+    drawRowTitle(group, area.x + 16, y + 14);
     const unitW = 36;
-    const maxShow = Math.min(group.count, 8);
+    const extraW = group.extra ? 20 : 0;
+    const maxShow = Math.min(group.count, 7);
     for (let n = 0; n < maxShow; n++) {
-      const x = area.x + 230 + n * (unitW + 6);
-      roundRect(x, y, unitW, 32, 5);
-      ctx.fillStyle = hexAlpha(group.accent, 0.9);
+      const x = area.x + 248 + n * (unitW + extraW + 8);
+      roundRect(x, y, unitW, blockH, 5);
+      ctx.fillStyle = hexAlpha(group.accent, 0.92);
       ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+      ctx.stroke();
       ctx.fillStyle = '#07111f';
-      ctx.font = '700 11px ' + FONT;
+      ctx.font = '700 14px ' + FONT;
       ctx.textAlign = 'center';
-      ctx.fillText('1u', x + unitW / 2, y + 16);
-      if (group.extra && !group.fewer) {
-        ctx.fillStyle = COL.gold;
-        ctx.fillRect(x + unitW - 8, y - 6, 10, 8);
-      }
-      if (group.extra && group.fewer) hatch(x + unitW - 12, y, 12, 32);
+      ctx.textBaseline = 'middle';
+      ctx.fillText('1u', x + unitW / 2, y + blockH / 2);
+      if (group.extra) drawGoldBlock(x + unitW, y, extraW, blockH, '+');
     }
     if (group.count > maxShow) {
       ctx.fillStyle = COL.dim;
       ctx.textAlign = 'left';
-      ctx.font = '700 12px ' + FONT;
-      ctx.fillText('+' + (group.count - maxShow), area.x + 230 + maxShow * (unitW + 6), y + 16);
+      ctx.font = '700 15px ' + FONT;
+      ctx.fillText('+' + (group.count - maxShow), area.x + 248 + maxShow * (unitW + extraW + 8), y + blockH / 2);
     }
   });
   ctx.textBaseline = 'alphabetic';
-  drawBracket(area.x + 230, area.y + area.h - 56, 36, known ? ('1u = ' + fmt(bars.unitValue)) : '1u = ?');
+  if (!compact) drawBracket(area.x + 248, area.y + area.h - 50, 36, known ? ('1u = ' + fmt(bars.unitValue)) : '1u = ?');
   ctx.fillStyle = COL.dim;
-  ctx.font = '600 13px ' + FONT;
+  ctx.font = '600 16px ' + FONT;
   ctx.textAlign = 'left';
   const lines = wrap(bars.footnote, area.w - 40);
   ctx.fillText(lines[0] || '', area.x + 16, area.y + area.h - 16);
 }
 
+function drawModelBlueprint(area) {
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = COL.cyan;
+  ctx.font = '700 22px ' + FONT;
+  const compact = area.h < 150;
+  ctx.fillText('HANGAR BLUEPRINT LOCKED', area.x + area.w / 2, area.y + (compact ? 40 : 58));
+  ctx.fillStyle = COL.dim;
+  ctx.font = '600 18px ' + FONT;
+  ctx.fillText('Four models are on the bench. Choose the drawing that matches the story.', area.x + area.w / 2, area.y + (compact ? 58 : 86));
+}
+
 function drawBars() {
-  panel(UI.barX, UI.barY, UI.barW, UI.barH, 12);
+  const box = playBox();
+  panel(box.barX, box.barY, box.barW, box.barH, 12);
   if (!G.puzzle) return;
+  const area = { x: box.barX, y: box.barY, w: box.barW, h: box.barH };
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(box.barX, box.barY, box.barW, box.barH);
+  ctx.clip();
+  if (!modelReady()) {
+    drawModelBlueprint(area);
+    ctx.restore();
+    return;
+  }
   const bars = G.puzzle.bars;
-  if (bars.mode === 'compare') drawCompareRows({ x: UI.barX, y: UI.barY, w: UI.barW, h: UI.barH }, bars);
-  else if (bars.mode === 'equalize') drawEqualize({ x: UI.barX, y: UI.barY, w: UI.barW, h: UI.barH }, bars);
-  else if (bars.mode === 'transfer') drawTransfer({ x: UI.barX, y: UI.barY, w: UI.barW, h: UI.barH }, bars);
-  else if (bars.mode === 'group') drawGroup({ x: UI.barX, y: UI.barY, w: UI.barW, h: UI.barH }, bars);
+  if (bars.mode === 'compare') drawCompareRows(area, bars);
+  else if (bars.mode === 'equalize') drawEqualize(area, bars);
+  else if (bars.mode === 'transfer') drawTransfer(area, bars);
+  else if (bars.mode === 'group') drawGroup(area, bars);
   if (bars.mode === 'compare') {
     const known = step1Done();
-    const prefix = known ? ('1u = ' + fmt(bars.unitValue) + ' ' + (G.puzzle.flavor.unit) + '. ') : '1u = ?. ';
-    ctx.font = '600 13px ' + FONT;
+    const who = bars.unitName ? (' · ' + bars.unitName) : '';
+    const prefix = known ? ('1u = ' + fmt(bars.unitValue) + ' ' + (G.puzzle.flavor.unit) + who + '. ') : ('1u = ?' + who + '. ');
+    let footSize = 16;
+    ctx.font = '600 ' + footSize + 'px ' + FONT;
+    const foot = prefix + bars.footnote;
+    while (footSize > 14 && ctx.measureText(foot).width > box.barW - 36) {
+      footSize -= 1;
+      ctx.font = '600 ' + footSize + 'px ' + FONT;
+    }
     ctx.fillStyle = known ? COL.gold : COL.dim;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
-    ctx.fillText(prefix + bars.footnote, UI.barX + 16, UI.barY + UI.barH - 14);
+    ctx.fillText(foot, box.barX + 16, box.barY + box.barH - 12);
   }
+  ctx.restore();
 }
 
 function drawTip() {
-  panel(UI.tipX, UI.tipY, UI.tipW, UI.tipH, 10);
+  const box = playBox();
+  panel(box.tipX, box.tipY, box.tipW, box.tipH, 10);
   ctx.save();
   ctx.beginPath();
-  ctx.rect(UI.tipX + 8, UI.tipY + 4, UI.tipW - 16, UI.tipH - 8);
+  ctx.rect(box.tipX + 8, box.tipY + 4, box.tipW - 16, box.tipH - 8);
   ctx.clip();
-  let size = 15;
+  let size = G.mode === 'duel' ? 17 : 19;
   ctx.font = '600 ' + size + 'px ' + FONT;
-  let lines = wrap(G.tip || '', UI.tipW - 36);
+  let lines = wrap(G.tip || '', box.tipW - 36);
   if (lines.length > 2) {
-    size = 13;
-    ctx.font = '600 13px ' + FONT;
-    lines = wrap(G.tip || '', UI.tipW - 36);
+    size = G.mode === 'duel' ? 15 : 17;
+    ctx.font = '600 ' + size + 'px ' + FONT;
+    lines = wrap(G.tip || '', box.tipW - 36);
   }
   const shown = lines.slice(0, 3);
   const lineH = size + 2;
   const block = shown.length * lineH;
-  let y = UI.tipY + (UI.tipH - block) / 2 + size - 1;
+  let y = box.tipY + (box.tipH - block) / 2 + size - 1;
   ctx.fillStyle = G.tipColor || COL.dim;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
-  shown.forEach(function (ln, i) { ctx.fillText(ln, UI.tipX + 16, y + i * lineH); });
+  shown.forEach(function (ln, i) { ctx.fillText(ln, box.tipX + 16, y + i * lineH); });
   ctx.restore();
 }
 
@@ -3673,12 +4270,310 @@ function keyLegend(index) {
   return PILOT[0].keys[index];
 }
 
+function drawModelIcon(id, x, y, w, h) {
+  const mid = y + h * 0.58;
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+  ctx.lineWidth = 1;
+  if (id === 'compare') {
+    roundRect(x + 8, mid - 22, w * 0.42, 12, 3);
+    ctx.fillStyle = '#7ee0ff';
+    ctx.fill();
+    roundRect(x + 8, mid - 4, w * 0.42, 12, 3);
+    ctx.fillStyle = '#ffd0a8';
+    ctx.fill();
+    roundRect(x + 8 + w * 0.42, mid - 4, w * 0.22, 12, 3);
+    ctx.fillStyle = COL.gold;
+    ctx.fill();
+  } else if (id === 'times') {
+    roundRect(x + 8, mid - 22, w * 0.26, 12, 3);
+    ctx.fillStyle = '#7ee0ff';
+    ctx.fill();
+    roundRect(x + 8, mid - 4, w * 0.26, 12, 3);
+    ctx.fillStyle = '#ffd0a8';
+    ctx.fill();
+    roundRect(x + 12 + w * 0.26, mid - 4, w * 0.26, 12, 3);
+    ctx.fillStyle = '#ffd0a8';
+    ctx.fill();
+    roundRect(x + 16 + w * 0.52, mid - 4, w * 0.26, 12, 3);
+    ctx.fillStyle = '#ffd0a8';
+    ctx.fill();
+  } else if (id === 'equalize') {
+    roundRect(x + 8, mid - 22, w * 0.38, 12, 3);
+    ctx.fillStyle = '#7ee0ff';
+    ctx.fill();
+    roundRect(x + 8 + w * 0.38, mid - 22, w * 0.28, 12, 3);
+    ctx.fillStyle = COL.gold;
+    ctx.fill();
+    roundRect(x + 8, mid - 4, w * 0.38, 12, 3);
+    ctx.fillStyle = '#ffd0a8';
+    ctx.fill();
+  } else if (id === 'transfer') {
+    roundRect(x + 8, mid - 24, w * 0.5, 8, 3);
+    ctx.fillStyle = '#8eb6ff';
+    ctx.fill();
+    roundRect(x + 8, mid - 12, w * 0.34, 8, 3);
+    ctx.fillStyle = '#8eb6ff';
+    ctx.fill();
+    roundRect(x + 8, mid + 4, w * 0.28, 10, 3);
+    ctx.fillStyle = '#3ee0ff';
+    ctx.fill();
+    roundRect(x + 8, mid + 16, w * 0.56, 10, 3);
+    ctx.fillStyle = '#3ee0ff';
+    ctx.fill();
+  } else {
+    for (let i = 0; i < 3; i++) {
+      roundRect(x + 10 + i * 28, mid - 20, 20, 14, 3);
+      ctx.fillStyle = '#7ee0ff';
+      ctx.fill();
+      roundRect(x + 10 + i * 28, mid + 2, 20, 14, 3);
+      ctx.fillStyle = '#ffd0a8';
+      ctx.fill();
+      roundRect(x + 30 + i * 28, mid + 2, 8, 14, 2);
+      ctx.fillStyle = COL.gold;
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+function clipText(text, maxW) {
+  const src = String(text || '');
+  if (ctx.measureText(src).width <= maxW) return src;
+  let out = src;
+  while (out.length > 1 && ctx.measureText(out + '…').width > maxW) out = out.slice(0, -1);
+  return out + '…';
+}
+
+function miniLabel(row) {
+  const tag = row.tag || row.label || '';
+  return row.count ? (tag + ' ×' + row.count) : tag;
+}
+function miniLabelLines(text, maxW) {
+  const src = String(text || '');
+  if (ctx.measureText(src).width <= maxW) return [src];
+  const words = src.split(' ');
+  if (words.length < 2) return [clipText(src, maxW)];
+  for (let i = 1; i < words.length; i++) {
+    const left = words.slice(0, i).join(' ');
+    const right = words.slice(i).join(' ');
+    if (ctx.measureText(left).width <= maxW && ctx.measureText(right).width <= maxW) return [left, right];
+  }
+  return [clipText(words[0], maxW), clipText(words.slice(1).join(' '), maxW)];
+}
+function drawMiniLabel(text, x, midY, maxW, font, color) {
+  ctx.font = '700 ' + font + 'px ' + FONT;
+  ctx.fillStyle = color;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  const lines = miniLabelLines(text, maxW);
+  if (lines.length === 1) {
+    ctx.fillText(lines[0], x, midY);
+    return;
+  }
+  const gap = font + 1;
+  ctx.fillText(lines[0], x, midY - gap / 2);
+  ctx.fillText(lines[1], x, midY + gap / 2);
+}
+
+function drawMiniGold(x, y, w, h, label) {
+  roundRect(x, y, Math.max(6, w), h, 3);
+  ctx.fillStyle = COL.gold;
+  ctx.fill();
+  if (label && w >= 18) {
+    ctx.fillStyle = '#2a2108';
+    let goldFont = 12;
+    ctx.font = '700 ' + goldFont + 'px ' + FONT;
+    while (goldFont > 10 && ctx.measureText(label).width > w - 4) {
+      goldFont -= 1;
+      ctx.font = '700 ' + goldFont + 'px ' + FONT;
+    }
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    if (ctx.measureText(label).width <= w - 2) ctx.fillText(label, x + w / 2, y + h / 2);
+  }
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+}
+
+function drawMiniCompare(bars, x, y, w, h) {
+  const rows = bars.rows || [];
+  const rowH = h / Math.max(1, rows.length);
+  const roomy = h >= 84;
+  const labelW = Math.min(roomy ? 142 : 112, w * 0.42);
+  const trackX = x + labelW;
+  const trackW = Math.max(24, w - labelW - 6);
+  const measured = rows.map(measureSegments);
+  const longest = Math.max.apply(null, measured.map(function (m) {
+    return m.units + (m.more > 0 ? 0.7 : 0) + (m.complete > 0 ? 0.45 : 0);
+  }).concat([1]));
+  const unitW = Math.max(10, Math.min(roomy ? 42 : 28, (trackW - 8) / longest));
+  const font = roomy ? 15 : 13;
+  rows.forEach(function (row, i) {
+    const top = y + i * rowH;
+    const barH = Math.max(12, Math.min(roomy ? 28 : 18, rowH - 8));
+    const barY = top + (rowH - barH) / 2;
+    drawMiniLabel(miniLabel(row), x, barY + barH / 2, labelW - 6, font, row.addon ? COL.gold : COL.ink);
+    const m = measured[i];
+    let cursor = trackX;
+    for (let u = 0; u < m.units; u++) {
+      const bw = Math.max(8, unitW - 3);
+      roundRect(cursor, barY, bw, barH, 4);
+      ctx.fillStyle = hexAlpha(row.accent || COL.cyan, 0.92);
+      ctx.fill();
+      if (bw >= 18) {
+        ctx.fillStyle = '#07111f';
+        ctx.font = '700 ' + (roomy ? 13 : 11) + 'px ' + FONT;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('1u', cursor + bw / 2, barY + barH / 2);
+      }
+      cursor += unitW;
+    }
+    if (m.complete > 0) drawMiniGold(cursor, barY, Math.max(roomy ? 28 : 18, unitW * 0.7), barH, '+' + fmt(m.complete));
+    if (m.more > 0) {
+      const moreLabel = bars.hideMore ? '+' : ('+' + fmt(m.more));
+      const moreW = Math.max(roomy ? 28 : 18, unitW * 0.85);
+      drawMiniGold(cursor, barY, moreW, barH, moreLabel);
+    }
+  });
+}
+
+function drawMiniEqualize(bars, x, y, w, h) {
+  const highVal = Math.max(1, bars.high.value || 1);
+  const lowVal = Math.max(1, bars.low.value || 1);
+  const maxV = Math.max(highVal, lowVal, 1);
+  const roomy = h >= 84;
+  const labelW = Math.min(roomy ? 128 : 100, w * 0.38);
+  const valueW = roomy ? 78 : 58;
+  const trackX = x + labelW;
+  const trackW = Math.max(28, w - labelW - valueW - 4);
+  const highW = bars.equal ? trackW * 0.78 : Math.max(22, trackW * (highVal / maxV));
+  const lowW = bars.equal ? highW : Math.max(16, trackW * (lowVal / maxV));
+  const fullGap = Math.max(14, highW - lowW);
+  const gapW = bars.equal ? 0 : (bars.halfGap ? Math.max(10, Math.round(fullGap / 2)) : fullGap);
+  const solidW = bars.equal ? highW : lowW;
+  const barH = Math.max(14, Math.min(roomy ? 28 : 18, h * 0.32));
+  const highY = y + Math.max(8, (h - barH * 2) * 0.28);
+  const lowY = y + h - barH - Math.max(8, (h - barH * 2) * 0.22);
+  const unit = G.puzzle ? G.puzzle.flavor.unit : '';
+  const font = roomy ? 15 : 13;
+  const highText = bars.times ? (bars.times + ' units') : (fmt(bars.high.value) + (roomy ? ' ' + unit : ''));
+  const lowText = fmt(bars.low.value) + (roomy ? ' ' + unit : '');
+
+  drawMiniLabel(miniLabel(bars.high), x, highY + barH / 2, labelW - 6, font, bars.high.addon ? COL.gold : COL.ink);
+  roundRect(trackX, highY, solidW, barH, 4);
+  ctx.fillStyle = hexAlpha(bars.high.accent || COL.cyan, 0.92);
+  ctx.fill();
+  if (!bars.equal) drawMiniGold(trackX + solidW, highY, gapW, barH, gapW >= 28 ? 'gap ?' : '?');
+  ctx.fillStyle = COL.dim;
+  ctx.font = '700 ' + (roomy ? 14 : 12) + 'px ' + FONT;
+  ctx.textAlign = 'left';
+  ctx.fillText(clipText(highText, valueW), trackX + solidW + gapW + 6, highY + barH / 2);
+
+  drawMiniLabel(miniLabel(bars.low), x, lowY + barH / 2, labelW - 6, font, bars.low.addon ? COL.gold : COL.ink);
+  roundRect(trackX, lowY, lowW, barH, 4);
+  ctx.fillStyle = hexAlpha(bars.low.accent || COL.gold, 0.92);
+  ctx.fill();
+  ctx.fillStyle = COL.dim;
+  ctx.font = '700 ' + (roomy ? 14 : 12) + 'px ' + FONT;
+  ctx.fillText(clipText(lowText, valueW), trackX + lowW + 6, lowY + barH / 2);
+}
+
+function drawMiniTransfer(bars, x, y, w, h) {
+  const roomy = h >= 84;
+  const labelW = Math.min(roomy ? 142 : 112, w * 0.42);
+  const trackX = x + labelW;
+  const showEnd = !bars.hideEnd;
+  const nowH = showEnd ? h * 0.4 : h * 0.72;
+  const maxNow = Math.max(bars.now[0].value || 1, bars.now[1].value || 1, 1);
+  const font = roomy ? 15 : 13;
+  ctx.font = '700 ' + (roomy ? 14 : 12) + 'px ' + FONT;
+  ctx.fillStyle = COL.dim;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText('NOW', x, y + 11);
+  bars.now.forEach(function (row, i) {
+    const slot = (nowH - 14) / 2;
+    const top = y + 14 + i * slot;
+    const barH = Math.max(10, Math.min(roomy ? 18 : 12, slot - 4));
+    drawMiniLabel(miniLabel(row), x, top + barH / 2, labelW - 6, font, row.addon ? COL.gold : COL.ink);
+    const bw = Math.max(12, (w - labelW - 42) * ((row.value || 1) / maxNow));
+    roundRect(trackX, top, bw, barH, 3);
+    ctx.fillStyle = hexAlpha(row.accent || COL.cyan, 0.88);
+    ctx.fill();
+    ctx.fillStyle = COL.ink;
+    ctx.font = '700 ' + (roomy ? 14 : 12) + 'px ' + FONT;
+    ctx.textAlign = 'left';
+    ctx.fillText(fmt(row.value), trackX + bw + 4, top + barH / 2);
+  });
+  if (!showEnd) {
+    ctx.fillStyle = COL.dim;
+    ctx.font = '700 ' + font + 'px ' + FONT;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('END bars missing', x, y + nowH + 22);
+    return;
+  }
+  ctx.font = '700 ' + (roomy ? 14 : 12) + 'px ' + FONT;
+  ctx.fillStyle = COL.cyan;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText('END', x, y + nowH + 12);
+  drawMiniCompare({ mode: 'compare', rows: bars.end }, x, y + nowH + 14, w, h - nowH - 14);
+}
+
+function drawMiniGroup(bars, x, y, w, h) {
+  const groups = bars.groups || [];
+  const rowH = h / Math.max(1, groups.length);
+  const roomy = h >= 84;
+  const labelW = Math.min(roomy ? 142 : 112, w * 0.42);
+  groups.forEach(function (group, i) {
+    const top = y + i * rowH;
+    const barH = Math.max(12, Math.min(roomy ? 28 : 18, rowH - 12));
+    drawMiniLabel(miniLabel(group), x, top + rowH / 2, labelW - 6, roomy ? 15 : 13, group.addon ? COL.gold : COL.ink);
+    const count = Math.max(1, group.count || 1);
+    const extraW = group.extra ? (roomy ? 12 : 8) : 0;
+    const gap = roomy ? 6 : 4;
+    const avail = Math.max(20, w - labelW - 4);
+    const unitW = Math.max(10, Math.min(roomy ? 28 : 20, (avail - count * (extraW + gap)) / count));
+    for (let n = 0; n < count; n++) {
+      const bx = x + labelW + n * (unitW + extraW + gap);
+      const by = top + (rowH - barH) / 2;
+      roundRect(bx, by, unitW, barH, 4);
+      ctx.fillStyle = hexAlpha(group.accent || COL.cyan, 0.92);
+      ctx.fill();
+      if (unitW >= 18) {
+        ctx.fillStyle = '#07111f';
+        ctx.font = '700 ' + (roomy ? 13 : 11) + 'px ' + FONT;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('1u', bx + unitW / 2, by + barH / 2);
+      }
+      if (group.extra) drawMiniGold(bx + unitW, by, extraW, barH, '');
+    }
+  });
+}
+
+function drawMiniModel(bars, x, y, w, h) {
+  if (!bars) return;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+  if (bars.mode === 'compare') drawMiniCompare(bars, x, y, w, h);
+  else if (bars.mode === 'equalize') drawMiniEqualize(bars, x, y, w, h);
+  else if (bars.mode === 'transfer') drawMiniTransfer(bars, x, y, w, h);
+  else if (bars.mode === 'group') drawMiniGroup(bars, x, y, w, h);
+  ctx.restore();
+}
+
 function drawCards() {
-  const steps = G.mode === 'duel' ? [1, 2] : [G.step];
+  const steps = G.mode === 'duel' ? [0, 1, 2] : [G.step];
   steps.forEach(function (step) {
     const rects = cardRects(step);
-    const options = step === 1 ? G.options1 : G.options2;
-    const revealCorrect = (G.mode !== 'duel' && ((step === 1 && G.after === 'step2') || (step === 2 && G.surge > 0)))
+    const options = currentOptions(step);
+    const revealCorrect = (G.mode !== 'duel' && ((step === 0 && G.after === 'helper') || (step === 1 && G.after === 'step2') || (step === 2 && G.surge > 0)))
       || (G.mode === 'duel' && G.winner >= 0 && step === 2);
     rects.forEach(function (r, i) {
       const opt = options[i];
@@ -3723,30 +4618,46 @@ function drawCards() {
             ctx.strokeRect(r.x + 3 + p, r.y + 3 + p, r.w - 6 - p * 2, r.h - 6 - p * 2);
           }
         });
-        ctx.font = '700 11px ' + FONT;
+        ctx.font = '700 14px ' + FONT;
         ctx.fillStyle = COL.dim;
         ctx.textAlign = 'left';
-        ctx.fillText(step === 1 ? 'STEP 1' : 'STEP 2', r.x + 12, r.y + 16);
+        if (step !== 0) ctx.fillText(step === 1 ? 'HELPER' : 'MISSION', r.x + 12, r.y + 18);
+      }
+      if (step === 0) {
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = '700 18px ' + FONT;
+        ctx.fillStyle = COL.gold;
+        ctx.fillText(opt.label || 'MODEL', r.x + r.w / 2, r.y + (G.mode === 'duel' ? 16 : 24));
+        const modelTop = r.y + (G.mode === 'duel' ? 26 : 40);
+        const modelH = r.h - (G.mode === 'duel' ? 44 : 68);
+        drawMiniModel(opt.bars, r.x + 10, modelTop, r.w - 20, modelH);
+        ctx.font = '700 16px ' + FONT;
+        ctx.fillStyle = COL.dim;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(keyLegend(i), r.x + r.w / 2, r.y + r.h - (G.mode === 'duel' ? 12 : 20));
+        return;
       }
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       const num = fmt(opt.value);
       const cx = r.x + r.w / 2;
-      const cy = r.y + r.h * (G.mode === 'duel' ? 0.48 : 0.46);
+      const cy = r.y + r.h * (G.mode === 'duel' ? 0.42 : 0.46);
       ctx.beginPath();
-      ctx.arc(cx, cy, G.mode === 'duel' ? 20 : 34, 0, Math.PI * 2);
+      ctx.arc(cx, cy, G.mode === 'duel' ? 18 : 34, 0, Math.PI * 2);
       ctx.strokeStyle = hexAlpha(COL.gold, hovered || selectedSolo ? 0.85 : 0.4);
       ctx.lineWidth = 1.5;
       ctx.stroke();
-      ctx.font = '700 ' + (num.length > 5 ? 28 : (G.mode === 'duel' ? 32 : 46)) + 'px ' + FONT;
+      ctx.font = '700 ' + (num.length > 5 ? 26 : (G.mode === 'duel' ? 28 : 46)) + 'px ' + FONT;
       ctx.fillStyle = COL.ink;
       ctx.fillText(num, cx, cy);
-      ctx.font = '700 13px ' + FONT;
+      ctx.font = '700 16px ' + FONT;
       ctx.fillStyle = COL.gold;
-      ctx.fillText(G.puzzle ? G.puzzle.flavor.unit : '', r.x + r.w / 2, r.y + r.h * (G.mode === 'duel' ? 0.72 : 0.66));
-      ctx.font = '700 13px ' + FONT;
+      ctx.fillText(G.puzzle ? G.puzzle.flavor.unit : '', r.x + r.w / 2, r.y + r.h - (G.mode === 'duel' ? 26 : r.h * 0.34));
+      ctx.font = '700 15px ' + FONT;
       ctx.fillStyle = COL.dim;
-      ctx.fillText(keyLegend(i), r.x + r.w / 2, r.y + r.h - (G.mode === 'duel' ? 14 : 22));
+      ctx.fillText(keyLegend(i), r.x + r.w / 2, r.y + r.h - (G.mode === 'duel' ? 10 : 22));
     });
   });
   ctx.textBaseline = 'alphabetic';
@@ -3781,14 +4692,14 @@ function drawTitle() {
   drawHUD();
   ctx.textAlign = 'center';
   ctx.fillStyle = COL.cyan;
-  ctx.font = '700 13px ' + FONT;
+  ctx.font = '700 16px ' + FONT;
   ctx.fillText('SINGAPORE PRIMARY 3–4  ·  COMPARISON BAR MODELS', VW / 2, 70);
   ctx.fillStyle = COL.ink;
   ctx.font = '700 46px ' + FONT;
   ctx.fillText('POWER-CORE FORGE', VW / 2, 112);
   ctx.fillStyle = COL.gold;
-  ctx.font = '700 16px ' + FONT;
-  ctx.fillText('Solve the bar. Charge the core.', VW / 2, 138);
+  ctx.font = '700 20px ' + FONT;
+  ctx.fillText('Choose the correct model. Solve the bar. Charge the core.', VW / 2, 138);
   const showcase = [
     { kind: 'jet', accent: '#d7b4ff', name: 'Valkyrie' },
     { kind: 'tank', accent: '#ffb020', name: 'Titan' },
@@ -3797,10 +4708,10 @@ function drawTitle() {
   ];
   showcase.forEach(function (m, i) {
     const x = 250 + i * 220;
-    drawMachine(m.kind, x, 172, 0.48, m.accent, false);
+    drawMachine(m.kind, x, 176, 0.62, m.accent, false);
   });
 
-  ctx.font = '700 12px ' + FONT;
+  ctx.font = '700 15px ' + FONT;
   ctx.fillStyle = COL.dim;
   ctx.textAlign = 'left';
   ctx.fillText('PILOTS', 78, 238);
@@ -3841,10 +4752,10 @@ function drawTitle() {
       ctx.fillStyle = COL.ink;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.font = '700 ' + (item.type === 'start' ? 22 : 16) + 'px ' + FONT;
+      ctx.font = '700 ' + (item.type === 'start' ? 24 : 18) + 'px ' + FONT;
       ctx.fillText(label, cell.rect.x + cell.rect.w / 2, cell.rect.y + (sub ? 22 : cell.rect.h / 2));
       if (sub) {
-        ctx.font = '600 12px ' + FONT;
+        ctx.font = '600 15px ' + FONT;
         ctx.fillStyle = COL.gold;
         ctx.fillText(sub, cell.rect.x + cell.rect.w / 2, cell.rect.y + 44);
       }
@@ -3855,16 +4766,16 @@ function drawTitle() {
   const info = DIFFS.filter(function (d) { return d.id === G.difficulty; })[0];
   ctx.textBaseline = 'alphabetic';
   ctx.textAlign = 'center';
-  ctx.font = '600 15px ' + FONT;
+  ctx.font = '600 18px ' + FONT;
   ctx.fillStyle = '#d5e4f4';
   ctx.fillText(info.blurb, VW / 2, 470);
-  ctx.font = '600 14px ' + FONT;
+  ctx.font = '600 17px ' + FONT;
   ctx.fillStyle = COL.gold;
   const noteLines = wrap(G.note, 900);
   ctx.fillText(noteLines[0] || '', VW / 2, 574);
 
   ctx.textAlign = 'left';
-  ctx.font = '600 14px ' + FONT;
+  ctx.font = '600 16px ' + FONT;
   ctx.fillStyle = COL.dim;
   const colX = [80, 500, 900];
   const blocks = [
@@ -3874,21 +4785,21 @@ function drawTitle() {
   ];
   blocks.forEach(function (lines, i) {
     ctx.fillStyle = PILOT[i].color;
-    ctx.font = '700 14px ' + FONT;
+    ctx.font = '700 16px ' + FONT;
     ctx.fillText(lines[0], colX[i], 630);
     ctx.fillStyle = COL.dim;
-    ctx.font = '600 13px ' + FONT;
+    ctx.font = '600 15px ' + FONT;
     ctx.fillText(lines[1], colX[i], 652);
     ctx.fillText(lines[2], colX[i], 672);
   });
   ctx.textAlign = 'center';
   ctx.fillStyle = '#c5d7ea';
-  ctx.font = '600 14px ' + FONT;
-  ctx.fillText('Co-op shows one team score. Pilots rotate Step 1 and Step 2. Duel: first to lock both steps wins the star. M mutes.', VW / 2, 720);
+  ctx.font = '600 16px ' + FONT;
+  ctx.fillText('Co-op shows one team score. Pilots rotate model, helper, and mission. Duel: first through all three wins the star. M mutes.', VW / 2, 720);
   ctx.fillStyle = COL.gold;
   ctx.fillText('Best solo ' + fmt(G.bestSolo) + '    ·    Best team ' + fmt(G.bestCoop), VW / 2, 752);
   ctx.fillStyle = COL.dim;
-  ctx.font = '600 12px ' + FONT;
+  ctx.font = '600 15px ' + FONT;
   ctx.fillText('8BitDo pads: set XInput so the bottom button is A. Wrong cards cost a Core Shield, or 1 Lane Life in a duel.', VW / 2, 778);
 }
 
@@ -3925,7 +4836,7 @@ function drawResults() {
   const accuracy = attempts ? Math.round(100 * stats.correct / attempts) : 0;
   ctx.textAlign = 'center';
   ctx.fillStyle = COL.cyan;
-  ctx.font = '700 14px ' + FONT;
+  ctx.font = '700 18px ' + FONT;
   ctx.fillText(stats.reason ? stats.reason.toUpperCase() : 'FORGE STABLE', VW / 2, 120);
   ctx.fillStyle = COL.ink;
   ctx.font = '700 48px ' + FONT;
@@ -3954,7 +4865,7 @@ function drawResults() {
       ctx.fillText('Squadron  ' + names.join('   '), VW / 2, 280);
     }
   }
-  ctx.font = '600 18px ' + FONT;
+  ctx.font = '600 20px ' + FONT;
   ctx.fillStyle = '#d5e4f4';
   ctx.fillText('Accuracy ' + accuracy + '%    ·    ' + stats.correct + ' locks    ·    ' + stats.wrong + ' overloads', VW / 2, G.mode === 'duel' ? 480 : 340);
   ctx.fillText('Reached round ' + stats.round + ' of ' + ROUNDS + (G.difficulty === 'extreme' ? '    ·    best combo ×' + (stats.combo >= 2 ? 3 : stats.combo === 1 ? 2 : 1) : ''), VW / 2, G.mode === 'duel' ? 514 : 374);
@@ -3970,13 +4881,13 @@ function drawResults() {
     ctx.strokeStyle = b.id === 'again' ? COL.cyan : COL.line;
     ctx.stroke();
     ctx.fillStyle = COL.ink;
-    ctx.font = '700 18px ' + FONT;
+    ctx.font = '700 20px ' + FONT;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(b.id === 'again' ? 'FORGE AGAIN' : 'TITLE SCREEN', b.rect.x + b.rect.w / 2, b.rect.y + b.rect.h / 2);
   });
   ctx.textBaseline = 'alphabetic';
-  ctx.font = '600 14px ' + FONT;
+  ctx.font = '600 16px ' + FONT;
   ctx.fillStyle = COL.dim;
   ctx.fillText('Enter forges again. Escape returns to the title.', VW / 2, 700);
 }
@@ -4074,6 +4985,9 @@ window.__PCF = {
   createPuzzle: createPuzzle,
   invariantError: invariantError,
   buildOptions: buildOptions,
+  buildModelOptions: buildModelOptions,
+  modelDistractors: modelDistractors,
+  modelSignature: modelSignature,
   compose: compose,
   rollRaw: rollRaw
 };
