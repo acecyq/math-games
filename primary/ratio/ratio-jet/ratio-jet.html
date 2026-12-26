@@ -163,6 +163,13 @@
       background: rgba(6, 16, 28, 0.45);
       padding: 8px;
     }
+    .boards.coop .pilot-card.waiting {
+      border-style: dashed;
+      background: rgba(6, 16, 28, 0.72);
+    }
+    .pilot-card .revive {
+      color: var(--mint);
+    }
     .who-line {
       display: flex;
       justify-content: space-between;
@@ -916,6 +923,11 @@
       for (var i = 0; i < notes.length; i++) this.tone(notes[i], 0.22, 'square', 0.08, i * 0.14);
       this.tone(1318, 0.45, 'triangle', 0.07, 0.55);
     },
+    revive: function () {
+      this.tone(392, 0.1, 'triangle', 0.06);
+      this.tone(523, 0.12, 'square', 0.06, 0.08);
+      this.tone(784, 0.18, 'triangle', 0.07, 0.18);
+    },
     startMusic: function () {
       this.stopMusic();
       if (this.muted) return;
@@ -1003,6 +1015,7 @@
   ];
   var PAD = { A: 0, B: 1, X: 3, Y: 4, RB: 7, UP: 12, DOWN: 13, LEFT: 14, RIGHT: 15 };
   var AXIS_DEAD = 0.55;
+  var REVIVE_CD = 8;
 
   var canvas = document.getElementById('game');
   var ctx = canvas.getContext('2d');
@@ -1110,7 +1123,7 @@
       tip: '', tipUntil: 0, reveal: -1, picked: -1,
       flyX: 0.1 + (slot || 0) * 0.03, flyY: 0.38 + (slot || 0) * 0.2, bank: 0, fall: 0,
       kX: 0.78, kY: 0.5, kDir: -1, kPhase: Math.random() * 6,
-      hull: 3, invuln: 2.2, jetFlash: 0,
+      hull: 3, invuln: 2.2, jetFlash: 0, reviveCd: 0,
       windup: 0, aimAng: Math.PI, aimFan: [0], attackCd: 1.35, aimTarget: 0
     };
   }
@@ -1153,7 +1166,9 @@
         '<div>• One shared kaiju. Every pilot flies and answers at the same time</div>' +
         '<div>• Each pilot uses their own 8BitDo: stick flies, <strong>Y X B A</strong> answer</div>' +
         '<div>• Keyboard backup: <strong>P1</strong> arrows · <strong>P2</strong> Z S F X · <strong>P3</strong> J K L M</div>' +
-        '<div>• A hit costs a life. A correct shot restores one life, up to 3. If every jet goes down, the mission ends</div>';
+        '<div>• A hit costs a life. A correct shot restores one life, up to 3</div>' +
+        '<div>• If a jet goes down while another pilot is still flying, it revives after 8 seconds with 2 lives</div>' +
+        '<div>• If every jet goes down, the mission ends</div>';
     }
     return common +
       '<div>• The kaiju aims, then fires. Move off the dashed line</div>' +
@@ -1263,11 +1278,15 @@
       var card = document.createElement('div');
       card.className = 'pilot-card';
       if (multiplayer()) card.style.borderColor = pilot.color;
+      var reviveWait = ace.ko && ace.reviveCd > 0 && state.mode === 'coop' && livingPilots().length;
+      if (reviveWait) card.classList.add('waiting');
       var who = document.createElement('div');
       who.className = 'who-line';
       var spec = KAIJU[bossAce().species];
       if (multiplayer()) {
-        who.innerHTML = '<span style="color:' + pilot.color + '">' + pilot.short + ' ' + pilot.name + (ace.ko ? ' · DOWN' : '') + '</span><span>' + pilot.keysHint() + ' · COMBO ×' + ace.combo + '</span>';
+        var downLabel = '';
+        if (ace.ko) downLabel = reviveWait ? (' · <span class="revive">REVIVE ' + Math.ceil(ace.reviveCd) + 's</span>') : ' · DOWN';
+        who.innerHTML = '<span style="color:' + pilot.color + '">' + pilot.short + ' ' + pilot.name + downLabel + '</span><span>' + pilot.keysHint() + ' · COMBO ×' + ace.combo + '</span>';
       } else {
         who.innerHTML = '<span style="color:' + spec.color + '">Target · ' + spec.title + '</span><span>' + pilot.keysHint() + '</span>';
       }
@@ -1282,7 +1301,8 @@
       card.appendChild(prompt);
       var tip = document.createElement('div');
       tip.className = 'tip';
-      tip.textContent = (ace.tip && performance.now() < ace.tipUntil) ? ace.tip : '';
+      if (reviveWait) tip.textContent = 'Jet down. Back in ' + Math.ceil(ace.reviveCd) + 's.';
+      else tip.textContent = (ace.tip && performance.now() < ace.tipUntil) ? ace.tip : '';
       card.appendChild(tip);
       var choices = document.createElement('div');
       choices.className = 'choices';
@@ -1513,9 +1533,14 @@
       var ace = state.aces[i];
       if (!ace) continue;
       if (ace.ko) {
-        ace.fall = (ace.fall || 0) + dt;
-        ace.flyY = Math.min(1.45, ace.flyY + dt * 0.62);
-        ace.bank += dt * 5.4;
+        if (state.mode === 'coop' && ace.reviveCd > 0 && livingPilots().length) {
+          ace.fall = (ace.fall || 0) + dt * 0.55;
+          ace.bank += (0.18 - ace.bank) * Math.min(1, dt * 3);
+        } else {
+          ace.fall = (ace.fall || 0) + dt;
+          ace.flyY = Math.min(1.45, ace.flyY + dt * 0.62);
+          ace.bank += dt * 5.4;
+        }
         continue;
       }
       if (state.pointerLane === i && state.pointer) {
@@ -1679,6 +1704,64 @@
     }
     return live;
   }
+  function reviveBoardSig() {
+    var sig = '';
+    for (var i = 0; i < jetCount(); i++) {
+      var ace = state.aces[i];
+      sig += (ace && ace.ko ? Math.ceil(ace.reviveCd || 0) : '-') + ',';
+    }
+    return sig;
+  }
+  function canCoopRevive() {
+    return state.mode === 'coop' && state.phase === 'play' && livingPilots().length > 0;
+  }
+  function reviveJet(playerIndex) {
+    var ace = state.aces[playerIndex];
+    if (!ace || !ace.ko || !canCoopRevive()) return;
+    ace.ko = false;
+    ace.reviveCd = 0;
+    ace.fall = 0;
+    ace.bank = 0;
+    ace.hull = 2;
+    ace.invuln = 2.2;
+    ace.jetFlash = 0;
+    ace.combo = 1;
+    ace.charge = 0;
+    ace.shield = 0;
+    ace.flyX = 0.12 + playerIndex * 0.04;
+    ace.flyY = clamp(0.28 + playerIndex * 0.22, 0.18, 0.82);
+    var pos = jetCenter(playerIndex);
+    if (pos) {
+      spawnHitParticles(pos.x, pos.y, PILOTS[playerIndex].color, 18, 0);
+      spawnFloater(pos.x, pos.y - 36, 'BACK', '#5dffb0');
+    }
+    AudioFX.revive();
+    dealQuestion(playerIndex);
+    updateHUD();
+    renderBoards();
+  }
+  function updateRevives(dt) {
+    if (!canCoopRevive()) {
+      if (state.mode === 'coop' && !livingPilots().length) {
+        for (var i = 0; i < jetCount(); i++) {
+          if (state.aces[i]) state.aces[i].reviveCd = 0;
+        }
+      }
+      return;
+    }
+    var changed = false;
+    var before = reviveBoardSig();
+    for (var p = 0; p < jetCount(); p++) {
+      var ace = state.aces[p];
+      if (!ace || !ace.ko || ace.reviveCd <= 0) continue;
+      ace.reviveCd = Math.max(0, ace.reviveCd - dt);
+      if (ace.reviveCd <= 0) {
+        reviveJet(p);
+        changed = true;
+      }
+    }
+    if (!changed && reviveBoardSig() !== before) renderBoards();
+  }
   function crashJet(playerIndex, fromContact) {
     var ace = state.aces[playerIndex];
     var id = state.matchId;
@@ -1688,8 +1771,7 @@
     ace.fall = 0;
     ace.combo = 1;
     ace.resolved = true;
-    ace.tip = fromContact ? 'Clipped the kaiju. Jet down.' : 'Direct hit. Jet down.';
-    ace.tipUntil = performance.now() + 1600;
+    ace.reviveCd = 0;
     var pos = jetCenter(playerIndex);
     if (pos) {
       spawnHitParticles(pos.x, pos.y, '#ff5d6c', 22, 0);
@@ -1698,6 +1780,16 @@
     state.shake = Math.max(state.shake, 12);
     AudioFX.wrong();
     var live = livingPilots();
+    if (state.mode === 'coop' && live.length) {
+      ace.reviveCd = REVIVE_CD;
+      ace.tip = fromContact
+        ? 'Clipped the kaiju. Reviving in ' + REVIVE_CD + 's.'
+        : 'Direct hit. Reviving in ' + REVIVE_CD + 's.';
+      ace.tipUntil = performance.now() + 2200;
+    } else {
+      ace.tip = fromContact ? 'Clipped the kaiju. Jet down.' : 'Direct hit. Jet down.';
+      ace.tipUntil = performance.now() + 1600;
+    }
     if (state.mode === 'duel' && live.length === 1) {
       state.phase = 'ending';
       state.winner = live[0];
@@ -2786,6 +2878,13 @@
           ctx.fillText(PILOTS[j].short, jet.x, jet.y - 58 * box.scale);
           ctx.textAlign = 'left';
         }
+        if (state.mode === 'coop' && pilotAce.ko && pilotAce.reviveCd > 0 && livingPilots().length) {
+          ctx.font = '800 13px Orbitron, sans-serif';
+          ctx.fillStyle = '#5dffb0';
+          ctx.textAlign = 'center';
+          ctx.fillText('REVIVE ' + Math.ceil(pilotAce.reviveCd) + 's', jet.x, jet.y + 46 * box.scale);
+          ctx.textAlign = 'left';
+        }
       }
       drawLaneFx(0);
       ctx.restore();
@@ -2933,6 +3032,7 @@
       pollGamepad();
       updateFlight(dt);
       checkKaijuContact();
+      updateRevives(dt);
       updateAttacks(dt);
     } else if (state.phase === 'start') {
       state.showcaseT += dt;
