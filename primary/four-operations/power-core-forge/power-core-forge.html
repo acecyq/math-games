@@ -52,11 +52,11 @@ const LOGO = new Image();
 LOGO.src = (document.getElementById('logo') || {}).href || '';
 const UI = {
   hud: 52,
-  bannerX: 16, bannerY: 54, bannerW: 1248, bannerH: 186,
-  mechY: 242, mechH: 100,
-  barX: 16, barY: 352, barW: 1248, barH: 160,
-  tipX: 16, tipY: 516, tipW: 1248, tipH: 48,
-  soloY: 568, soloH: 216,
+  bannerX: 16, bannerY: 54, bannerW: 1248, bannerH: 150,
+  mechY: 212, mechH: 100,
+  barX: 16, barY: 320, barW: 1248, barH: 156,
+  tipX: 16, tipY: 482, tipW: 1248, tipH: 76,
+  soloY: 564, soloH: 220,
   duelY0: 508, duelY1: 604, duelY2: 700, duelH: 90
 };
 const TIMER = { easy: 108, medium: 86, hard: 68, extreme: 46 };
@@ -64,6 +64,7 @@ const LAST_STEP = 2;
 const ROUNDS = 8;
 const BEST_SOLO = 'pcf-best-solo';
 const BEST_COOP = 'pcf-best-coop';
+const TIMER_PREF = 'pcf-timer';
 
 const COL = {
   ink: '#eef6ff',
@@ -202,6 +203,7 @@ const G = {
   mode: 'solo',
   difficulty: 'easy',
   muted: false,
+  timerEnabled: readTimerPref(),
   bestSolo: readBest(BEST_SOLO),
   bestCoop: readBest(BEST_COOP),
   history: [],
@@ -256,6 +258,10 @@ function readBest(key) {
 function writeBest(key, value) {
   try { window.localStorage.setItem(key, String(value)); }
   catch (e) { /* private mode */ }
+}
+function readTimerPref() {
+  try { return window.localStorage.getItem(TIMER_PREF) !== 'off'; }
+  catch (e) { return true; }
 }
 
 function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
@@ -1081,7 +1087,7 @@ function rollTimes() {
     const machines = pickMachines(three ? 3 : 2);
     const mults = three ? [1, k, k] : [1, k];
     const extraIndex = three ? 2 : 1;
-    const givenLast = !three && Math.random() < 0.48;
+    const givenLast = Math.random() < (three ? 0.3 : 0.48);
     const sumMult = mults.reduce(function (a, b) { return a + b; }, 0);
     const divisor = givenLast ? k : sumMult;
     const scale = flavor.id === 'mw' ? pick([5, 10]) : (flavor.id === 'cells' ? pick([1, 2]) : 1);
@@ -1108,7 +1114,10 @@ function rollTimes() {
     if (fewer && unit - trapDelta <= 0) continue;
     let ask = 'machine';
     let askIndex = extraIndex;
-    if (givenLast) ask = 'total';
+    if (givenLast && three) {
+      askIndex = 1;
+      if (Math.random() < 0.3) ask = 'total';
+    } else if (givenLast) ask = Math.random() < 0.5 ? 'total' : 'copies';
     else if (three && Math.random() < 0.5) askIndex = 1;
     if (ask === 'machine' && values[askIndex] === unit) askIndex = extraIndex;
     if (ask === 'machine' && values[askIndex] === unit) continue;
@@ -1127,6 +1136,32 @@ function rollTimes() {
 
 const STAGE_KINDS = ['gapfixed', 'timesfixed', 'flipfixed', 'equalstart', 'equalend', 'equalgive', 'samechange'];
 function isStage(raw) { return !!raw && STAGE_KINDS.indexOf(raw.kind) >= 0; }
+function splitModel(puzzle) {
+  return !!(puzzle && puzzle.bars && (puzzle.bars.mode === 'stage' || puzzle.bars.mode === 'transfer'));
+}
+function phaseOf(step, puzzle) {
+  puzzle = puzzle || G.puzzle;
+  if (!splitModel(puzzle)) {
+    if (step <= 0) return 'model';
+    if (step === 1) return 'helper';
+    return 'mission';
+  }
+  if (step <= 0) return 'before';
+  if (step === 1) return 'after';
+  if (step === 2) return 'helper';
+  return 'mission';
+}
+function helperStep(puzzle) { return splitModel(puzzle || G.puzzle) ? 2 : 1; }
+function missionStep(puzzle) { return splitModel(puzzle || G.puzzle) ? 3 : 2; }
+function stepCount(puzzle) { return missionStep(puzzle) + 1; }
+function isModelStep(step, puzzle) {
+  const phase = phaseOf(step, puzzle);
+  return phase === 'model' || phase === 'before' || phase === 'after';
+}
+function phaseWord(puzzle, phase) {
+  if (puzzle && puzzle.bars && puzzle.bars.mode === 'transfer') return phase === 'before' ? 'NOW' : 'END';
+  return phase === 'before' ? 'AT FIRST' : 'IN THE END';
+}
 function lcm(a, b) { return a / gcd(a, b) * b; }
 function divOk(a, b) { return b > 0 && a > 0 && a % b === 0 ? a / b : 0; }
 
@@ -1229,11 +1264,18 @@ function rollEqualGive(ks) {
 }
 
 function rollSameChange() {
-  const raw = stageBase('samechange');
-  raw.m = pick([3, 4, 5, 6]);
-  raw.p = stageUnit(raw.flavor);
-  raw.ask = pick(['added', 'added', 'bigEnd']);
-  return raw;
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const raw = stageBase('samechange');
+    const pair = pick([[3, 2], [4, 2], [5, 2], [6, 2], [4, 3], [5, 3], [7, 3], [5, 4], [7, 4]]);
+    raw.m = pair[0];
+    raw.k = pair[1];
+    raw.p = stageUnit(raw.flavor);
+    if (((raw.m - 1) * raw.p) % (raw.k - 1) !== 0) continue;
+    const add = (raw.m - raw.k) * raw.p / (raw.k - 1);
+    raw.ask = add === raw.p ? 'bigEnd' : pick(['added', 'added', 'bigEnd']);
+    return raw;
+  }
+  return null;
 }
 
 function rollStage(level) {
@@ -1691,8 +1733,14 @@ function composeTimes(raw) {
     answer2 = sum;
     badge = 'FIND TOTAL POWER';
     subtitle2 = 'Enter the total of every machine.';
-    coach2 = 'Add every machine: ' + values.map(fmt).join(' + ') + ' = ' + fmt(sum) + ' ' + f.unit + '.';
+    coach2 = sumSentence(values, f.unit);
     glow = names.map(function (_, i) { return i; });
+  } else if (raw.ask === 'copies') {
+    answer2 = raw.k * raw.unit;
+    badge = 'FIND TOTAL POWER';
+    subtitle2 = 'Enter the total of ' + copyLabel(raw.k, raw.machines[0]) + '.';
+    coach2 = copyLabel(raw.k, raw.machines[0]) + ' = ' + raw.k + ' × ' + fmt(raw.unit) + ' = ' + fmt(answer2) + ' ' + f.unit + '.';
+    glow = [0];
   } else if (raw.ask === 'pair') {
     answer2 = values[0] + values[1];
     badge = 'FIND TOTAL POWER';
@@ -1712,6 +1760,7 @@ function composeTimes(raw) {
   if (raw.given === 'last') points.push(factLine(amountLine(f, raw.machines[raw.extraIndex], values[raw.extraIndex])));
   else points.push(factLine(totalLine(f, sum)));
   if (raw.ask === 'total') points.push(askLine(findTotalLine(f)));
+  else if (raw.ask === 'copies') points.push(askLine(findTotalLine(f, copyLabel(raw.k, raw.machines[0]))));
   else if (raw.ask === 'pair') points.push(askLine(findTotalLine(f, names[0] + ' and ' + names[1])));
   else points.push(askLine(findLine(f, names[raw.askIndex])));
   const directive = joinPoints(points);
@@ -1733,6 +1782,10 @@ function composeTimes(raw) {
   const traps2 = [
     unitTrap(raw.unit, baseName, f, missionLine)
   ];
+  if (raw.ask === 'copies') {
+    traps2.push(trap(values[raw.extraIndex], 'That is ' + host + ', which has the ' + (raw.fewer ? 'fewer' : 'extra') + ' block. Plain copies have no add-on block.'));
+    traps2.push(trap(sum, fmt(sum) + ' is both machines together. The mission asks for ' + copyLabel(raw.k, raw.machines[0]) + '.'));
+  }
   if (raw.ask === 'pair') traps2.push(trap(sum, fmt(sum) + ' is the total of all the machines. The mission asks only for ' + names[0] + ' and ' + names[1] + '.'));
   if (raw.ask === 'total') traps2.push(trap(values[raw.extraIndex], 'That is only ' + host + '. Add every machine to get the total.'));
   if (raw.ask === 'machine') {
@@ -2271,8 +2324,9 @@ function stageValues(raw) {
   if (raw.kind === 'samechange') {
     const p = raw.p;
     const gap = (raw.m - 1) * p;
-    const add = (raw.m - 2) * p;
-    return { step1: gap, step2: raw.ask === 'added' ? add : 2 * gap, unit: p, T: (raw.m + 1) * p, gap: gap, add: add, nums: [p, gap, add] };
+    const bEnd = gap / (k - 1);
+    const add = bEnd - p;
+    return { step1: gap, step2: raw.ask === 'added' ? add : k * bEnd, unit: p, T: (raw.m + 1) * p, gap: gap, bEnd: bEnd, add: add, nums: [p, gap, add, bEnd] };
   }
   return null;
 }
@@ -2801,11 +2855,15 @@ function specEqualGive(st) {
 
 function specSameChange(st) {
   const raw = st.raw, v = st.v, f = st.f, An = st.An, Bn = st.Bn, bi = st.bi;
-  const m = raw.m, p = raw.p, T = v.T, gap = v.gap, add = v.add;
+  const m = raw.m, k = raw.k, p = raw.p, T = v.T, gap = v.gap, add = v.add, bEnd = v.bEnd;
+  const endWord = k === 2 ? 'twice' : k + ' times';
+  const bEndStep = 'In the end ' + An + ' is ' + endWord + ' ' + Bn + (k === 2
+    ? ', so ' + Bn + ' = the gap = ' + fmt(gap) + '.'
+    : '. The gap is ' + unitsWord(k - 1) + ' of the new ' + Bn + ', so ' + Bn + ' = ' + fmt(gap) + ' ÷ ' + (k - 1) + ' = ' + fmt(bEnd) + '.');
   const points = [
     factLine('At first — ' + endMultipleClause(An, Bn, f, m) + '. Total: ' + fmt(T) + ' ' + f.unit),
     factLine('Then — ' + bothGainText(f)),
-    factLine('In the end — ' + endMultipleClause(An, Bn, f, 2)),
+    factLine('In the end — ' + endMultipleClause(An, Bn, f, k)),
     askLine(raw.ask === 'added' ? gainAskLine(f) : stageFind(f, An, 'in the end'))
   ];
   const coach1 = 'At first: ' + m + ' + 1 = ' + unitsWord(m + 1) + ' = ' + fmt(T) + '. ' + fmt(T) + ' ÷ ' + (m + 1) + ' = ' + fmt(p) + '. Gap = ' + (m - 1) + ' × ' + fmt(p) + ' = ' + fmt(gap) + '. Adding the same to both keeps this gap.';
@@ -2818,20 +2876,21 @@ function specSameChange(st) {
   let step2;
   let glow;
   if (raw.ask === 'added') {
-    const coach2 = 'In the end ' + An + ' is twice ' + Bn + ', so ' + Bn + ' = the gap = ' + fmt(gap) + '. ' + Bn + ' gained ' + fmt(gap) + ' − ' + fmt(p) + ' = ' + fmt(add) + ' ' + f.unit + '.';
+    const coach2 = bEndStep + ' ' + Bn + ' gained ' + fmt(bEnd) + ' − ' + fmt(p) + ' = ' + fmt(add) + ' ' + f.unit + '.';
     step2 = stageStep('FIND POWER ADDED', 'Enter the amount each machine gains.', add, coach2, [
-      trap(gap, 'That is ' + Bn + ' in the end. Take away its ' + fmt(p) + ' at first.'),
+      trap(bEnd, 'That is ' + Bn + ' in the end. Take away its ' + fmt(p) + ' at first.'),
+      maybeTrap(bEnd !== gap, gap, 'That is the gap. In the end it is ' + unitsWord(k - 1) + ' of ' + Bn + '.'),
       trap(p, 'That is ' + Bn + ' at first, not the amount gained.'),
-      trap(2 * gap, 'That is ' + An + ' in the end.')
-    ], 'The smaller machine ends equal to the gap. Subtract what it had at first.');
+      trap(k * bEnd, 'That is ' + An + ' in the end.')
+    ], 'Use the gap to find the smaller machine in the end. Subtract what it had at first.');
     glow = [0, 1];
   } else {
-    const coach2 = 'In the end ' + Bn + ' = the gap = ' + fmt(gap) + ', and ' + An + ' = 2 × ' + fmt(gap) + ' = ' + fmt(2 * gap) + ' ' + f.unit + '.';
-    step2 = stageStep('FIND MACHINE POWER', 'Enter the ' + f.noun + ' of ' + An + ' in the end.', 2 * gap, coach2, [
-      trap(gap, 'That is ' + Bn + ' in the end. ' + An + ' is twice as much.'),
+    const coach2 = bEndStep + ' ' + An + ' = ' + k + ' × ' + fmt(bEnd) + ' = ' + fmt(k * bEnd) + ' ' + f.unit + '.';
+    step2 = stageStep('FIND MACHINE POWER', 'Enter the ' + f.noun + ' of ' + An + ' in the end.', k * bEnd, coach2, [
+      trap(bEnd, 'That is ' + Bn + ' in the end. ' + An + ' is ' + endWord + ' as much.'),
       trap(m * p, 'That is ' + An + ' at first. It gained ' + fmt(add) + ' since then.'),
       trap(add, 'That is the amount each machine gained.')
-    ], 'The smaller machine ends equal to the gap. Double it.');
+    ], 'Use the gap to find the smaller machine in the end, then multiply.');
     glow = [bi];
   }
   const base = { unitValue: p, reveal: 'Gap = ' + fmt(gap) + ' ' + f.unit, hidden: 'Gap = ?', footnote: 'Green dashed is the same gain on both. The gap stays.' };
@@ -2852,7 +2911,7 @@ function specSameChange(st) {
     ],
     modelId: 'samegap',
     modelWhy: 'Both machines gain the same amount, so the gap between them never changes.',
-    strategy: 'Find the gap first. In the end the smaller machine equals the gap, because the larger one is twice as much.'
+    strategy: 'Find the gap first. In the end the gap is ' + unitsWord(k - 1) + ' of the smaller machine, because the larger one is ' + endWord + ' as much.'
   };
 }
 
@@ -2914,6 +2973,7 @@ function valuesOf(raw) {
     let step2 = sum;
     if (raw.ask === 'machine') step2 = values[raw.askIndex];
     if (raw.ask === 'pair') step2 = values[0] + values[1];
+    if (raw.ask === 'copies') step2 = raw.k * raw.unit;
     return { step1: raw.unit, step2: step2, total: sum, values: values };
   }
   if (raw.kind === 'equalize') {
@@ -3041,7 +3101,7 @@ function invariantError(puzzle) {
     }
     if (raw.kind === 'equalend' && (k * sv.unit - sv.x !== sv.e || (sv.gain ? sv.unit + sv.y : sv.unit - sv.y) !== sv.e)) return 'equalend algebra';
     if (raw.kind === 'equalgive' && (sv.A * raw.p - sv.t !== sv.B * raw.p + sv.t || sv.A !== k * sv.B)) return 'equalgive algebra';
-    if (raw.kind === 'samechange' && (raw.m * raw.p + sv.add !== 2 * (raw.p + sv.add) || sv.T !== (raw.m + 1) * raw.p)) return 'samechange algebra';
+    if (raw.kind === 'samechange' && (raw.m * raw.p + sv.add !== k * (raw.p + sv.add) || sv.T !== (raw.m + 1) * raw.p || raw.m <= k)) return 'samechange algebra';
   }
   if (!puzzle.bars || !puzzle.bars.mode) return 'bars';
   const texts = [puzzle.directive, puzzle.step1.coach, puzzle.step2.coach]
@@ -3056,6 +3116,57 @@ function invariantError(puzzle) {
 
 function cloneBars(bars) {
   return JSON.parse(JSON.stringify(bars));
+}
+
+function stageBarLook(row) {
+  if (!row) return '';
+  const segs = (row.segments || []).map(function (s) {
+    return [s.t || '', s.n || '', s.v || '', s.label || ''].join(':');
+  }).join('+');
+  return segs + '~' + (row.trim || 0) + '~' + (row.trimLabel || '') + '~' + (row.note || '');
+}
+
+function transferEndLook(row) {
+  if (!row) return '';
+  return (row.segments || []).map(function (s) {
+    return [s.t || '', s.n || '', s.v || '', s.label || ''].join(':');
+  }).join('+');
+}
+
+function rowsLookSame(rows, lookOf) {
+  if (!rows || rows.length < 2) return true;
+  const first = lookOf(rows[0]);
+  return rows.every(function (row) { return lookOf(row) === first; });
+}
+
+function phaseLook(bars) {
+  if (!bars) return '';
+  if (bars.mode === 'stage' && (bars.phase === 'before' || bars.phase === 'after')) {
+    const key = bars.phase;
+    const rows = bars[key] || [];
+    const same = rowsLookSame(rows, stageBarLook);
+    const body = same
+      ? stageBarLook(rows[0])
+      : rows.map(function (row) { return (row.tag || row.label || '') + '=' + stageBarLook(row); }).join('/');
+    return 'stage-' + key + ':' + body + ':' + (bars.equal === key ? 1 : 0);
+  }
+  if (bars.mode === 'transfer' && bars.phase === 'before') {
+    const rows = bars.now || [];
+    const same = rows.length > 1 && rows.every(function (row) { return row.value === rows[0].value; });
+    const body = same
+      ? String(rows[0] ? rows[0].value : '')
+      : rows.map(function (row) { return (row.tag || row.label || '') + '=' + row.value; }).join('/');
+    return 'transfer-now:' + body;
+  }
+  if (bars.mode === 'transfer' && bars.phase === 'after') {
+    const rows = bars.end || [];
+    const same = rowsLookSame(rows, transferEndLook);
+    const body = same
+      ? transferEndLook(rows[0])
+      : rows.map(function (row) { return (row.tag || row.label || '') + '=' + transferEndLook(row); }).join('/');
+    return 'transfer-end:' + body;
+  }
+  return modelSignature(bars);
 }
 
 function rowSig(row) {
@@ -3075,6 +3186,8 @@ function modelSignature(bars) {
     return 'equalize:' + rowSig(bars.high) + ':' + rowSig(bars.low) + ':' + (bars.diff || 0) + ':' + (bars.equal ? 1 : 0) + ':' + (bars.halfGap ? 1 : 0) + ':' + (bars.swapped ? 1 : 0);
   }
   if (bars.mode === 'transfer') {
+    if (bars.phase === 'before') return 'transfer-now:' + (bars.now || []).map(rowSig).join('|');
+    if (bars.phase === 'after') return 'transfer-end:' + (bars.end || []).map(rowSig).join('|');
     return 'transfer:' + (bars.now || []).map(rowSig).join('|') + '>' + (bars.end || []).map(rowSig).join('|') + ':' + (bars.hideEnd ? 1 : 0);
   }
   if (bars.mode === 'group') {
@@ -3082,6 +3195,8 @@ function modelSignature(bars) {
   }
   if (bars.mode === 'stage') {
     const stageSig = function (row) { return rowSig(row) + '~' + (row.trim || 0); };
+    if (bars.phase === 'before') return 'stage-before:' + (bars.before || []).map(stageSig).join('|') + ':' + (bars.equal === 'before' ? 1 : 0);
+    if (bars.phase === 'after') return 'stage-after:' + (bars.after || []).map(stageSig).join('|') + ':' + (bars.equal === 'after' ? 1 : 0);
     return 'stage:' + (bars.before || []).map(stageSig).join('|') + '>' + (bars.after || []).map(stageSig).join('|') + ':' + (bars.equal || '');
   }
   return bars.mode || '';
@@ -3243,6 +3358,132 @@ function modelDistractors(puzzle) {
   return uniqueDistractors(puzzle, list.concat(modelFallbacks(puzzle)));
 }
 
+function phaseBars(bars, phase) {
+  const copy = cloneBars(bars);
+  copy.phase = phase;
+  if (copy.mode === 'transfer') copy.hideEnd = phase === 'before';
+  return copy;
+}
+
+function stageRowsOf(bars, phase) {
+  return (bars && bars[phase === 'before' ? 'before' : 'after']) || [];
+}
+
+function restageRow(row, segments) {
+  return Object.assign({}, row, { segments: segments, trim: 0, trimLabel: '', note: '' });
+}
+
+function phaseFallbacks(puzzle, phase) {
+  const bars = puzzle.bars;
+  const list = [];
+  if (bars.mode === 'stage') {
+    const key = phase === 'before' ? 'before' : 'after';
+    const rows = stageRowsOf(bars, phase);
+    if (!rowsLookSame(rows, stageBarLook)) {
+      const swapped = phaseBars(bars, phase);
+      swapped[key] = swapped[key].slice().reverse();
+      list.push({ bars: swapped, tip: 'The bars are on the wrong machines. Match each bar to the machine named in the story.' });
+    }
+    const equal = phaseBars(bars, phase);
+    equal[key] = equal[key].map(function (row) { return restageRow(row, [segU(1)]); });
+    equal.equal = '';
+    list.push({ bars: equal, tip: 'These bars do not match the comparison in this stage. Draw the lengths from the story.' });
+    const firstLong = phaseBars(bars, phase);
+    firstLong[key] = firstLong[key].map(function (row, i) {
+      return i === 0 ? restageRow(row, [segU(2)]) : restageRow(row, [segU(1)]);
+    });
+    firstLong.equal = '';
+    list.push({ bars: firstLong, tip: 'Count the units again for this stage. One machine is not drawn with the right length.' });
+    const secondLong = phaseBars(bars, phase);
+    secondLong[key] = secondLong[key].map(function (row, i) {
+      return i === 1 ? restageRow(row, [segU(3)]) : restageRow(row, [segU(1)]);
+    });
+    secondLong.equal = '';
+    list.push({ bars: secondLong, tip: 'The longer bar belongs on the other machine in this stage.' });
+    const bothLong = phaseBars(bars, phase);
+    bothLong[key] = bothLong[key].map(function (row) { return restageRow(row, [segU(2)]); });
+    bothLong.equal = '';
+    list.push({ bars: bothLong, tip: 'Both bars are 2 units here, but this stage does not show that comparison.' });
+    const other = phase === 'before' ? 'after' : 'before';
+    const copied = phaseBars(bars, phase);
+    copied[key] = cloneBars(bars)[other] || copied[key];
+    copied.equal = bars.equal === other ? key : '';
+    list.push({ bars: copied, tip: phase === 'before'
+      ? 'This drawing is the IN THE END stage. Choose the AT FIRST bars.'
+      : 'This drawing is the AT FIRST stage. Choose the IN THE END bars.' });
+    const marked = phaseBars(bars, phase);
+    marked[key] = marked[key].map(function (row) { return restageRow(row, [segLevel(1)]); });
+    marked.equal = key;
+    list.push({ bars: marked, tip: 'The bars are not known yet. Draw the units this stage actually shows.' });
+  } else if (bars.mode === 'transfer' && phase === 'before') {
+    const swapped = phaseBars(bars, phase);
+    const a = swapped.now[0].value;
+    swapped.now[0] = Object.assign({}, swapped.now[0], { value: swapped.now[1].value });
+    swapped.now[1] = Object.assign({}, swapped.now[1], { value: a });
+    list.push({ bars: swapped, tip: 'The starting amounts are on the wrong machines.' });
+    const same = phaseBars(bars, phase);
+    const hi = Math.max(same.now[0].value, same.now[1].value);
+    same.now = same.now.map(function (row) { return Object.assign({}, row, { value: hi }); });
+    list.push({ bars: same, tip: 'The machines do not start with the same amount. Use the amounts given in the story.' });
+    const low = phaseBars(bars, phase);
+    const lo = Math.min(low.now[0].value, low.now[1].value);
+    low.now = low.now.map(function (row) { return Object.assign({}, row, { value: lo }); });
+    list.push({ bars: low, tip: 'Use both starting amounts from the story.' });
+  } else if (bars.mode === 'transfer') {
+    const swapped = phaseBars(bars, phase);
+    swapped.end = swapped.end.slice().reverse();
+    list.push({ bars: swapped, tip: 'The END bars are on the wrong machines.' });
+    const equal = phaseBars(bars, phase);
+    equal.end = equal.end.map(function (row) {
+      return Object.assign({}, row, { segments: [{ t: 'unit', n: 1 }] });
+    });
+    list.push({ bars: equal, tip: 'The END bars are not equal. Follow the ending comparison in the story.' });
+    const plain = phaseBars(bars, phase);
+    plain.end = plain.end.map(function (row) {
+      return Object.assign({}, row, { segments: (row.segments || []).filter(function (s) { return s.t === 'unit'; }) });
+    });
+    list.push({ bars: plain, tip: 'The END model is missing the comparison block from the story.' });
+    const bothLong = phaseBars(bars, phase);
+    bothLong.end = bothLong.end.map(function (row) {
+      const segs = (row.segments || []).map(function (s) { return Object.assign({}, s); });
+      const unit = segs.filter(function (s) { return s.t === 'unit'; })[0];
+      if (unit) unit.n = Math.max(2, unit.n || 1);
+      return Object.assign({}, row, { segments: segs });
+    });
+    list.push({ bars: bothLong, tip: 'Only one machine is the longer bar in the END model. Match the ending comparison.' });
+    const shortBoth = phaseBars(bars, phase);
+    shortBoth.end = shortBoth.end.map(function (row) {
+      return Object.assign({}, row, { segments: [{ t: 'unit', n: 1 }] });
+    });
+    list.push({ bars: shortBoth, tip: 'The END bars follow the ending comparison, not the starting amounts.' });
+  }
+  return list;
+}
+
+function buildPhaseOptions(puzzle, phase) {
+  const correct = phaseBars(puzzle.bars, phase);
+  const chosen = [{ bars: correct, correct: true, tip: '', label: '' }];
+  const seen = {};
+  seen[phaseLook(correct)] = true;
+  const pool = [];
+  modelDistractors(puzzle).forEach(function (d) {
+    if (!d || !d.bars || d.bars.mode !== puzzle.bars.mode) return;
+    pool.push({ bars: phaseBars(d.bars, phase), tip: d.tip });
+  });
+  phaseFallbacks(puzzle, phase).forEach(function (d) { pool.push(d); });
+  const mixed = shuffle(pool);
+  for (let i = 0; i < mixed.length && chosen.length < 4; i++) {
+    const look = phaseLook(mixed[i].bars);
+    if (!look || seen[look]) continue;
+    seen[look] = true;
+    chosen.push({ bars: mixed[i].bars, correct: false, tip: mixed[i].tip, label: '' });
+  }
+  return shuffle(chosen).map(function (opt, i) {
+    opt.label = 'MODEL ' + String.fromCharCode(65 + i);
+    return opt;
+  });
+}
+
 function buildModelOptions(puzzle) {
   const chosen = [{
     bars: cloneBars(puzzle.bars),
@@ -3378,18 +3619,38 @@ function activePilot() {
 }
 function makeDuelists(n) {
   const list = [];
-  for (let i = 0; i < n; i++) list.push({ step: 0, lives: 3, stars: 0, score: 0, stun: 0, cursor: 0, lockedModel: false, locked1: false, done: false, out: false });
+  for (let i = 0; i < n; i++) list.push({ step: 0, lives: 3, stars: 0, score: 0, stun: 0, cursor: 0, lockedBefore: false, lockedModel: false, locked1: false, done: false, out: false });
   return list;
 }
 function currentOptions(step) {
-  if (step === 0) return G.optionsModel;
-  if (step === 1) return G.options1;
+  const phase = phaseOf(step);
+  if (phase === 'model') return G.optionsModel;
+  if (phase === 'before') return G.optionsBefore;
+  if (phase === 'after') return G.optionsAfter;
+  if (phase === 'helper') return G.options1;
   return G.options2;
+}
+function duelStepLabel(step) {
+  const phase = phaseOf(step);
+  const n = 'STEP ' + (step + 1) + ' · ';
+  if (phase === 'before' || phase === 'after') return n + phaseWord(G.puzzle, phase) + ' MODEL';
+  if (phase === 'model') return n + 'CHOOSE MODEL';
+  if (phase === 'helper') return n + ((G.puzzle && G.puzzle.step1 && G.puzzle.step1.badge) || 'HELPER');
+  return n + 'MISSION';
 }
 function stepMeta(step) {
   if (!G.puzzle) return { badge: '', subtitle: '' };
-  if (step === 0) return { badge: 'WHICH MODEL IS CORRECT?', subtitle: 'Look at the four bar models. Choose the drawing that matches this mission.' };
-  if (step === 1) return G.puzzle.step1;
+  const phase = phaseOf(step);
+  if (phase === 'model') return { badge: 'WHICH MODEL IS CORRECT?', subtitle: 'Look at the four bar models. Choose the drawing that matches this mission.' };
+  if (phase === 'before') {
+    const word = phaseWord(G.puzzle, 'before');
+    return { badge: 'WHICH ' + word + ' MODEL?', subtitle: 'Look at the four ' + word + ' drawings. Choose the one that matches the start of this mission.' };
+  }
+  if (phase === 'after') {
+    const word = phaseWord(G.puzzle, 'after');
+    return { badge: 'WHICH ' + word + ' MODEL?', subtitle: 'The start is locked. Now choose the ' + word + ' drawing that matches this mission.' };
+  }
+  if (phase === 'helper') return G.puzzle.step1;
   return G.puzzle.step2;
 }
 
@@ -3416,7 +3677,9 @@ function startRun() {
 function beginRound() {
   G.puzzle = createPuzzle(G.difficulty);
   G.step = 0;
-  G.optionsModel = buildModelOptions(G.puzzle);
+  G.optionsModel = splitModel(G.puzzle) ? null : buildModelOptions(G.puzzle);
+  G.optionsBefore = splitModel(G.puzzle) ? buildPhaseOptions(G.puzzle, 'before') : null;
+  G.optionsAfter = splitModel(G.puzzle) ? buildPhaseOptions(G.puzzle, 'after') : null;
   G.options1 = buildOptions(G.puzzle.step1);
   G.options2 = buildOptions(G.puzzle.step2);
   G.cursor = 0;
@@ -3428,13 +3691,16 @@ function beginRound() {
   G.timerMax = TIMER[G.difficulty];
   G.timer = G.timerMax;
   G.timerOn = false;
-  G.tip = 'Read the mission, then choose the bar model that matches the story.';
+  G.tip = splitModel(G.puzzle)
+    ? ('Read the mission, then choose the ' + phaseWord(G.puzzle, 'before') + ' model, then the ' + phaseWord(G.puzzle, 'after') + ' model.')
+    : 'Read the mission, then choose the bar model that matches the story.';
   G.tipColor = COL.dim;
   G.after = 'arm';
   G.gate = 0.4;
   if (G.mode === 'duel') {
     G.duelists.forEach(function (d) {
       d.step = 0;
+      d.lockedBefore = false;
       d.lockedModel = false;
       d.locked1 = false;
       d.done = false;
@@ -3448,7 +3714,9 @@ function beginRound() {
       return;
     }
   }
-  announce('Round ' + G.round + '. ' + G.puzzle.missionBadge + '. ' + G.puzzle.directive + ' Choose the correct bar model.');
+  announce('Round ' + G.round + '. ' + G.puzzle.missionBadge + '. ' + G.puzzle.directive + ' ' + (splitModel(G.puzzle)
+    ? ('Choose the ' + phaseWord(G.puzzle, 'before') + ' model, then the ' + phaseWord(G.puzzle, 'after') + ' model.')
+    : 'Choose the correct bar model.'));
 }
 
 function spawnBurst(x, y, color, n) {
@@ -3476,7 +3744,10 @@ function modelReady() {
   if (G.mode === 'duel') {
     if (G.winner >= 0) return true;
     const live = G.duelists.filter(function (d) { return !d.out; });
-    return live.length > 0 && live.some(function (d) { return d.lockedModel || d.locked1 || d.done; });
+    return live.length > 0 && live.some(function (d) { return d.lockedModel || d.lockedBefore || d.locked1 || d.done; });
+  }
+  if (splitModel(G.puzzle)) {
+    return G.step >= 1 || G.after === 'afterModel' || G.after === 'helper' || G.after === 'step2' || G.surge > 0;
   }
   return G.step >= 1 || G.after === 'helper' || G.after === 'step2' || G.surge > 0;
 }
@@ -3488,7 +3759,7 @@ function step1Done() {
     const live = G.duelists.filter(function (d) { return !d.out; });
     return live.length > 0 && live.every(function (d) { return d.locked1 || d.done; });
   }
-  return G.step >= 2 || G.after === 'step2' || G.surge > 0;
+  return G.step >= missionStep() || G.after === 'step2' || G.surge > 0;
 }
 
 function choose(playerIndex, cardIndex) {
@@ -3503,16 +3774,22 @@ function choose(playerIndex, cardIndex) {
     if (opt.correct) {
       G.correctSteps++;
       sfx.snap();
-      if (d.step === 0) {
-        d.step = 1;
-        d.lockedModel = true;
+      if (isModelStep(d.step)) {
+        const phase = phaseOf(d.step);
+        d.step += 1;
         d.cursor = 0;
         sfx.charge();
         spawnBurst(640, 360, PILOT[playerIndex].color, 14);
-        G.tip = PILOT[playerIndex].call + ' locked the model. ' + G.puzzle.modelWhy;
+        if (phase === 'before') {
+          d.lockedBefore = true;
+          G.tip = PILOT[playerIndex].call + ' locked the ' + phaseWord(G.puzzle, 'before') + ' model. Now the ' + phaseWord(G.puzzle, 'after') + ' model.';
+        } else {
+          d.lockedModel = true;
+          G.tip = PILOT[playerIndex].call + ' locked the model. ' + G.puzzle.modelWhy;
+        }
         G.tipColor = PILOT[playerIndex].color;
-      } else if (d.step === 1) {
-        d.step = 2;
+      } else if (phaseOf(d.step) === 'helper') {
+        d.step += 1;
         d.locked1 = true;
         d.cursor = 0;
         sfx.charge();
@@ -3523,7 +3800,7 @@ function choose(playerIndex, cardIndex) {
       } else {
         d.done = true;
         d.stars += 1;
-        const bonus = Math.ceil(G.timer * 6);
+        const bonus = G.timerEnabled ? Math.ceil(G.timer * 6) : 0;
         const mult = nextMult();
         const gain = Math.round((400 + bonus) * mult);
         d.score += gain;
@@ -3577,17 +3854,20 @@ function choose(playerIndex, cardIndex) {
   if (!opt) return;
   if (opt.correct) {
     G.correctSteps++;
-    if (G.step === 0) {
+    if (isModelStep(G.step)) {
       sfx.snap();
       sfx.charge();
-      G.tip = G.puzzle.modelWhy;
+      const beforeOnly = phaseOf(G.step) === 'before';
+      G.tip = beforeOnly
+        ? (phaseWord(G.puzzle, 'before') + ' model locked. Now choose the ' + phaseWord(G.puzzle, 'after') + ' model.')
+        : G.puzzle.modelWhy;
       G.tipColor = COL.green;
-      G.after = 'helper';
+      G.after = beforeOnly ? 'afterModel' : 'helper';
       G.gate = 1.05;
       G.timerOn = false;
       spawnBurst(640, 360, COL.cyan, 20);
       G.badFlash = null;
-    } else if (G.step === 1) {
+    } else if (phaseOf(G.step) === 'helper') {
       sfx.snap();
       sfx.charge();
       G.charge = 1;
@@ -3599,7 +3879,7 @@ function choose(playerIndex, cardIndex) {
       spawnBurst(640, 390, COL.cyan, 22);
       G.badFlash = null;
     } else {
-      const bonus = Math.ceil(Math.max(0, G.timer) * (G.difficulty === 'extreme' ? 8 : 5));
+      const bonus = G.timerEnabled ? Math.ceil(Math.max(0, G.timer) * (G.difficulty === 'extreme' ? 8 : 5)) : 0;
       const mult = nextMult();
       const gain = Math.round((400 + bonus) * mult);
       if (G.clean) {
@@ -3716,8 +3996,17 @@ function resolveGate() {
     G.timerOn = true;
     return;
   }
-  if (action === 'helper') {
+  if (action === 'afterModel') {
     G.step = 1;
+    G.cursor = 0;
+    G.timerOn = true;
+    G.tip = G.puzzle ? stepMeta(1).subtitle : '';
+    G.tipColor = '#d7e8ff';
+    if (G.puzzle) announce(stepMeta(1).subtitle);
+    return;
+  }
+  if (action === 'helper') {
+    G.step = helperStep();
     G.cursor = 0;
     G.timerOn = true;
     G.tip = G.puzzle ? G.puzzle.strategy : '';
@@ -3726,7 +4015,7 @@ function resolveGate() {
     return;
   }
   if (action === 'step2') {
-    G.step = 2;
+    G.step = missionStep();
     G.cursor = 0;
     G.timerOn = true;
     G.tip = 'Mission step is live. ' + (G.puzzle ? G.puzzle.step2.subtitle : '');
@@ -3735,8 +4024,11 @@ function resolveGate() {
     return;
   }
   if (action === 'reshuffle') {
-    if (G.step === 0) G.optionsModel = buildModelOptions(G.puzzle);
-    else if (G.step === 1) G.options1 = buildOptions(G.puzzle.step1);
+    const phase = phaseOf(G.step);
+    if (phase === 'model') G.optionsModel = buildModelOptions(G.puzzle);
+    else if (phase === 'before') G.optionsBefore = buildPhaseOptions(G.puzzle, 'before');
+    else if (phase === 'after') G.optionsAfter = buildPhaseOptions(G.puzzle, 'after');
+    else if (phase === 'helper') G.options1 = buildOptions(G.puzzle.step1);
     else G.options2 = buildOptions(G.puzzle.step2);
     G.cursor = 0;
     G.badFlash = null;
@@ -3864,7 +4156,10 @@ function titleRows() {
     x += dw + 14;
   });
   rows.push(r3);
-  rows.push([{ rect: { x: 390, y: 496, w: 500, h: 58 }, item: { type: 'start' } }]);
+  rows.push([
+    { rect: { x: 300, y: 496, w: 460, h: 58 }, item: { type: 'start' } },
+    { rect: { x: 780, y: 496, w: 200, h: 58 }, item: { type: 'timer' } }
+  ]);
   return rows;
 }
 
@@ -3888,6 +4183,11 @@ function activateTitle(item) {
     G.difficulty = item.d;
     const info = DIFFS.filter(function (d) { return d.id === item.d; })[0];
     G.note = info.rank + ' — ' + info.blurb;
+    sfx.tick();
+  } else if (item.type === 'timer') {
+    G.timerEnabled = !G.timerEnabled;
+    writeBest(TIMER_PREF, G.timerEnabled ? 'on' : 'off');
+    G.note = G.timerEnabled ? 'Timer on. Beat the reactor clock for speed points.' : 'Timer off. No countdown and no speed points. Take your time.';
     sfx.tick();
   } else if (item.type === 'start') {
     sfx.snap();
@@ -4030,8 +4330,12 @@ function fillLines(lines, x, y, lineH, align) {
 function cardRects(step) {
   const duel = G.mode === 'duel';
   const box = playBox();
-  const h = duel ? (step === 0 ? (box.duelModelH || 128) : (box.duelH || UI.duelH)) : UI.soloH;
-  const y = duel ? (step === 0 ? box.duelY0 : (step === 1 ? box.duelY1 : box.duelY2)) : UI.soloY;
+  const h = duel
+    ? (box.duelHeights ? box.duelHeights[step] : (isModelStep(step) ? (box.duelModelH || 128) : (box.duelH || UI.duelH)))
+    : UI.soloH;
+  const y = duel
+    ? (box.duelRows ? box.duelRows[step] : (step === 0 ? box.duelY0 : (step === 1 ? box.duelY1 : box.duelY2)))
+    : UI.soloY;
   const gap = 14;
   const inset = 18;
   const w = (VW - inset * 2 - gap * 3) / 4;
@@ -4600,7 +4904,12 @@ function drawHUD() {
     ctx.fillText('BEST ' + fmt(Math.max(G.bestSolo, G.bestCoop)), 520, 28);
   }
 
-  if (G.scene === 'play') {
+  if (G.scene === 'play' && !G.timerEnabled) {
+    ctx.textAlign = 'right';
+    ctx.font = '700 16px ' + FONT;
+    ctx.fillStyle = COL.dim;
+    ctx.fillText('TIMER OFF', 1168, 30);
+  } else if (G.scene === 'play') {
     const t = Math.max(0, G.timer);
     ctx.textAlign = 'right';
     ctx.font = '700 20px ' + FONT;
@@ -4637,6 +4946,17 @@ function clock(t) {
 
 function playBox() {
   if (G.scene === 'play' && G.mode === 'duel') {
+    if (splitModel(G.puzzle)) {
+      return {
+        bannerX: 16, bannerY: 54, bannerW: 1248, bannerH: 132,
+        mechY: 188,
+        barX: 16, barY: 268, barW: 1248, barH: 118,
+        tipX: 16, tipY: 390, tipW: 1248, tipH: 36,
+        duelRows: [430, 548, 652, 726],
+        duelHeights: [114, 100, 70, 70],
+        duelModelH: 114, duelH: 70
+      };
+    }
     return {
       bannerX: 16, bannerY: 54, bannerW: 1248, bannerH: 156,
       mechY: 212,
@@ -4671,53 +4991,33 @@ function drawBanner() {
   ctx.textBaseline = 'middle';
   ctx.fillText(badge, 41, badgeMid);
 
-  const meta = stepMeta(G.step);
-  const stepBadge = G.mode === 'duel'
-    ? 'RACE · MODEL, THEN HELPER, THEN MISSION'
-    : ('STEP ' + (G.step + 1) + ' / 3 · ' + meta.badge);
-  ctx.font = '700 16px ' + FONT;
-  const sw = ctx.measureText(stepBadge).width + 26;
-  const sx = 28 + bw + 10;
-  roundRect(sx, b.bannerY + 12, sw, badgeH, 14);
-  ctx.fillStyle = 'rgba(62,224,255,0.12)';
-  ctx.fill();
-  ctx.strokeStyle = COL.cyan;
-  ctx.stroke();
-  ctx.fillStyle = COL.cyan;
-  ctx.fillText(stepBadge, sx + 13, badgeMid);
-
-  if (G.mode === 'coop') {
-    const p = activePilot();
-    const label = PILOT[p].name + ' ' + PILOT[p].call + ' LOCKS THIS STEP';
+  if (G.mode === 'duel') {
+    const stepBadge = splitModel(G.puzzle) ? 'RACE · START MODEL, END MODEL, HELPER, MISSION' : 'RACE · MODEL, THEN HELPER, THEN MISSION';
     ctx.font = '700 16px ' + FONT;
-    const lw = ctx.measureText(label).width + 26;
-    const lx = sx + sw + 10;
-    roundRect(lx, b.bannerY + 12, lw, badgeH, 14);
-    ctx.fillStyle = hexAlpha(PILOT[p].color, 0.18);
+    const sw = ctx.measureText(stepBadge).width + 26;
+    const sx = 28 + bw + 10;
+    roundRect(sx, b.bannerY + 12, sw, badgeH, 14);
+    ctx.fillStyle = 'rgba(62,224,255,0.12)';
     ctx.fill();
-    ctx.strokeStyle = PILOT[p].color;
+    ctx.strokeStyle = COL.cyan;
     ctx.stroke();
-    ctx.fillStyle = PILOT[p].color;
-    ctx.fillText(label, lx + 13, badgeMid);
-  }
-
-  const sub = G.mode === 'duel'
-    ? 'Pick the correct bar model, then the helper step, then the mission. First through all three wins the star.'
-    : meta.subtitle;
-  ctx.fillStyle = '#d7e8f8';
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'alphabetic';
-  let subSize = G.mode === 'duel' ? 18 : 20;
-  const subMin = G.mode === 'duel' ? 14 : 15;
-  ctx.font = '700 ' + subSize + 'px ' + FONT;
-  while (subSize > subMin && ctx.measureText(sub).width > b.bannerW - 64) {
-    subSize -= 1;
+    ctx.fillStyle = COL.cyan;
+    ctx.fillText(stepBadge, sx + 13, badgeMid);
+    const sub = 'Pick the correct bar model, then the helper step, then the mission. First through all three wins the star.';
+    ctx.fillStyle = '#d7e8f8';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    let subSize = 18;
     ctx.font = '700 ' + subSize + 'px ' + FONT;
+    while (subSize > 14 && ctx.measureText(sub).width > b.bannerW - 64) {
+      subSize -= 1;
+      ctx.font = '700 ' + subSize + 'px ' + FONT;
+    }
+    ctx.fillText(sub, 36, b.bannerY + 58);
   }
-  ctx.fillText(sub, 36, b.bannerY + (G.mode === 'duel' ? 58 : 62));
   ctx.fillStyle = 'rgba(62, 224, 255, 0.9)';
-  ctx.fillRect(b.bannerX + 14, b.bannerY + 72, 3, b.bannerH - 86);
-  drawPoints(G.puzzle.points || [], 36, b.bannerY + (G.mode === 'duel' ? 84 : 90), b.bannerW - 70);
+  ctx.fillRect(b.bannerX + 14, b.bannerY + (G.mode === 'duel' ? 72 : 46), 3, b.bannerH - (G.mode === 'duel' ? 86 : 58));
+  drawPoints(G.puzzle.points || [], 36, b.bannerY + (G.mode === 'duel' ? 84 : 54), b.bannerW - 70);
   ctx.restore();
 }
 function drawPoints(points, x, y, maxW) {
@@ -4997,7 +5297,7 @@ function drawValueChip(x, y, text) {
 
 function drawEqualize(area, bars) {
   const known = step1Done();
-  const solved = G.surge > 0 && (G.mode === 'duel' ? G.winner >= 0 : G.step >= LAST_STEP);
+  const solved = G.surge > 0 && (G.mode === 'duel' ? G.winner >= 0 : G.step >= missionStep());
   const maxV = Math.max(bars.high.value, bars.low.value);
   const compact = area.h < 170;
   const trackX = area.x + 248;
@@ -5047,8 +5347,12 @@ function drawEqualize(area, bars) {
 }
 
 function drawTransfer(area, bars) {
+  if (bars.phase === 'before' || bars.phase === 'after') {
+    drawMiniTransfer(bars, area.x + 16, area.y + 10, area.w - 32, area.h - 20);
+    return;
+  }
   const known = step1Done();
-  const solved = G.surge > 0 && (G.mode === 'duel' ? G.winner >= 0 : G.step >= LAST_STEP);
+  const solved = G.surge > 0 && (G.mode === 'duel' ? G.winner >= 0 : G.step >= missionStep());
   const compact = area.h < 180;
   const tight = area.h < 156;
   ctx.font = '700 16px ' + FONT;
@@ -5160,7 +5464,9 @@ function stageRowUnits(row, uv) {
 }
 function stageUnitWidth(bars, trackW) {
   const uv = bars.unitValue > 0 ? bars.unitValue : 1;
-  const rows = (bars.before || []).concat(bars.after || []);
+  let rows = (bars.before || []).concat(bars.after || []);
+  if (bars.phase === 'before') rows = bars.before || [];
+  else if (bars.phase === 'after') rows = bars.after || [];
   const longest = Math.max.apply(null, rows.map(function (r) { return stageRowUnits(r, uv); }).concat([1]));
   return trackW / longest;
 }
@@ -5275,6 +5581,10 @@ function paintStageRow(row, x, y, h, unitW, uv, mini) {
 }
 
 function drawStage(area, bars) {
+  if (bars.phase === 'before' || bars.phase === 'after') {
+    drawMiniStage(bars, area.x + 16, area.y + 12, area.w - 32, area.h - 24);
+    return;
+  }
   const known = step1Done();
   const compact = area.h < 156;
   const uv = bars.unitValue > 0 ? bars.unitValue : 1;
@@ -5355,7 +5665,10 @@ function drawModelBlueprint(area) {
   ctx.fillText('HANGAR BLUEPRINT LOCKED', area.x + area.w / 2, area.y + (compact ? 40 : 58));
   ctx.fillStyle = COL.dim;
   ctx.font = '600 18px ' + FONT;
-  ctx.fillText('Four models are on the bench. Choose the drawing that matches the story.', area.x + area.w / 2, area.y + (compact ? 58 : 86));
+  const split = splitModel(G.puzzle);
+  ctx.fillText(split
+    ? ('Choose the ' + phaseWord(G.puzzle, 'before') + ' drawing first, then the ' + phaseWord(G.puzzle, 'after') + ' drawing.')
+    : 'Four models are on the bench. Choose the drawing that matches the story.', area.x + area.w / 2, area.y + (compact ? 58 : 86));
 }
 
 function drawBars() {
@@ -5372,7 +5685,10 @@ function drawBars() {
     ctx.restore();
     return;
   }
-  const bars = G.puzzle.bars;
+  let bars = G.puzzle.bars;
+  if (splitModel(G.puzzle) && G.mode !== 'duel' && G.after !== 'helper' && G.after !== 'step2' && G.surge <= 0) {
+    if (G.after === 'afterModel' || phaseOf(G.step) === 'after') bars = phaseBars(bars, 'before');
+  }
   if (bars.mode === 'compare') drawCompareRows(area, bars);
   else if (bars.mode === 'equalize') drawEqualize(area, bars);
   else if (bars.mode === 'transfer') drawTransfer(area, bars);
@@ -5404,6 +5720,31 @@ function drawTip() {
   ctx.beginPath();
   ctx.rect(box.tipX + 8, box.tipY + 4, box.tipW - 16, box.tipH - 8);
   ctx.clip();
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  if (G.mode !== 'duel' && G.puzzle) {
+    const meta = stepMeta(G.step);
+    let title = 'STEP ' + (G.step + 1) + ' / ' + stepCount() + '  ·  ' + (meta.badge || '');
+    if (G.mode === 'coop') title += '  ·  ' + PILOT[activePilot()].call + ' LOCKS THIS STEP';
+    ctx.font = '700 18px ' + FONT;
+    ctx.fillStyle = COL.cyan;
+    ctx.fillText(title, box.tipX + 16, box.tipY + 22);
+    const line = G.tip || meta.subtitle || '';
+    let size = 16;
+    ctx.font = '600 ' + size + 'px ' + FONT;
+    let lines = wrap(line, box.tipW - 36);
+    while (lines.length > 2 && size > 13) {
+      size -= 1;
+      ctx.font = '600 ' + size + 'px ' + FONT;
+      lines = wrap(line, box.tipW - 36);
+    }
+    ctx.fillStyle = G.tipColor || COL.dim;
+    lines.slice(0, 2).forEach(function (ln, i) {
+      ctx.fillText(ln, box.tipX + 16, box.tipY + 44 + i * (size + 2));
+    });
+    ctx.restore();
+    return;
+  }
   let size = G.mode === 'duel' ? 17 : 19;
   ctx.font = '600 ' + size + 'px ' + FONT;
   let lines = wrap(G.tip || '', box.tipW - 36);
@@ -5417,8 +5758,6 @@ function drawTip() {
   const block = shown.length * lineH;
   let y = box.tipY + (box.tipH - block) / 2 + size - 1;
   ctx.fillStyle = G.tipColor || COL.dim;
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'alphabetic';
   shown.forEach(function (ln, i) { ctx.fillText(ln, box.tipX + 16, y + i * lineH); });
   ctx.restore();
 }
@@ -5647,43 +5986,42 @@ function drawMiniTransfer(bars, x, y, w, h) {
   const roomy = h >= 84;
   const labelW = Math.min(roomy ? 142 : 112, w * 0.42);
   const trackX = x + labelW;
-  const showEnd = !bars.hideEnd;
-  const nowH = showEnd ? h * 0.4 : h * 0.72;
-  const maxNow = Math.max(bars.now[0].value || 1, bars.now[1].value || 1, 1);
-  const font = roomy ? 15 : 13;
-  ctx.font = '700 ' + (roomy ? 14 : 12) + 'px ' + FONT;
-  ctx.fillStyle = COL.dim;
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'alphabetic';
-  ctx.fillText('NOW', x, y + 11);
-  bars.now.forEach(function (row, i) {
-    const slot = (nowH - 14) / 2;
-    const top = y + 14 + i * slot;
-    const barH = Math.max(10, Math.min(roomy ? 18 : 12, slot - 4));
-    drawMiniLabel(miniLabel(row), x, top + barH / 2, labelW - 6, font, row.addon ? COL.gold : COL.ink);
-    const bw = Math.max(12, (w - labelW - 42) * ((row.value || 1) / maxNow));
-    roundRect(trackX, top, bw, barH, 3);
-    ctx.fillStyle = hexAlpha(row.accent || COL.cyan, 0.88);
-    ctx.fill();
-    ctx.fillStyle = COL.ink;
+  const phase = bars.phase || '';
+  const showNow = phase !== 'after';
+  const showEnd = phase === 'after' || !bars.hideEnd;
+  const font = roomy ? (phase ? 16 : 15) : 13;
+  if (showNow) {
+    const nowH = showEnd ? h * 0.4 : h;
+    const maxNow = Math.max(bars.now[0].value || 1, bars.now[1].value || 1, 1);
     ctx.font = '700 ' + (roomy ? 14 : 12) + 'px ' + FONT;
-    ctx.textAlign = 'left';
-    ctx.fillText(fmt(row.value), trackX + bw + 4, top + barH / 2);
-  });
-  if (!showEnd) {
     ctx.fillStyle = COL.dim;
-    ctx.font = '700 ' + font + 'px ' + FONT;
     ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('END bars missing', x, y + nowH + 22);
-    return;
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText('NOW', x, y + 11);
+    bars.now.forEach(function (row, i) {
+      const slot = (nowH - 16) / 2;
+      const top = y + 16 + i * slot;
+      const barH = Math.max(10, Math.min(roomy ? (phase ? 28 : 18) : 12, slot - 4));
+      drawMiniLabel(miniLabel(row), x, top + barH / 2, labelW - 6, font, row.addon ? COL.gold : COL.ink);
+      const bw = Math.max(12, (w - labelW - 42) * ((row.value || 1) / maxNow));
+      roundRect(trackX, top, bw, barH, 3);
+      ctx.fillStyle = hexAlpha(row.accent || COL.cyan, 0.88);
+      ctx.fill();
+      ctx.fillStyle = COL.ink;
+      ctx.font = '700 ' + (roomy ? 14 : 12) + 'px ' + FONT;
+      ctx.textAlign = 'left';
+      ctx.fillText(fmt(row.value), trackX + bw + 4, top + barH / 2);
+    });
+    if (!showEnd) return;
   }
+  const endTop = showNow ? y + h * 0.4 : y;
+  const endH = showNow ? h - h * 0.4 : h;
   ctx.font = '700 ' + (roomy ? 14 : 12) + 'px ' + FONT;
   ctx.fillStyle = COL.cyan;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
-  ctx.fillText('END', x, y + nowH + 12);
-  drawMiniCompare({ mode: 'compare', rows: bars.end }, x, y + nowH + 14, w, h - nowH - 14);
+  ctx.fillText('END', x, endTop + 12);
+  drawMiniCompare({ mode: 'compare', rows: bars.end }, x, endTop + 14, w, endH - 14);
 }
 
 function drawMiniGroup(bars, x, y, w, h) {
@@ -5720,23 +6058,24 @@ function drawMiniGroup(bars, x, y, w, h) {
 
 function drawMiniStage(bars, x, y, w, h) {
   const roomy = h >= 84;
-  const headH = roomy ? 14 : 11;
-  const labelW = Math.min(roomy ? 112 : 92, w * 0.36);
+  const headH = roomy ? 16 : 12;
+  const labelW = Math.min(roomy ? 128 : 92, w * 0.4);
   const trackX = x + labelW;
   const unitW = stageUnitWidth(bars, Math.max(30, w - labelW - 4));
   const uv = bars.unitValue > 0 ? bars.unitValue : 1;
-  const secH = h / 2;
-  const font = roomy ? 13 : 11;
-  ['before', 'after'].forEach(function (stage, si) {
+  const stages = bars.phase === 'before' ? ['before'] : (bars.phase === 'after' ? ['after'] : ['before', 'after']);
+  const secH = h / stages.length;
+  const font = roomy ? (stages.length === 1 ? 16 : 13) : 11;
+  stages.forEach(function (stage, si) {
     const top = y + si * secH;
-    ctx.font = '700 ' + (roomy ? 12 : 10) + 'px ' + FONT;
-    ctx.fillStyle = si ? COL.cyan : COL.dim;
+    ctx.font = '700 ' + (roomy ? (stages.length === 1 ? 15 : 12) : 10) + 'px ' + FONT;
+    ctx.fillStyle = stage === 'after' ? COL.cyan : COL.dim;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
-    ctx.fillText((si ? 'IN THE END' : 'AT FIRST') + (bars.equal === stage ? ' · SAME' : ''), x, top + headH - 2);
+    ctx.fillText((stage === 'after' ? 'IN THE END' : 'AT FIRST') + (bars.equal === stage ? ' · SAME' : ''), x, top + headH - 2);
     const rows = bars[stage] || [];
-    const rowH = (secH - headH) / 2;
-    const barH = Math.max(7, Math.min(roomy ? 15 : 10, rowH - 3));
+    const rowH = (secH - headH) / Math.max(1, rows.length);
+    const barH = Math.max(7, Math.min(roomy ? (stages.length === 1 ? 28 : 15) : 10, rowH - 4));
     const solids = [];
     rows.forEach(function (row, i) {
       const by = top + headH + i * rowH + (rowH - barH) / 2;
@@ -5776,12 +6115,18 @@ function drawMiniModel(bars, x, y, w, h) {
 }
 
 function drawCards() {
-  const steps = G.mode === 'duel' ? [0, 1, 2] : [G.step];
+  const last = missionStep();
+  const steps = G.mode === 'duel' ? (splitModel(G.puzzle) ? [0, 1, 2, 3] : [0, 1, 2]) : [G.step];
   steps.forEach(function (step) {
     const rects = cardRects(step);
     const options = currentOptions(step);
-    const revealCorrect = (G.mode !== 'duel' && ((step === 0 && G.after === 'helper') || (step === 1 && G.after === 'step2') || (step === 2 && G.surge > 0)))
-      || (G.mode === 'duel' && G.winner >= 0 && step === 2);
+    const phase = phaseOf(step);
+    const revealCorrect = (G.mode !== 'duel' && (
+      (phase === 'before' && G.after === 'afterModel')
+      || ((phase === 'model' || phase === 'after') && G.after === 'helper')
+      || (phase === 'helper' && G.after === 'step2')
+      || (phase === 'mission' && G.surge > 0)
+    )) || (G.mode === 'duel' && G.winner >= 0 && step === last);
     rects.forEach(function (r, i) {
       const opt = options[i];
       if (!opt) return;
@@ -5825,19 +6170,20 @@ function drawCards() {
             ctx.strokeRect(r.x + 3 + p, r.y + 3 + p, r.w - 6 - p * 2, r.h - 6 - p * 2);
           }
         });
-        ctx.font = '700 14px ' + FONT;
-        ctx.fillStyle = COL.dim;
+        ctx.font = '700 13px ' + FONT;
+        ctx.fillStyle = COL.cyan;
         ctx.textAlign = 'left';
-        if (step !== 0) ctx.fillText(step === 1 ? 'HELPER' : 'MISSION', r.x + 12, r.y + 18);
+        ctx.textBaseline = 'alphabetic';
+        ctx.fillText(duelStepLabel(step), r.x + 10, r.y + 16);
       }
-      if (step === 0) {
+      if (isModelStep(step)) {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.font = '700 18px ' + FONT;
         ctx.fillStyle = COL.gold;
-        ctx.fillText(opt.label || 'MODEL', r.x + r.w / 2, r.y + (G.mode === 'duel' ? 16 : 24));
-        const modelTop = r.y + (G.mode === 'duel' ? 26 : 40);
-        const modelH = r.h - (G.mode === 'duel' ? 44 : 68);
+        if (G.mode !== 'duel') ctx.fillText(opt.label || 'MODEL', r.x + r.w / 2, r.y + 24);
+        const modelTop = r.y + (G.mode === 'duel' ? 28 : 40);
+        const modelH = r.h - (G.mode === 'duel' ? 46 : 68);
         drawMiniModel(opt.bars, r.x + 10, modelTop, r.w - 20, modelH);
         ctx.font = '700 16px ' + FONT;
         ctx.fillStyle = COL.dim;
@@ -5850,18 +6196,20 @@ function drawCards() {
       ctx.textBaseline = 'middle';
       const num = fmt(opt.value);
       const cx = r.x + r.w / 2;
-      const cy = r.y + r.h * (G.mode === 'duel' ? 0.42 : 0.46);
+      const cy = r.y + r.h * (G.mode === 'duel' ? 0.58 : 0.46);
       ctx.beginPath();
-      ctx.arc(cx, cy, G.mode === 'duel' ? 18 : 34, 0, Math.PI * 2);
+      ctx.arc(cx, cy, G.mode === 'duel' ? 15 : 34, 0, Math.PI * 2);
       ctx.strokeStyle = hexAlpha(COL.gold, hovered || selectedSolo ? 0.85 : 0.4);
       ctx.lineWidth = 1.5;
       ctx.stroke();
-      ctx.font = '700 ' + (num.length > 5 ? 26 : (G.mode === 'duel' ? 28 : 46)) + 'px ' + FONT;
+      ctx.font = '700 ' + (num.length > 5 ? 26 : (G.mode === 'duel' ? 26 : 46)) + 'px ' + FONT;
       ctx.fillStyle = COL.ink;
       ctx.fillText(num, cx, cy);
-      ctx.font = '700 16px ' + FONT;
-      ctx.fillStyle = COL.gold;
-      ctx.fillText(G.puzzle ? G.puzzle.flavor.unit : '', r.x + r.w / 2, r.y + r.h - (G.mode === 'duel' ? 26 : r.h * 0.34));
+      if (G.mode !== 'duel') {
+        ctx.font = '700 16px ' + FONT;
+        ctx.fillStyle = COL.gold;
+        ctx.fillText(G.puzzle ? G.puzzle.flavor.unit : '', r.x + r.w / 2, r.y + r.h * 0.34);
+      }
       ctx.font = '700 15px ' + FONT;
       ctx.fillStyle = COL.dim;
       ctx.fillText(keyLegend(i), r.x + r.w / 2, r.y + r.h - (G.mode === 'duel' ? 10 : 22));
@@ -5958,6 +6306,10 @@ function drawTitle() {
         const info = DIFFS.filter(function (d) { return d.id === item.d; })[0];
         label = info.label;
         sub = info.rank;
+      } else if (item.type === 'timer') {
+        selected = G.timerEnabled;
+        label = G.timerEnabled ? 'TIMER: ON' : 'TIMER: OFF';
+        sub = G.timerEnabled ? 'Countdown + speed points' : 'No countdown';
       } else {
         label = 'START FORGE';
         selected = true;
@@ -6137,7 +6489,7 @@ function update(dt) {
         G.gate = 0;
         resolveGate();
       }
-    } else if (G.timerOn && !G.hidden) {
+    } else if (G.timerOn && G.timerEnabled && !G.hidden) {
       G.timer -= dt;
       if (G.timer <= 0) timeoutRound();
     }
@@ -6207,6 +6559,8 @@ window.__PCF = {
   invariantError: invariantError,
   buildOptions: buildOptions,
   buildModelOptions: buildModelOptions,
+  buildPhaseOptions: buildPhaseOptions,
+  phaseLook: phaseLook,
   modelDistractors: modelDistractors,
   modelSignature: modelSignature,
   compose: compose,
