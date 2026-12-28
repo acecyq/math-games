@@ -185,6 +185,9 @@
         <button id="btn-guide" class="btn-neon px-3.5 py-2 rounded-xl text-xs sm:text-sm font-extrabold bg-slate-800 hover:bg-slate-700 text-cyan-200 border-2 border-slate-500">
           ? Ladder Guide
         </button>
+        <button id="btn-music" class="btn-neon px-3.5 py-2 rounded-xl text-xs sm:text-sm font-extrabold bg-slate-800 hover:bg-slate-700 text-slate-100 border-2 border-slate-500">
+          🎵 Music On
+        </button>
         <button id="btn-mute" class="btn-neon px-3.5 py-2 rounded-xl text-xs sm:text-sm font-extrabold bg-slate-800 hover:bg-slate-700 text-slate-100 border-2 border-slate-500">
           🔊 Sound On
         </button>
@@ -240,6 +243,12 @@
             <button data-rounds="8" class="round-opt px-4 py-1.5 rounded-lg text-base sm:text-lg font-black font-mono-num text-slate-300">8</button>
             <button data-rounds="10" class="round-opt px-4 py-1.5 rounded-lg text-base sm:text-lg font-black font-mono-num text-slate-300">10</button>
           </div>
+          <span class="text-sm sm:text-base font-extrabold uppercase tracking-wider text-slate-300 sm:ml-4">Ladder method:</span>
+          <div id="ladder-picker" class="inline-flex rounded-xl bg-slate-950/85 border-2 border-slate-700 p-1 gap-1">
+            <button data-ladder="on" class="round-opt px-4 py-1.5 rounded-lg text-base sm:text-lg font-black text-slate-300">On</button>
+            <button data-ladder="off" class="round-opt px-4 py-1.5 rounded-lg text-base sm:text-lg font-black text-slate-300">Off</button>
+          </div>
+          <p id="ladder-desc" class="basis-full text-sm sm:text-base font-semibold text-slate-300"></p>
         </div>
 
         <!-- 4 Mode Buttons -->
@@ -465,7 +474,7 @@
         },
         {
           mode: 'LCM', numbers: [4, 6, 10], answer: 60, options: [30, 60, 120],
-          text: 'Grand opening free gifts: Every 4th customer gets a pen, every 6th a notebook, and every 10th a tote bag. Which customer gets all 3 gifts?'
+          text: 'Grand opening free gifts: Every 4th customer gets a pen, every 6th a notebook, and every 10th a tote bag. Which customer is the first to get all 3 gifts?'
         },
         {
           mode: 'LCM', numbers: [6, 8, 12], answer: 24, options: [12, 24, 48],
@@ -727,6 +736,9 @@
       const DEFAULT_ROUNDS = 8;
       const TWIST_SHARE = 0.4;
       const START_LIVES = 3;
+      const SETTINGS_KEY = 'factor-multiples-ladder-settings';
+      const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+      const lcm = (a, b) => (a * b) / gcd(a, b);
       const PLAYER_THEMES = [
         { id: 0, name: 'P1', color: '#00F0FF', glow: 'rgba(0, 240, 255, 0.45)', border: 'border-cyan-400/60', text: 'text-[#00F0FF]' },
         { id: 1, name: 'P2', color: '#FF2E93', glow: 'rgba(255, 46, 147, 0.45)', border: 'border-pink-400/60', text: 'text-[#FF2E93]' },
@@ -734,11 +746,86 @@
       ];
 
       // =========================================================================
-      // 2. WEB AUDIO API (Synthesized Sci-Fi SFX)
+      // 2. WEB AUDIO API (Synthesized Sci-Fi SFX + looping background music)
       // =========================================================================
+      const MUSIC_STEP = 0.29; // seconds per eighth note (~104 bpm)
+      const MUSIC_CHORDS = [
+        { root: 110.0, iv: [0, 3, 7, 12] },  // A minor
+        { root: 87.31, iv: [0, 4, 7, 12] },  // F major
+        { root: 130.81, iv: [0, 4, 7, 12] }, // C major
+        { root: 98.0, iv: [0, 4, 7, 12] }    // G major
+      ];
+      const MUSIC_ARP = [0, 1, 2, 3, 2, 1, 2, 1];
+
       const SFX = {
         ctx: null,
         muted: false,
+        musicOn: true,
+        musicGain: null,
+        musicNext: 0,
+        musicStep: 0,
+        noiseBuf: null,
+
+        // Called every frame; schedules a few notes ahead so the loop never stutters.
+        pumpMusic(intense) {
+          if (this.muted || !this.musicOn || !this.ctx || this.ctx.state !== 'running') return;
+          try {
+            if (!this.musicGain) {
+              this.musicGain = this.ctx.createGain();
+              this.musicGain.gain.value = 0.6;
+              this.musicGain.connect(this.ctx.destination);
+            }
+            const now = this.ctx.currentTime;
+            if (this.musicNext < now - 0.05) this.musicNext = now + 0.05;
+            while (this.musicNext < now + 0.3) {
+              this.musicNote(this.musicNext, this.musicStep, intense);
+              this.musicNext += MUSIC_STEP;
+              this.musicStep = (this.musicStep + 1) % (MUSIC_CHORDS.length * 8);
+            }
+          } catch (e) {}
+        },
+        musicNote(time, step, intense) {
+          const chord = MUSIC_CHORDS[Math.floor(step / 8)];
+          const i = step % 8;
+          const arpFreq = chord.root * 4 * Math.pow(2, chord.iv[MUSIC_ARP[i]] / 12);
+          this.musicOsc(time, arpFreq, 0.24, 'triangle', 0.035);
+          if (i % 4 === 0) this.musicOsc(time, chord.root, 0.55, 'sine', 0.08);
+          if (intense && i % 2 === 1) this.musicHat(time);
+        },
+        musicOsc(time, freq, dur, type, vol) {
+          const o = this.ctx.createOscillator();
+          const g = this.ctx.createGain();
+          o.type = type;
+          o.frequency.setValueAtTime(freq, time);
+          g.gain.setValueAtTime(vol, time);
+          g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+          o.connect(g);
+          g.connect(this.musicGain);
+          o.start(time);
+          o.stop(time + dur + 0.02);
+        },
+        musicHat(time) {
+          if (!this.noiseBuf) {
+            const len = Math.floor(this.ctx.sampleRate * 0.1);
+            this.noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+            const data = this.noiseBuf.getChannelData(0);
+            for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+          }
+          const src = this.ctx.createBufferSource();
+          src.buffer = this.noiseBuf;
+          const filter = this.ctx.createBiquadFilter();
+          filter.type = 'highpass';
+          filter.frequency.value = 6500;
+          const g = this.ctx.createGain();
+          g.gain.setValueAtTime(0.03, time);
+          g.gain.exponentialRampToValueAtTime(0.0001, time + 0.045);
+          src.connect(filter);
+          filter.connect(g);
+          g.connect(this.musicGain);
+          src.start(time);
+          src.stop(time + 0.06);
+        },
+
         ensure() {
           try {
             if (!this.ctx) {
@@ -878,6 +965,7 @@
 
         rounds: [],
         totalRounds: DEFAULT_ROUNDS,
+        ladderMode: true,
         roundIdx: 0,
         roundTime: 0,
         players: [],
@@ -940,6 +1028,9 @@
             document.getElementById('btn-rematch').addEventListener('click', () => this.startMatch(this.mode));
             document.getElementById('btn-mute').addEventListener('click', () => this.toggleMute());
 
+            this.loadSettings();
+            document.getElementById('btn-music').addEventListener('click', () => this.toggleMusic());
+
             const roundBtns = document.querySelectorAll('#round-picker .round-opt');
             const markRounds = () => roundBtns.forEach(b =>
               b.classList.toggle('is-active', Number(b.dataset.rounds) === this.totalRounds));
@@ -947,8 +1038,27 @@
               const n = Number(b.dataset.rounds);
               if (ROUND_CHOICES.includes(n)) this.totalRounds = n;
               markRounds();
+              this.saveSettings();
             }));
             markRounds();
+
+            const ladderBtns = document.querySelectorAll('#ladder-picker .round-opt');
+            const markLadder = () => {
+              ladderBtns.forEach(b => b.classList.toggle('is-active', (b.dataset.ladder === 'on') === this.ladderMode));
+              document.getElementById('ladder-desc').textContent = this.ladderMode
+                ? 'On: shoot primes to build the ladder step by step, then pick the answer.'
+                : 'Off: solve it your own way, then shoot the planet with the answer. Wrong planet = −1 ❤️';
+            };
+            ladderBtns.forEach(b => b.addEventListener('click', () => {
+              this.ladderMode = b.dataset.ladder === 'on';
+              markLadder();
+              this.saveSettings();
+            }));
+            markLadder();
+
+            const unlockAudio = () => SFX.ensure();
+            window.addEventListener('pointerdown', unlockAudio, { once: true });
+            window.addEventListener('keydown', unlockAudio, { once: true });
 
             const guide = document.getElementById('modal-guide');
             document.getElementById('btn-guide').addEventListener('click', () => guide.classList.remove('hidden'));
@@ -1002,6 +1112,7 @@
 
               let hit = null;
               for (const pl of this.planets) {
+                if (pl.val === null) continue;
                 const pos = this.getPlanetPos(pl);
                 if (Math.hypot(mx - pos.x, my - pos.y) <= pl.size * this.scale + 22) {
                   hit = pl;
@@ -1034,6 +1145,35 @@
         toggleMute() {
           SFX.muted = !SFX.muted;
           document.getElementById('btn-mute').textContent = SFX.muted ? '🔇 Muted' : '🔊 Sound On';
+        },
+
+        toggleMusic() {
+          SFX.ensure();
+          SFX.musicOn = !SFX.musicOn;
+          this.updateMusicButton();
+          this.saveSettings();
+        },
+
+        updateMusicButton() {
+          document.getElementById('btn-music').textContent = SFX.musicOn ? '🎵 Music On' : '🎵 Music Off';
+        },
+
+        loadSettings() {
+          try {
+            const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
+            if (ROUND_CHOICES.includes(saved.rounds)) this.totalRounds = saved.rounds;
+            if (typeof saved.ladder === 'boolean') this.ladderMode = saved.ladder;
+            if (typeof saved.music === 'boolean') SFX.musicOn = saved.music;
+          } catch (e) {}
+          this.updateMusicButton();
+        },
+
+        saveSettings() {
+          try {
+            localStorage.setItem(SETTINGS_KEY, JSON.stringify({
+              rounds: this.totalRounds, ladder: this.ladderMode, music: SFX.musicOn
+            }));
+          } catch (e) {}
         },
 
         resize() {
@@ -1133,6 +1273,7 @@
             botTimer: 1.5 + Math.random(),
             ladderSteps: [],
             currentRow: [],
+            wrongPicks: [],
             phase: 'playing'
           });
 
@@ -1156,7 +1297,7 @@
           document.getElementById('screen-game').classList.remove('hidden');
           document.getElementById('btn-menu').classList.remove('hidden');
           document.getElementById('hud-round').classList.remove('hidden');
-          document.getElementById('hud-mode').textContent = mode.toUpperCase() + ' MODE';
+          document.getElementById('hud-mode').textContent = mode.toUpperCase() + ' MODE' + (this.ladderMode ? '' : ' · NO LADDER');
 
           this.buildPlayerHUD();
           requestAnimationFrame(() => {
@@ -1227,6 +1368,17 @@
               ? 'Divide until EVERY number is 1, then adjust for excess or shortage!'
               : 'Divide until EVERY number is 1!';
           }
+          if (!this.ladderMode) {
+            document.getElementById('problem-goal').textContent = 'Work it out, then shoot the planet with the answer!';
+          }
+
+          const labels = this.ladderMode ? PRIMES : this.answerChoices(q);
+          this.planets.forEach((pl, i) => {
+            pl.val = i < labels.length ? labels[i] : null;
+            pl.size = this.ladderMode ? 31 : 36;
+            pl.pulse = 0;
+            pl.shield = 0;
+          });
 
           document.getElementById('problem-nums').textContent = (q.raw || q.numbers).join(', ');
           document.getElementById('problem-text').innerHTML =
@@ -1239,13 +1391,36 @@
             }
             p.ladderSteps = [];
             p.currentRow = [...q.numbers];
-            p.phase = q.setup ? 'setup' : 'playing';
-            p.botTimer = 1.4 + Math.random() * 1.1;
+            p.wrongPicks = [];
+            const needsSetup = q.setup && this.ladderMode;
+            p.phase = needsSetup ? 'setup' : 'playing';
+            p.botTimer = this.ladderMode ? 1.4 + Math.random() * 1.1 : 4.5 + Math.random() * 3;
             const confirmEl = document.getElementById('pconfirm-' + p.id);
             if (confirmEl) confirmEl.classList.add('hidden');
             this.renderLadder(p);
-            if (q.setup) this.openSetup(p);
+            if (needsSetup) this.openSetup(p);
           });
+        },
+
+        // Answer planets for ladder-off mode: the curated options plus a few plausible wrong values.
+        answerChoices(q) {
+          const choices = [...q.options];
+          if (typeof q.answer === 'number') {
+            const h = q.numbers.reduce(gcd);
+            const l = q.numbers.reduce(lcm);
+            const pool = [h, l, ...q.numbers, q.answer + 1, q.answer - 1, q.answer * 2, l + 1, l - 1, l * 2]
+              .sort(() => Math.random() - 0.5);
+            for (const v of pool) {
+              if (choices.length >= PRIMES.length) break;
+              if (Number.isInteger(v) && v > 1 && !choices.includes(v)) choices.push(v);
+            }
+          }
+          return choices.sort(() => Math.random() - 0.5);
+        },
+
+        answerHint(q) {
+          if (q.hint && !/ladder/i.test(q.hint)) return q.hint;
+          return q.setupHint || '';
         },
 
         showChoices(p, title, hint, choices, onPick) {
@@ -1383,6 +1558,7 @@
             const dy = Math.sin(p.angle);
             let best = Infinity;
             for (const pl of this.planets) {
+              if (pl.val === null) continue;
               const pos = this.getPlanetPos(pl);
               const vx = pos.x - p.x;
               const vy = pos.y - p.y;
@@ -1401,6 +1577,10 @@
           this.bolts.push({ x1: p.x, y1: p.y, x2: tx, y2: ty, color: p.theme.color, life: 0.22 });
 
           if (!hit) return;
+          if (!this.ladderMode) {
+            this.answerHit(p, hit, tx, ty);
+            return;
+          }
 
           const q = this.rounds[this.roundIdx];
           if (this.isPrimeValid(p, hit.val)) {
@@ -1444,6 +1624,35 @@
             this.spawnBurst(tx, ty, '#fb7185', 14);
             this.floatTexts.push({ x: tx, y: ty - 16, text: 'MISS! (' + hit.val + ')', color: '#fb7185', life: 0.8 });
             this.updatePlayerHUD(p);
+          }
+        },
+
+        answerHit(p, hit, tx, ty) {
+          const q = this.rounds[this.roundIdx];
+          if (hit.val === q.answer) {
+            const bonus = 250 + Math.max(20, Math.round(150 - this.roundTime * 3));
+            p.score += bonus;
+            p.phase = 'done';
+            SFX.complete();
+            if (!p.isBot) GamepadMgr.triggerHaptic(p.id, 0.45, 140);
+            hit.pulse = 1;
+            this.shake = 0.22;
+            this.spawnBurst(tx, ty, hit.color, 26);
+            this.shockwaves.push({ x: tx, y: ty, r: 8, color: hit.color, life: 0.45 });
+            this.arcs.push({ x1: tx, y1: ty, x2: p.x, y2: p.y, color: p.theme.color, life: 0.4 });
+            this.floatTexts.push({ x: tx, y: ty - 18, text: '✓ ' + hit.val + '! +' + bonus, color: p.theme.color, life: 1.1 });
+            this.updatePlayerHUD(p);
+            this.renderLadder(p);
+            this.advanceAfter(this.players.every(pl => this.isFinished(pl)) ? 900 : 4200);
+          } else if (p.wrongPicks.includes(hit.val)) {
+            this.floatTexts.push({ x: tx, y: ty - 16, text: 'Already tried!', color: '#94a3b8', life: 0.8 });
+          } else {
+            p.wrongPicks.push(hit.val);
+            hit.shield = 1;
+            this.spawnBurst(tx, ty, '#fb7185', 14);
+            this.floatTexts.push({ x: tx, y: ty - 16, text: 'Not ' + hit.val + '!', color: '#fb7185', life: 0.9 });
+            this.rejectPick(p, null);
+            if (p.phase !== 'out') this.renderLadder(p);
           }
         },
 
@@ -1505,6 +1714,20 @@
           if (!el) return;
           if (p.phase === 'out') {
             el.innerHTML = '<div class="font-sans text-base sm:text-lg font-black text-rose-300 text-center">💔 Out of lives!</div>';
+            return;
+          }
+          if (!this.ladderMode) {
+            const q = this.rounds[this.roundIdx];
+            let html;
+            if (p.phase === 'done') {
+              html = '<div class="text-base sm:text-lg font-black text-emerald-300">✅ Correct! The answer is ' + q.answer + '</div>';
+            } else {
+              html = '<div class="text-base sm:text-lg font-bold text-cyan-200">🎯 Shoot the planet with the answer!</div>';
+              const hint = this.answerHint(q);
+              if (hint) html += '<div class="text-xs sm:text-sm font-bold text-fuchsia-200 mt-1">💡 ' + hint + '</div>';
+              if (p.wrongPicks.length) html += '<div class="text-sm font-bold text-rose-300 mt-1">Not: ' + p.wrongPicks.join(', ') + '</div>';
+            }
+            el.innerHTML = '<div class="font-sans text-center">' + html + '</div>';
             return;
           }
           if (p.phase === 'setup') {
@@ -1576,6 +1799,7 @@
             this.lastTs = now;
 
             GamepadMgr.poll(dt, this);
+            SFX.pumpMusic(this.state === 'playing');
 
             if (this.state === 'playing') {
               this.roundTime += dt;
@@ -1610,9 +1834,11 @@
                 if (p.cooldown > 0) p.cooldown = Math.max(0, p.cooldown - dt);
                 if (p.recoil > 0) p.recoil = Math.max(0, p.recoil - dt * 5);
                 if (p.isBot && p.phase === 'playing') {
-                  const valid = PRIMES.filter(pr => this.isPrimeValid(p, pr));
-                  if (valid.length > 0) {
-                    const target = this.planets.find(pl => pl.val === valid[0]);
+                  const targetVal = this.ladderMode
+                    ? PRIMES.find(pr => this.isPrimeValid(p, pr))
+                    : this.rounds[this.roundIdx].answer;
+                  if (targetVal !== undefined) {
+                    const target = this.planets.find(pl => pl.val === targetVal);
                     if (target) {
                       const pos = this.getPlanetPos(target);
                       const want = Math.atan2(pos.y - p.y, pos.x - p.x);
@@ -1688,6 +1914,7 @@
           ctx.setLineDash([4, 8]);
           ctx.strokeStyle = 'rgba(148, 163, 184, 0.18)';
           for (const pl of this.planets) {
+            if (pl.val === null) continue;
             ctx.beginPath();
             ctx.ellipse(this.cx, this.cy, this.w * pl.rx * 0.72, this.h * pl.ry * 0.72, 0, 0, Math.PI * 2);
             ctx.stroke();
@@ -1703,8 +1930,9 @@
           ctx.arc(this.cx, this.cy, 48, 0, Math.PI * 2);
           ctx.fill();
 
-          // Orbiting Prime Planetoids
+          // Orbiting Prime / Answer Planetoids
           for (const pl of this.planets) {
+            if (pl.val === null) continue;
             const pos = this.getPlanetPos(pl);
             const rad = (pl.size * this.scale) * (1 + pl.pulse * 0.28);
 
@@ -1737,16 +1965,23 @@
             ctx.fill();
             ctx.stroke();
 
-            // Ultra-bold prime number label
-            const primeFontSize = Math.max(22, Math.min(40, Math.round(28 * this.scale)));
-            ctx.font = '900 ' + primeFontSize + 'px ui-monospace, SFMono-Regular, Menlo, monospace';
+            // Ultra-bold label, shrunk to fit long answers like "10:24" or "7 p.m."
+            const label = String(pl.val);
+            let labelSize = Math.max(22, Math.min(40, Math.round(28 * this.scale)));
+            ctx.font = '900 ' + labelSize + 'px ui-monospace, SFMono-Regular, Menlo, monospace';
+            const maxW = rad * 1.8;
+            const textW = ctx.measureText(label).width;
+            if (textW > maxW) {
+              labelSize = Math.max(12, Math.floor(labelSize * maxW / textW));
+              ctx.font = '900 ' + labelSize + 'px ui-monospace, SFMono-Regular, Menlo, monospace';
+            }
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
             ctx.lineWidth = 5;
             ctx.strokeStyle = '#020617';
-            ctx.strokeText(String(pl.val), pos.x, pos.y + 1);
+            ctx.strokeText(label, pos.x, pos.y + 1);
             ctx.fillStyle = '#ffffff';
-            ctx.fillText(String(pl.val), pos.x, pos.y + 1);
+            ctx.fillText(label, pos.x, pos.y + 1);
           }
 
           // Curved energy transfer arcs
