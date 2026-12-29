@@ -3111,7 +3111,11 @@ function invariantError(puzzle) {
     const bad = equationError(texts[i]);
     if (bad) return 'bad equation ' + bad;
   }
-  return '';
+  const modelErr = splitModel(puzzle)
+    ? (optionSetError(buildPhaseOptions(puzzle, 'before')) || optionSetError(buildPhaseOptions(puzzle, 'after')))
+    : optionSetError(buildModelOptions(puzzle));
+  if (modelErr) return modelErr;
+  return optionSetError(buildOptions(puzzle.step1)) || optionSetError(buildOptions(puzzle.step2)) || '';
 }
 
 function cloneBars(bars) {
@@ -3139,32 +3143,79 @@ function rowsLookSame(rows, lookOf) {
   return rows.every(function (row) { return lookOf(row) === first; });
 }
 
+function rowKey(row) {
+  return row ? String(row.tag || row.label || '') : '';
+}
+
+function labeledLook(rows, lookOf) {
+  if (!rows || !rows.length) return '';
+  if (rowsLookSame(rows, lookOf)) return lookOf(rows[0] || {});
+  return rows.map(function (row) { return rowKey(row) + '=' + lookOf(row); }).slice().sort().join('/');
+}
+
+function transferNowLook(row) {
+  return String(row && row.value ? row.value : '');
+}
+
+function alignRowsTo(rows, template) {
+  if (!rows || !template || rows.length !== template.length) return rows;
+  const unused = rows.slice();
+  const out = [];
+  for (let i = 0; i < template.length; i++) {
+    const key = rowKey(template[i]);
+    let found = -1;
+    for (let j = 0; j < unused.length; j++) {
+      if (rowKey(unused[j]) === key) { found = j; break; }
+    }
+    if (found < 0) return rows;
+    out.push(unused.splice(found, 1)[0]);
+  }
+  return unused.length ? rows : out;
+}
+
+function alignModelRows(bars, puzzle) {
+  if (!bars || !puzzle || !puzzle.bars) return bars;
+  if (bars.mode === 'compare' && puzzle.bars.rows) bars.rows = alignRowsTo(bars.rows, puzzle.bars.rows);
+  if (bars.mode === 'transfer') {
+    if (bars.now && puzzle.bars.now) bars.now = alignRowsTo(bars.now, puzzle.bars.now);
+    if (bars.end && puzzle.bars.end) bars.end = alignRowsTo(bars.end, puzzle.bars.end);
+  }
+  if (bars.mode === 'group' && puzzle.bars.groups) bars.groups = alignRowsTo(bars.groups, puzzle.bars.groups);
+  if (bars.mode === 'stage') {
+    if (bars.before && puzzle.bars.before) bars.before = alignRowsTo(bars.before, puzzle.bars.before);
+    if (bars.after && puzzle.bars.after) bars.after = alignRowsTo(bars.after, puzzle.bars.after);
+  }
+  return bars;
+}
+
+function swappedRowBars(rows) {
+  if (!rows || rows.length < 2) return rows;
+  const next = rows.map(function (row) { return Object.assign({}, row); });
+  const keys = ['segments', 'trim', 'trimLabel', 'note', 'value', 'count', 'extra'];
+  const first = {};
+  keys.forEach(function (key) { first[key] = next[0][key]; });
+  keys.forEach(function (key) {
+    next[0][key] = next[1][key];
+    next[1][key] = first[key];
+  });
+  next.forEach(function (row) {
+    if (row.segments) row.segments = cloneBars(row.segments);
+  });
+  return next;
+}
+
 function phaseLook(bars) {
   if (!bars) return '';
   if (bars.mode === 'stage' && (bars.phase === 'before' || bars.phase === 'after')) {
     const key = bars.phase;
     const rows = bars[key] || [];
-    const same = rowsLookSame(rows, stageBarLook);
-    const body = same
-      ? stageBarLook(rows[0])
-      : rows.map(function (row) { return (row.tag || row.label || '') + '=' + stageBarLook(row); }).join('/');
-    return 'stage-' + key + ':' + body + ':' + (bars.equal === key ? 1 : 0);
+    return 'stage-' + key + ':' + labeledLook(rows, stageBarLook) + ':' + (bars.equal === key ? 1 : 0);
   }
   if (bars.mode === 'transfer' && bars.phase === 'before') {
-    const rows = bars.now || [];
-    const same = rows.length > 1 && rows.every(function (row) { return row.value === rows[0].value; });
-    const body = same
-      ? String(rows[0] ? rows[0].value : '')
-      : rows.map(function (row) { return (row.tag || row.label || '') + '=' + row.value; }).join('/');
-    return 'transfer-now:' + body;
+    return 'transfer-now:' + labeledLook(bars.now || [], transferNowLook);
   }
   if (bars.mode === 'transfer' && bars.phase === 'after') {
-    const rows = bars.end || [];
-    const same = rowsLookSame(rows, transferEndLook);
-    const body = same
-      ? transferEndLook(rows[0])
-      : rows.map(function (row) { return (row.tag || row.label || '') + '=' + transferEndLook(row); }).join('/');
-    return 'transfer-end:' + body;
+    return 'transfer-end:' + labeledLook(bars.end || [], transferEndLook);
   }
   return modelSignature(bars);
 }
@@ -3186,18 +3237,18 @@ function modelSignature(bars) {
     return 'equalize:' + rowSig(bars.high) + ':' + rowSig(bars.low) + ':' + (bars.diff || 0) + ':' + (bars.equal ? 1 : 0) + ':' + (bars.halfGap ? 1 : 0) + ':' + (bars.swapped ? 1 : 0);
   }
   if (bars.mode === 'transfer') {
-    if (bars.phase === 'before') return 'transfer-now:' + (bars.now || []).map(rowSig).join('|');
-    if (bars.phase === 'after') return 'transfer-end:' + (bars.end || []).map(rowSig).join('|');
-    return 'transfer:' + (bars.now || []).map(rowSig).join('|') + '>' + (bars.end || []).map(rowSig).join('|') + ':' + (bars.hideEnd ? 1 : 0);
+    if (bars.phase === 'before') return 'transfer-now:' + (bars.now || []).map(rowSig).slice().sort().join('|');
+    if (bars.phase === 'after') return 'transfer-end:' + (bars.end || []).map(rowSig).slice().sort().join('|');
+    return 'transfer:' + (bars.now || []).map(rowSig).slice().sort().join('|') + '>' + (bars.end || []).map(rowSig).slice().sort().join('|') + ':' + (bars.hideEnd ? 1 : 0);
   }
   if (bars.mode === 'group') {
-    return 'group:' + (bars.groups || []).map(rowSig).join('|') + ':' + (bars.flat ? 1 : 0);
+    return 'group:' + (bars.groups || []).map(rowSig).slice().sort().join('|') + ':' + (bars.flat ? 1 : 0);
   }
   if (bars.mode === 'stage') {
     const stageSig = function (row) { return rowSig(row) + '~' + (row.trim || 0); };
-    if (bars.phase === 'before') return 'stage-before:' + (bars.before || []).map(stageSig).join('|') + ':' + (bars.equal === 'before' ? 1 : 0);
-    if (bars.phase === 'after') return 'stage-after:' + (bars.after || []).map(stageSig).join('|') + ':' + (bars.equal === 'after' ? 1 : 0);
-    return 'stage:' + (bars.before || []).map(stageSig).join('|') + '>' + (bars.after || []).map(stageSig).join('|') + ':' + (bars.equal || '');
+    if (bars.phase === 'before') return 'stage-before:' + (bars.before || []).map(stageSig).slice().sort().join('|') + ':' + (bars.equal === 'before' ? 1 : 0);
+    if (bars.phase === 'after') return 'stage-after:' + (bars.after || []).map(stageSig).slice().sort().join('|') + ':' + (bars.equal === 'after' ? 1 : 0);
+    return 'stage:' + (bars.before || []).map(stageSig).slice().sort().join('|') + '>' + (bars.after || []).map(stageSig).slice().sort().join('|') + ':' + (bars.equal || '');
   }
   return bars.mode || '';
 }
@@ -3247,9 +3298,9 @@ function modelFallbacks(puzzle) {
     const noEnd = cloneBars(bars);
     noEnd.hideEnd = true;
     list.push({ bars: noEnd, tip: 'A transfer changes the bars. Draw the END model as well as the NOW bars.' });
-    const reversed = cloneBars(bars);
-    reversed.end = reversed.end.slice().reverse();
-    list.push({ bars: reversed, tip: 'The END bars are on the wrong machines. Match each ending bar to the machine named in the story.' });
+    const swappedEnd = cloneBars(bars);
+    swappedEnd.end = swappedRowBars(swappedEnd.end);
+    list.push({ bars: swappedEnd, tip: 'The END bars are on the wrong machines. Match each ending bar to the machine named in the story.' });
   } else if (bars.mode === 'group') {
     const equal = cloneBars(bars);
     equal.groups.forEach(function (g) { g.extra = 0; });
@@ -3321,9 +3372,9 @@ function modelDistractors(puzzle) {
       return Object.assign({}, row, { segments: [{ t: 'unit', n: 1 }] });
     });
     add(equalEnd, 'The END bars are not equal. Follow the ending comparison in the story.');
-    const reversed = cloneBars(bars);
-    reversed.end = bars.end.slice().reverse();
-    add(reversed, 'The END bars are on the wrong machines. Match each ending bar to the machine named in the story.');
+    const swappedEnd = cloneBars(bars);
+    swappedEnd.end = swappedRowBars(swappedEnd.end);
+    add(swappedEnd, 'The END bars are on the wrong machines. Match each ending bar to the machine named in the story.');
     add({
       mode: 'equalize',
       high: bars.now[0].value >= bars.now[1].value ? bars.now[0] : bars.now[1],
@@ -3381,7 +3432,7 @@ function phaseFallbacks(puzzle, phase) {
     const rows = stageRowsOf(bars, phase);
     if (!rowsLookSame(rows, stageBarLook)) {
       const swapped = phaseBars(bars, phase);
-      swapped[key] = swapped[key].slice().reverse();
+      swapped[key] = swappedRowBars(swapped[key]);
       list.push({ bars: swapped, tip: 'The bars are on the wrong machines. Match each bar to the machine named in the story.' });
     }
     const equal = phaseBars(bars, phase);
@@ -3431,7 +3482,7 @@ function phaseFallbacks(puzzle, phase) {
     list.push({ bars: low, tip: 'Use both starting amounts from the story.' });
   } else if (bars.mode === 'transfer') {
     const swapped = phaseBars(bars, phase);
-    swapped.end = swapped.end.slice().reverse();
+    swapped.end = swappedRowBars(swapped.end);
     list.push({ bars: swapped, tip: 'The END bars are on the wrong machines.' });
     const equal = phaseBars(bars, phase);
     equal.end = equal.end.map(function (row) {
@@ -3460,17 +3511,48 @@ function phaseFallbacks(puzzle, phase) {
   return list;
 }
 
+function optionCardLook(opt) {
+  if (!opt) return '';
+  if (typeof opt.value === 'number') return 'num:' + opt.value;
+  if (!opt.bars) return '';
+  return opt.bars.phase ? phaseLook(opt.bars) : modelSignature(opt.bars);
+}
+
+function optionSetError(options) {
+  if (!options || options.length !== 4) return 'need 4 cards';
+  const seen = {};
+  let correct = 0;
+  for (let i = 0; i < options.length; i++) {
+    const look = optionCardLook(options[i]);
+    if (!look) return 'blank card';
+    if (seen[look]) return 'duplicate card';
+    seen[look] = true;
+    if (options[i].correct) correct++;
+  }
+  if (correct !== 1) return 'need one correct';
+  return '';
+}
+
+function optionMatchesAnswer(opt, options) {
+  if (!opt) return false;
+  if (opt.correct) return true;
+  const right = (options || []).filter(function (item) { return item && item.correct; })[0];
+  return !!(right && optionCardLook(opt) && optionCardLook(opt) === optionCardLook(right));
+}
+
 function buildPhaseOptions(puzzle, phase) {
-  const correct = phaseBars(puzzle.bars, phase);
+  const correct = alignModelRows(phaseBars(puzzle.bars, phase), puzzle);
   const chosen = [{ bars: correct, correct: true, tip: '', label: '' }];
   const seen = {};
   seen[phaseLook(correct)] = true;
   const pool = [];
   modelDistractors(puzzle).forEach(function (d) {
     if (!d || !d.bars || d.bars.mode !== puzzle.bars.mode) return;
-    pool.push({ bars: phaseBars(d.bars, phase), tip: d.tip });
+    pool.push({ bars: alignModelRows(phaseBars(d.bars, phase), puzzle), tip: d.tip });
   });
-  phaseFallbacks(puzzle, phase).forEach(function (d) { pool.push(d); });
+  phaseFallbacks(puzzle, phase).forEach(function (d) {
+    pool.push({ bars: alignModelRows(cloneBars(d.bars), puzzle), tip: d.tip });
+  });
   const mixed = shuffle(pool);
   for (let i = 0; i < mixed.length && chosen.length < 4; i++) {
     const look = phaseLook(mixed[i].bars);
@@ -3486,20 +3568,21 @@ function buildPhaseOptions(puzzle, phase) {
 
 function buildModelOptions(puzzle) {
   const chosen = [{
-    bars: cloneBars(puzzle.bars),
+    bars: alignModelRows(cloneBars(puzzle.bars), puzzle),
     correct: true,
     tip: '',
     label: ''
   }];
   const seen = {};
-  seen[modelSignature(puzzle.bars)] = true;
+  seen[modelSignature(chosen[0].bars)] = true;
   const distractors = shuffle(modelDistractors(puzzle));
   for (let i = 0; i < distractors.length && chosen.length < 4; i++) {
-    const sig = modelSignature(distractors[i].bars);
+    const bars = alignModelRows(cloneBars(distractors[i].bars), puzzle);
+    const sig = modelSignature(bars);
     if (seen[sig]) continue;
     seen[sig] = true;
     chosen.push({
-      bars: distractors[i].bars,
+      bars: bars,
       correct: false,
       tip: distractors[i].tip,
       label: ''
@@ -3771,7 +3854,7 @@ function choose(playerIndex, cardIndex) {
     const options = currentOptions(d.step);
     const opt = options[cardIndex];
     if (!opt) return;
-    if (opt.correct) {
+    if (optionMatchesAnswer(opt, options)) {
       G.correctSteps++;
       sfx.snap();
       if (isModelStep(d.step)) {
@@ -3852,7 +3935,7 @@ function choose(playerIndex, cardIndex) {
   const options = currentOptions(G.step);
   const opt = options[cardIndex];
   if (!opt) return;
-  if (opt.correct) {
+  if (optionMatchesAnswer(opt, options)) {
     G.correctSteps++;
     if (isModelStep(G.step)) {
       sfx.snap();
@@ -6138,7 +6221,7 @@ function drawCards() {
       if (miss) {
         cardFill.addColorStop(0, 'rgba(128, 28, 46, 0.98)');
         cardFill.addColorStop(1, 'rgba(42, 8, 18, 0.98)');
-      } else if (opt.correct && revealCorrect) {
+      } else if (optionMatchesAnswer(opt, options) && revealCorrect) {
         cardFill.addColorStop(0, 'rgba(32, 118, 74, 0.98)');
         cardFill.addColorStop(1, 'rgba(8, 42, 30, 0.98)');
       } else {
@@ -6148,10 +6231,10 @@ function drawCards() {
       ctx.fillStyle = cardFill;
       ctx.fill();
       ctx.lineWidth = hovered || selectedSolo ? 3 : 1.5;
-      ctx.strokeStyle = miss ? COL.red : (opt.correct && revealCorrect ? COL.green : (hovered || selectedSolo ? COL.cyan : 'rgba(150,200,230,0.4)'));
+      ctx.strokeStyle = miss ? COL.red : (optionMatchesAnswer(opt, options) && revealCorrect ? COL.green : (hovered || selectedSolo ? COL.cyan : 'rgba(150,200,230,0.4)'));
       ctx.stroke();
       const tick = 8;
-      ctx.strokeStyle = hexAlpha(miss ? COL.red : (opt.correct && revealCorrect ? COL.green : COL.cyan), 0.8);
+      ctx.strokeStyle = hexAlpha(miss ? COL.red : (optionMatchesAnswer(opt, options) && revealCorrect ? COL.green : COL.cyan), 0.8);
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(r.x + 8, r.y + 8 + tick);
