@@ -1851,8 +1851,17 @@ function driveCam(road) {
   }
   return { camX: camX, heading: heading };
 }
+function driveView(s) {
+  s = s || L.stage || { x: 0, y: 0, w: L.w || 800, h: 400 };
+  return {
+    horizon: s.y + s.h * 0.22,
+    ground: s.y + s.h * 0.78,
+    dash: s.y + s.h * 0.905
+  };
+}
 function driveProject(wx, wy, road, cam) {
   var s = L.stage || road;
+  var view = driveView(s);
   var jeepY = driveNowY(road);
   var ahead = jeepY - wy;
   var nearZ = 54;
@@ -1860,17 +1869,21 @@ function driveProject(wx, wy, road, cam) {
   var z = Math.max(16, ahead + nearZ);
   var persp = nearZ / z;
   var t = (1 / z - 1 / farZ) / (1 / nearZ - 1 / farZ);
-  t = clamp(t, -0.08, 1.18);
-  var horizon = s.y + s.h * 0.17;
-  var ground = s.y + s.h * 0.84;
+  var dashT = (view.dash - view.horizon) / Math.max(1, view.ground - view.horizon);
+  t = clamp(t, -0.04, dashT + 0.04);
   var vanishX = s.x + s.w * 0.5 + cam.heading * s.w * 0.07;
   var xScale = (s.w * 0.34) / Math.max(28, trackHalf(road));
   return {
     x: vanishX + (wx - cam.camX) * persp * xScale,
-    y: horizon + (ground - horizon) * t,
+    y: view.horizon + (view.ground - view.horizon) * t,
     s: persp,
     z: z
   };
+}
+function driveOffRoad(x, y, road) {
+  var half = trackHalf(road);
+  var center = trackCenter(distAtY(state.drive ? state.drive.dist : 0, road, y), road);
+  return Math.abs(x - center) > half;
 }
 function mouseSteer(jeepX) {
   if (state.time - state.mouse.at > 0.28) return 0;
@@ -1887,12 +1900,16 @@ function mouseSteer(jeepX) {
   }
   return clamp((state.mouse.x - visualX) / 78, -1, 1);
 }
-function stepJeep(x, heading, axis, dt) {
+function stepJeep(x, heading, axis, dt, offroad) {
   var tune = driveTune();
-  if (Math.abs(axis) > 0.04) heading += axis * tune.turn * dt;
-  else heading += (0 - heading) * Math.min(1, 2.4 * dt);
+  var turn = tune.turn * (offroad ? 0.58 : 1);
+  var grip = offroad ? 1.05 : 2.4;
+  var slide = offroad ? 1.18 : 1;
+  if (Math.abs(axis) > 0.04) heading += axis * turn * dt;
+  else heading += (0 - heading) * Math.min(1, grip * dt);
+  if (offroad) heading += Math.sin(state.time * 17 + x * 0.04) * 0.55 * dt;
   heading = clamp(heading, -0.95, 0.95);
-  x += Math.sin(heading) * tune.lateral * dt;
+  x += Math.sin(heading) * tune.lateral * slide * dt;
   return { x: x, heading: heading };
 }
 function initDrive() {
@@ -1909,7 +1926,8 @@ function initDrive() {
   state.drive = {
     t: 0, dist: 0, phase: Math.random() * Math.PI * 2, ready: false,
     x: 0, heading: 0, xs: xs, headings: headings,
-    hits: hits0, inv: inv, teamHits: 0, teamInv: 0, wrecked: [false, false, false], done: false
+    hits: hits0, inv: inv, teamHits: 0, teamInv: 0, wrecked: [false, false, false], done: false,
+    offroad: false, offroads: [false, false, false], bump: 0
   };
 }
 function driveTreeList(dist, road) {
@@ -2021,7 +2039,8 @@ function updateDrive(dt) {
     d.ready = true;
   }
   d.t += dt;
-  d.dist += tune.scroll * dt;
+  var pace = (state.mode !== 'duel' && d.offroad) ? 0.76 : 1;
+  d.dist += tune.scroll * dt * pace;
   var half = trackHalf(road);
   var trees = driveTreeList(d.dist, road);
   if (state.mode === 'duel') {
@@ -2034,45 +2053,49 @@ function updateDrive(dt) {
       alive += 1;
       var axis = steerAxis(i);
       if (i === 0 && Math.abs(axis) < 0.04) axis = mouseSteer(d.xs[i]);
-      var stepped = stepJeep(d.xs[i], d.headings[i], axis, dt);
+      var jy = driveJeepY(road, i);
+      var stepped = stepJeep(d.xs[i], d.headings[i], axis, dt, d.offroads[i]);
       d.xs[i] = clamp(stepped.x, road.x - 16, road.x + road.w + 16);
       d.headings[i] = stepped.heading;
       if (d.inv[i] > 0) d.inv[i] -= dt;
-      var jy = driveJeepY(road, i);
       var center = trackCenter(distAtY(d.dist, road, jy), road);
+      d.offroads[i] = driveOffRoad(d.xs[i], jy, road);
       if (d.inv[i] <= 0 && treeStrike(d.xs[i], jy, trees)) {
         loseDriveLife(i, d.xs[i], jy);
         d.inv[i] = 1.15;
         d.xs[i] = d.xs[i] + (center - d.xs[i]) * 0.7;
         d.headings[i] *= 0.2;
-      } else if (Math.abs(d.xs[i] - center) > half + 36) {
+      } else if (Math.abs(d.xs[i] - center) > half + 52) {
         d.xs[i] = markOffTrack(d.xs[i], center, half);
         d.headings[i] *= 0.45;
       }
     }
+    d.offroad = d.offroads.some(Boolean);
     if (!alive) { finishDrive(true); return; }
   } else {
     var axisT = 0;
     for (var j = 0; j < state.players.length; j++) axisT += steerAxis(j);
     axisT = clamp(axisT, -1, 1);
     if (Math.abs(axisT) < 0.04) axisT = mouseSteer(d.x);
-    var moved = stepJeep(d.x, d.heading, axisT, dt);
+    var moved = stepJeep(d.x, d.heading, axisT, dt, d.offroad);
     d.x = clamp(moved.x, road.x - 16, road.x + road.w + 16);
     d.heading = moved.heading;
     if (d.teamInv > 0) d.teamInv -= dt;
     var jyT = driveJeepY(road, 0);
     var teamCenter = trackCenter(distAtY(d.dist, road, jyT), road);
+    d.offroad = driveOffRoad(d.x, jyT, road);
     if (d.teamInv <= 0 && treeStrike(d.x, jyT, trees)) {
       loseDriveLife(0, d.x, jyT);
       d.teamInv = 1.15;
       d.x = d.x + (teamCenter - d.x) * 0.7;
       d.heading *= 0.2;
       if (state.hearts <= 0) { finishDrive(true); return; }
-    } else if (Math.abs(d.x - teamCenter) > half + 36) {
+    } else if (Math.abs(d.x - teamCenter) > half + 52) {
       d.x = markOffTrack(d.x, teamCenter, half);
       d.heading *= 0.45;
     }
   }
+  d.bump = d.offroad ? 1 : Math.max(0, (d.bump || 0) - dt * 3);
   if (d.t >= tune.dur) finishDrive(false);
 }
 function huntDur(night) {
@@ -3745,58 +3768,113 @@ function drawJeep(x, y, sc, color, heading) {
   ctx.restore();
 }
 function drawJeepRear(x, y, sc, color, heading) {
+  var paint = color || '#c0392b';
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate((heading || 0) * 0.16);
   ctx.scale(sc || 1, sc || 1);
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
-  ctx.fillStyle = 'rgba(20, 16, 8, 0.30)';
+  ctx.fillStyle = 'rgba(20, 16, 8, 0.36)';
   ctx.beginPath();
-  ctx.ellipse(0, 16, 28, 7, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, 23, 40, 7.5, 0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = '#161616';
-  pathRound(-26, 4, 12, 16, 3);
-  ctx.fill();
-  pathRound(14, 4, 12, 16, 3);
-  ctx.fill();
-  ctx.fillStyle = '#5a5a5a';
-  ctx.fillRect(-23, 9, 6, 6);
-  ctx.fillRect(17, 9, 6, 6);
-  ctx.fillStyle = color || '#c0392b';
-  pathRound(-20, -18, 40, 28, 6);
-  ctx.fill();
-  ctx.fillStyle = 'rgba(255,255,255,0.14)';
-  pathRound(-16, -14, 32, 8, 3);
-  ctx.fill();
-  ctx.fillStyle = '#1a1612';
-  pathRound(-13, -28, 26, 16, 4);
-  ctx.fill();
-  ctx.fillStyle = '#8ecae0';
-  pathRound(-10, -25, 20, 11, 3);
-  ctx.fill();
-  ctx.fillStyle = 'rgba(255,255,255,0.55)';
-  ctx.fillRect(-7, -23, 3, 5);
-  ctx.fillStyle = '#241c14';
-  ctx.fillRect(-18, -6, 36, 3);
+  function tire(tx) {
+    ctx.fillStyle = '#121212';
+    pathRound(tx - 8.5, -1, 17, 25, 5);
+    ctx.fill();
+    ctx.fillStyle = '#2a2a2a';
+    pathRound(tx - 6, 2, 12, 19, 3.5);
+    ctx.fill();
+    ctx.fillStyle = '#6d6d6d';
+    pathRound(tx - 3.4, 6, 6.8, 11, 2);
+    ctx.fill();
+    ctx.fillStyle = '#efe6d4';
+    ctx.fillRect(tx - 1.3, 9, 2.6, 5);
+  }
+  tire(-30);
+  tire(30);
   ctx.fillStyle = '#1a1a1a';
-  ctx.beginPath();
-  ctx.arc(0, 2, 7.2, 0, Math.PI * 2);
+  pathRound(-35, 16, 11, 8, 2);
   ctx.fill();
-  ctx.strokeStyle = '#d9d2c4';
-  ctx.lineWidth = 1.4;
-  ctx.beginPath();
-  ctx.arc(0, 2, 3.2, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.fillStyle = '#e23b4a';
-  pathRound(-18, 6, 8, 5, 1.5);
+  pathRound(24, 16, 11, 8, 2);
   ctx.fill();
-  pathRound(10, 6, 8, 5, 1.5);
+  ctx.fillStyle = paint;
+  ctx.beginPath();
+  ctx.moveTo(-27, -12);
+  ctx.lineTo(27, -12);
+  ctx.lineTo(33, 16);
+  ctx.lineTo(-33, 16);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = paint;
+  pathRound(-37, 3, 16, 14, 6);
+  ctx.fill();
+  pathRound(21, 3, 16, 14, 6);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.16)';
+  pathRound(-22, -10, 18, 7, 3);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(0,0,0,0.18)';
+  pathRound(-32, 10, 64, 6, 2);
   ctx.fill();
   ctx.fillStyle = '#f0c14b';
-  ctx.fillRect(-6, 8, 12, 4);
+  ctx.fillRect(-24, -1, 48, 3.2);
+  ctx.fillStyle = '#5a4630';
+  pathRound(-21, -36, 42, 26, 6);
+  ctx.fill();
+  ctx.fillStyle = '#c9b07a';
+  pathRound(-18, -34, 36, 9, 4);
+  ctx.fill();
+  ctx.fillStyle = '#2a2118';
+  pathRound(-16, -26, 32, 15, 3);
+  ctx.fill();
+  ctx.fillStyle = '#9fd4ea';
+  pathRound(-13, -24, 26, 11, 3);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  ctx.fillRect(-8, -21, 4, 6);
+  ctx.strokeStyle = '#2a2118';
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(-18, -36);
+  ctx.lineTo(-18, -42);
+  ctx.lineTo(18, -42);
+  ctx.lineTo(18, -36);
+  ctx.stroke();
+  ctx.fillStyle = '#c4a574';
+  ctx.fillRect(-16, -44, 32, 3);
+  ctx.fillStyle = '#171717';
+  ctx.beginPath();
+  ctx.arc(0, 6, 10.8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#d9d2c4';
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.arc(0, 6, 4.8, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.fillStyle = '#8a8478';
+  ctx.beginPath();
+  ctx.arc(0, 6, 1.8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#c9a227';
+  pathRound(18, -10, 9, 14, 2);
+  ctx.fill();
+  ctx.fillStyle = '#8a7018';
+  ctx.fillRect(20.5, -12, 4, 3);
+  ctx.fillStyle = '#8a1d18';
+  pathRound(-29, 8, 11, 7, 2);
+  ctx.fill();
+  pathRound(18, 8, 11, 7, 2);
+  ctx.fill();
+  ctx.fillStyle = '#ff6b5a';
+  ctx.fillRect(-27, 10, 7, 2.4);
+  ctx.fillRect(20, 10, 7, 2.4);
   ctx.fillStyle = '#2a1c10';
-  ctx.fillRect(-4, 9, 8, 2);
+  pathRound(-31, 16, 62, 7, 2);
+  ctx.fill();
+  ctx.fillStyle = '#e7c99a';
+  ctx.fillRect(-10, 17.4, 20, 4);
   ctx.restore();
 }
 function drawHearts(x, y, n, maxN) {
@@ -3999,8 +4077,8 @@ function drawDeck() {
     var legendMax = Math.max(90, r.w - feedW - 28);
     var legend = state.stage === 4
       ? (state.mode === 'duel'
-        ? 'Steer the 4×4. P1: A D or arrows. P2: J L. P3: arrows. A tree costs that hunter a life.'
-        : 'Steer: A D, arrows, or mouse. Stay on the driveway. A tree costs a heart.')
+        ? 'Steer the 4×4. P1: A D or arrows. P2: J L. P3: arrows. Grass skids. A tree costs that hunter a life.'
+        : 'Steer: A D, arrows, or mouse. Stay on the driveway. Grass makes the 4×4 skid and bounce. A tree costs a heart.')
       : (state.stage === 5 || state.stage === 6)
       ? (state.mode === 'duel'
         ? 'Shoot chargers before they reach a hunter. A bite costs that hunter a life.'
@@ -4805,25 +4883,29 @@ function drawDriveScene() {
   var road = roadRect();
   var dist = state.drive ? state.drive.dist : 0;
   var cam = driveCam(road);
-  var sky = ctx.createLinearGradient(0, s.y, 0, s.y + s.h);
+  var view = driveView(s);
+  var sky = ctx.createLinearGradient(0, s.y, 0, view.horizon);
   sky.addColorStop(0, '#8fd0ea');
-  sky.addColorStop(0.22, '#f6d98a');
-  sky.addColorStop(0.38, '#d7b06a');
-  sky.addColorStop(1, '#6eaa4c');
+  sky.addColorStop(0.7, '#f6d98a');
+  sky.addColorStop(1, '#e7c27a');
   ctx.fillStyle = sky;
   ctx.fillRect(s.x, s.y, s.w, s.h);
-  drawSun(s.x + s.w - 70, s.y + 36, 16);
+  drawSun(s.x + s.w - 70, s.y + 34, 16);
   ctx.fillStyle = '#c9a56e';
   ctx.beginPath();
-  ctx.moveTo(s.x, s.y + s.h * 0.28);
-  ctx.quadraticCurveTo(s.x + s.w * 0.22, s.y + s.h * 0.18, s.x + s.w * 0.4, s.y + s.h * 0.27);
-  ctx.quadraticCurveTo(s.x + s.w * 0.62, s.y + s.h * 0.16, s.x + s.w, s.y + s.h * 0.26);
-  ctx.lineTo(s.x + s.w, s.y + s.h);
-  ctx.lineTo(s.x, s.y + s.h);
+  ctx.moveTo(s.x, view.horizon);
+  ctx.quadraticCurveTo(s.x + s.w * 0.22, view.horizon - s.h * 0.10, s.x + s.w * 0.4, view.horizon - 2);
+  ctx.quadraticCurveTo(s.x + s.w * 0.62, view.horizon - s.h * 0.12, s.x + s.w, view.horizon);
+  ctx.lineTo(s.x + s.w, view.horizon + 2);
+  ctx.lineTo(s.x, view.horizon + 2);
   ctx.closePath();
   ctx.fill();
-  ctx.fillStyle = '#5f9a40';
-  ctx.fillRect(s.x, s.y + s.h * 0.30, s.w, s.h * 0.70);
+  var grass = ctx.createLinearGradient(0, view.horizon, 0, s.y + s.h);
+  grass.addColorStop(0, '#7eaf4c');
+  grass.addColorStop(1, '#5b9338');
+  ctx.fillStyle = grass;
+  ctx.fillRect(s.x, view.horizon, s.w, s.y + s.h - view.horizon);
+  drawDriveGrass(road, dist, cam, view);
   drawDriveway(road, dist, cam);
   drawVergeProps(road, dist, cam);
   drawDriveJeeps(road, cam);
@@ -4833,37 +4915,63 @@ function drawDriveScene() {
   font(18, 800);
   var placeW = ctx.measureText(place).width + 24;
   var labelX = clamp(dest.x - placeW / 2, s.x + 8, s.x + s.w - placeW - 8);
-  fillRound(labelX, dest.y - 8, placeW, 32, 6, 'rgba(20,16,8,0.62)');
+  var labelY = Math.max(view.horizon + 6, dest.y - 28);
+  fillRound(labelX, labelY, placeW, 32, 6, 'rgba(20,16,8,0.62)');
   ctx.fillStyle = '#fff6e0';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillText(place, labelX + 12, dest.y + 8);
+  ctx.fillText(place, labelX + 12, labelY + 16);
   drawDriveDash(s);
 }
+function drawDriveGrass(road, dist, cam, view) {
+  var jeepY = driveNowY(road);
+  for (var n = 0; n < 18; n++) {
+    var along = dist + 30 + n * 28;
+    var y = jeepY - (along - dist);
+    var side = n % 2 === 0 ? -1 : 1;
+    var center = trackCenter(along, road);
+    var wx = center + side * (trackHalf(road) + 38 + (n % 5) * 10);
+    var p = driveProject(wx, y, road, cam);
+    if (p.y < view.horizon - 2 || p.y > view.ground + 20) continue;
+    ctx.fillStyle = n % 3 === 0 ? '#6eaa4c' : '#4f8a34';
+    ctx.fillRect(p.x, p.y - 5 * p.s, 7 * Math.max(0.4, p.s), 4 * Math.max(0.4, p.s));
+  }
+}
 function drawDriveway(road, dist, cam) {
-  var samples = 36;
+  var samples = 40;
   var left = [];
   var right = [];
+  var shoulderL = [];
+  var shoulderR = [];
   var centers = [];
   var half = trackHalf(road);
   var jeepY = driveNowY(road);
   var i;
   for (i = 0; i <= samples; i++) {
-    var y = jeepY - road.h * (1 - i / samples) + 18;
+    var y = jeepY - road.h * (1 - i / samples) + 92;
     var c = trackCenter(distAtY(dist, road, y), road);
     left.push(driveProject(c - half, y, road, cam));
     right.push(driveProject(c + half, y, road, cam));
+    shoulderL.push(driveProject(c - half - 16, y, road, cam));
+    shoulderR.push(driveProject(c + half + 16, y, road, cam));
     centers.push({ y: y, x: c });
   }
+  ctx.beginPath();
+  ctx.moveTo(shoulderL[0].x, shoulderL[0].y);
+  for (i = 1; i <= samples; i++) ctx.lineTo(shoulderL[i].x, shoulderL[i].y);
+  for (i = samples; i >= 0; i--) ctx.lineTo(shoulderR[i].x, shoulderR[i].y);
+  ctx.closePath();
+  ctx.fillStyle = '#b08958';
+  ctx.fill();
   ctx.beginPath();
   ctx.moveTo(left[0].x, left[0].y);
   for (i = 1; i <= samples; i++) ctx.lineTo(left[i].x, left[i].y);
   for (i = samples; i >= 0; i--) ctx.lineTo(right[i].x, right[i].y);
   ctx.closePath();
-  ctx.fillStyle = '#c9a56a';
+  ctx.fillStyle = '#d2b07a';
   ctx.fill();
   ctx.strokeStyle = '#8d6840';
-  ctx.lineWidth = 4;
+  ctx.lineWidth = 3;
   ctx.beginPath();
   ctx.moveTo(left[0].x, left[0].y);
   for (i = 1; i <= samples; i++) ctx.lineTo(left[i].x, left[i].y);
@@ -4897,22 +5005,25 @@ function drawCenterMarks(road, dist, cam, centers) {
 }
 function drawChaseTree(tree, road, cam) {
   var p = driveProject(tree.x, tree.y, road, cam);
-  if (p.y < (L.stage ? L.stage.y : road.y) - 40) return;
-  var sc = clamp(0.62 + p.s * 1.55, 0.62, 2.35);
-  var canopy = tree.canopy * sc * 1.45;
-  ctx.fillStyle = 'rgba(0,0,0,0.18)';
+  var view = driveView(L.stage);
+  if (p.y < view.horizon - 8) return;
+  var sc = clamp(p.s * 2.35, 0.38, 2.55);
+  var trunkH = Math.max(12, 28 * sc);
+  var trunkW = Math.max(4, tree.trunk * 0.42 * sc);
+  var canopy = Math.max(10, tree.canopy * sc * 1.2);
+  ctx.fillStyle = 'rgba(20, 28, 12, 0.28)';
   ctx.beginPath();
-  ctx.ellipse(p.x + 3 * sc, p.y + 4 * sc, canopy * 0.9, canopy * 0.38, 0, 0, Math.PI * 2);
+  ctx.ellipse(p.x + 4 * sc, p.y + 2, canopy * 0.85, Math.max(3, canopy * 0.22), 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.fillStyle = '#6b4423';
-  ctx.fillRect(p.x - Math.max(2.4, tree.trunk * 0.28 * sc), p.y - canopy * 0.42, Math.max(4.5, tree.trunk * 0.55 * sc), canopy * 0.62);
+  ctx.fillRect(p.x - trunkW / 2, p.y - trunkH, trunkW, trunkH + 1);
   ctx.fillStyle = tree.seed > 0.45 ? '#2c6a30' : '#3c8240';
   ctx.beginPath();
-  ctx.arc(p.x, p.y - canopy * 0.72, canopy, 0, Math.PI * 2);
+  ctx.arc(p.x, p.y - trunkH - canopy * 0.42, canopy, 0, Math.PI * 2);
   ctx.fill();
   ctx.fillStyle = tree.seed > 0.45 ? '#4e9448' : '#67a85a';
   ctx.beginPath();
-  ctx.arc(p.x - canopy * 0.28, p.y - canopy * 0.92, canopy * 0.52, 0, Math.PI * 2);
+  ctx.arc(p.x - canopy * 0.28, p.y - trunkH - canopy * 0.62, canopy * 0.5, 0, Math.PI * 2);
   ctx.fill();
 }
 function drawVergeProps(road, dist, cam) {
@@ -4923,8 +5034,8 @@ function drawVergeProps(road, dist, cam) {
     drawChaseTree(trees[i], road, cam);
   }
 }
-function drawDriveDust(x, y, sc) {
-  ctx.fillStyle = 'rgba(176, 132, 72, 0.42)';
+function drawDriveDust(x, y, sc, grassy) {
+  ctx.fillStyle = grassy ? 'rgba(92, 120, 52, 0.46)' : 'rgba(176, 132, 72, 0.42)';
   var t = state.time;
   for (var i = 0; i < 4; i++) {
     var wobble = Math.sin(t * 9 + i * 1.7) * 5 * sc;
@@ -4935,8 +5046,8 @@ function drawDriveDust(x, y, sc) {
 }
 function drawDriveJeeps(road, cam) {
   var s = L.stage;
-  var baseSc = clamp(s.h / 190, 1.35, 2.55);
-  var bob = Math.sin(state.time * 13) * 1.4;
+  var baseSc = clamp(s.h / 205, 1.22, 2.15);
+  var bump = state.drive && state.drive.bump ? state.drive.bump : 0;
   if (state.mode === 'duel' && state.drive) {
     var order = [];
     for (var p = 0; p < state.players.length; p++) order.push(p);
@@ -4946,30 +5057,40 @@ function drawDriveJeeps(road, cam) {
       var jy = driveJeepY(road, i);
       var proj = driveProject(state.drive.xs[i], jy, road, cam);
       var blink = state.drive.inv[i] > 0 && Math.floor(state.time * 14) % 2 === 0;
+      var sc = baseSc * proj.s;
+      var hop = state.drive.offroads[i] ? Math.sin(state.time * 26 + i) * 9 : Math.sin(state.time * 13) * 1.2;
+      var roll = state.drive.offroads[i] ? Math.sin(state.time * 22 + i) * 0.12 : 0;
       ctx.save();
       if (blink) ctx.globalAlpha = 0.4;
-      drawDriveDust(proj.x, proj.y + 8, baseSc * proj.s);
-      drawJeepRear(proj.x, proj.y + bob, baseSc * proj.s, state.players[i].color, state.drive.headings[i] || 0);
+      drawDriveDust(proj.x, proj.y + 2, sc, state.drive.offroads[i]);
+      ctx.translate(proj.x, proj.y - 23 * sc + hop);
+      ctx.rotate(roll);
+      drawJeepRear(0, 0, sc, state.players[i].color, state.drive.headings[i] || 0);
       ctx.restore();
       ctx.fillStyle = '#fff6e0';
       font(15, 800);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'bottom';
-      ctx.fillText(state.players[i].short, proj.x, proj.y - 34 * baseSc * proj.s);
+      ctx.fillText(state.players[i].short, proj.x, proj.y - 80 * sc);
     }
   } else if (state.drive) {
     var jyT = driveJeepY(road, 0);
     var team = driveProject(state.drive.x, jyT, road, cam);
     var blinkTeam = state.drive.teamInv > 0 && Math.floor(state.time * 14) % 2 === 0;
+    var scTeam = baseSc * team.s;
+    var hopTeam = bump ? Math.sin(state.time * 26) * 10 : Math.sin(state.time * 13) * 1.2;
+    var rollTeam = bump ? Math.sin(state.time * 22) * 0.12 : 0;
     ctx.save();
     if (blinkTeam) ctx.globalAlpha = 0.4;
-    drawDriveDust(team.x, team.y + 10, baseSc * team.s);
-    drawJeepRear(team.x, team.y + bob, baseSc * team.s, '#c0392b', state.drive.heading || 0);
+    drawDriveDust(team.x, team.y + 2, scTeam, state.drive.offroad);
+    ctx.translate(team.x, team.y - 23 * scTeam + hopTeam);
+    ctx.rotate(rollTeam);
+    drawJeepRear(0, 0, scTeam, '#c0392b', state.drive.heading || 0);
     ctx.restore();
   }
 }
 function drawDriveDash(s) {
-  var y = s.y + s.h * 0.90;
+  var y = driveView(s).dash;
   var h = s.y + s.h - y;
   ctx.fillStyle = '#2a1c12';
   ctx.fillRect(s.x, y, s.w, h);
