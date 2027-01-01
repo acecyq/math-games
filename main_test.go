@@ -24,7 +24,7 @@ func TestNormCodeIgnoresCaseAndSeparators(t *testing.T) {
 
 func TestSafeNextStaysInsideTheWorkshop(t *testing.T) {
 	ok := "/primary/algebra/demo/demo.html"
-	if got := safeNext(ok); got != ok {
+	if got := safeNext(ok, "/"); got != ok {
 		t.Fatalf("safe path: got %q", got)
 	}
 	for _, bad := range []string{
@@ -35,12 +35,12 @@ func TestSafeNextStaysInsideTheWorkshop(t *testing.T) {
 		"/login",
 		"primary/algebra/demo.html",
 	} {
-		if got := safeNext(bad); got != "/" {
+		if got := safeNext(bad, "/"); got != "/" {
 			t.Fatalf("safeNext(%q) = %q, want /", bad, got)
 		}
 	}
 	withQuery := "/secondary/linear-graphs/slope-striker/slope-striker.html?x=1"
-	if got := safeNext(withQuery); got != withQuery {
+	if got := safeNext(withQuery, "/"); got != withQuery {
 		t.Fatalf("query: got %q", got)
 	}
 }
@@ -317,6 +317,7 @@ func TestWorkshopRequiresForgeCode(t *testing.T) {
 	mux.HandleFunc("/", f.home)
 	mux.HandleFunc("/login", f.login)
 	mux.HandleFunc("/logout", f.logout)
+	mux.HandleFunc("/progress", f.progress)
 	mux.HandleFunc("/primary/", f.games)
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -331,6 +332,9 @@ func TestWorkshopRequiresForgeCode(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "Forge code") {
 		t.Fatal("login page missing the code field")
 	}
+	if strings.Contains(rec.Body.String(), "Math Made Interactive") {
+		t.Fatal("portal host showed the marketing homepage")
+	}
 
 	req = httptest.NewRequest(http.MethodGet, "/primary/algebra/demo/demo.html", nil)
 	req.Header.Set("Accept", "text/html")
@@ -339,6 +343,9 @@ func TestWorkshopRequiresForgeCode(t *testing.T) {
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("game redirect status %d", rec.Code)
 	}
+	if !strings.HasPrefix(rec.Header().Get("Location"), "/?") && rec.Header().Get("Location") != "/" {
+		t.Fatalf("game redirect location %s", rec.Header().Get("Location"))
+	}
 
 	form := url.Values{"code": {"nope"}, "next": {"https://evil.example"}}
 	req = httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
@@ -346,7 +353,7 @@ func TestWorkshopRequiresForgeCode(t *testing.T) {
 	req.RemoteAddr = "192.0.2.8:1234"
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "e=code") {
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "e=code") || strings.HasPrefix(rec.Header().Get("Location"), "/login") {
 		t.Fatalf("bad code redirect %d %s", rec.Code, rec.Header().Get("Location"))
 	}
 	req = httptest.NewRequest(http.MethodGet, rec.Header().Get("Location"), nil)
@@ -436,6 +443,7 @@ func TestTrialCodeOpensWorkshop(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", f.home)
 	mux.HandleFunc("/login", f.login)
+	mux.HandleFunc("/progress", f.progress)
 	mux.HandleFunc("/primary/", f.games)
 
 	form := url.Values{"code": {"TRIAL code"}, "next": {"/"}}
@@ -515,20 +523,71 @@ func TestLogoBackdropIsRemoved(t *testing.T) {
 
 func TestInjectPortalHome(t *testing.T) {
 	withBody := []byte("<html><body><canvas></canvas></BODY></html>")
-	got := string(injectPortalHome(withBody))
+	got := string(injectPortalHome(withBody, "/"))
 	if !strings.Contains(got, `id="nekoda-portal-home"`) {
 		t.Fatalf("missing portal button: %s", got)
+	}
+	if !strings.Contains(got, `href="/"`) {
+		t.Fatalf("portal button should return home: %s", got)
 	}
 	if !strings.Contains(got, "</BODY>") || strings.Index(got, `id="nekoda-portal-home"`) > strings.Index(got, "</BODY>") {
 		t.Fatalf("button should be inserted before </body>: %s", got)
 	}
-	again := injectPortalHome([]byte(got))
+	again := injectPortalHome([]byte(got), "/")
 	if strings.Count(string(again), `id="nekoda-portal-home"`) != 1 {
 		t.Fatal("portal button should not be injected twice")
 	}
-	noBody := string(injectPortalHome([]byte("<title>Demo</title>")))
+	noBody := string(injectPortalHome([]byte("<title>Demo</title>"), "/"))
 	if !strings.HasSuffix(noBody, string(portalHomeSnippet)) {
 		t.Fatalf("snippet should append when body is missing: %s", noBody)
+	}
+}
+
+func TestMarketingHomepageOnlyOnSequoiaHost(t *testing.T) {
+	f := &forge{root: t.TempDir(), code: normCode("test-code")}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", f.home)
+	mux.HandleFunc("/login", f.login)
+	mux.HandleFunc("/progress", f.progress)
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Host = "game.nekodaforgespace.com"
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Forge code") || strings.Contains(rec.Body.String(), "Math Made Interactive") {
+		t.Fatalf("games host should keep the portal: %d %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Host = "sequoialabseducation.com"
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Math Made Interactive") || strings.Contains(rec.Body.String(), "Forge code") {
+		t.Fatalf("marketing host missing homepage: %d %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Host = "www.sequoialabseducation.com"
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Math Made Interactive") {
+		t.Fatal("www marketing host should show the homepage")
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/login", nil)
+	req.Host = "game.nekodaforgespace.com"
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" {
+		t.Fatalf("portal login GET: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/login", nil)
+	req.Host = "sequoialabseducation.com"
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Student Login") {
+		t.Fatalf("marketing login GET: %d", rec.Code)
 	}
 }
 

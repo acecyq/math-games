@@ -40,18 +40,26 @@ import (
 )
 
 const (
-	cookieName  = "nekoda_forge"
-	logoName    = "nekoda forge space logo.png"
-	accessName  = ".nekoda-access"
-	trialName   = ".nekoda-trial"
-	sessionLife = 14 * 24 * time.Hour
-	portalCSP   = "default-src 'self'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+	cookieName    = "nekoda_forge"
+	logoName      = "nekoda forge space logo.png"
+	accessName    = ".nekoda-access"
+	trialName     = ".nekoda-trial"
+	sessionLife   = 14 * 24 * time.Hour
+	portalCSP     = "default-src 'self'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+	siteCSP       = "default-src 'self'; img-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+	marketingHost = "sequoialabseducation.com"
 )
 
 //go:embed portal.html
 var portalFS embed.FS
 
+//go:embed templates/*.html
+var siteFS embed.FS
+
 var pageTmpl = template.Must(template.ParseFS(portalFS, "portal.html"))
+var homeTmpl = template.Must(template.ParseFS(siteFS, "templates/layout.html", "templates/home.html"))
+var loginTmpl = template.Must(template.ParseFS(siteFS, "templates/layout.html", "templates/login.html"))
+var progressTmpl = template.Must(template.ParseFS(siteFS, "templates/layout.html", "templates/progress.html"))
 
 var titlePattern = regexp.MustCompile(`(?is)<title[^>]*>\s*(.*?)\s*</title>`)
 var gradeMetaPattern = regexp.MustCompile(`(?i)<meta\b[^>]*\bname\s*=\s*["']grade["'][^>]*>`)
@@ -103,6 +111,18 @@ type pageData struct {
 	Levels  []levelView
 	Years   []yearView
 	Total   int
+}
+
+type siteData struct {
+	Title  string
+	Page   string
+	Authed bool
+	Error  string
+	Next   string
+	CSRF   string
+	Levels []levelView
+	Years  []yearView
+	Total  int
 }
 
 type levelView struct {
@@ -172,6 +192,8 @@ func main() {
 	mux.HandleFunc("/", f.home)
 	mux.HandleFunc("/login", f.login)
 	mux.HandleFunc("/logout", f.logout)
+	mux.HandleFunc("/progress", f.progress)
+	mux.Handle("/static/", http.StripPrefix("/static/", staticFiles(filepath.Join(root, "static"))))
 	mux.HandleFunc("/brand/logo.png", f.logo)
 	mux.HandleFunc("/favicon.ico", f.logo)
 	mux.HandleFunc("/primary/", f.games)
@@ -182,7 +204,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Printf("Nekoda Forge Space is open\n  %s\n  %d games\n", listenURL(addr), total)
+	fmt.Printf("Nekoda Forge Space is open\n  %s\n  %d games\n  marketing homepage: %s\n", listenURL(addr), total, marketingHost)
 	switch source {
 	case "env":
 		fmt.Println("  forge code: (from NEKODA_ACCESS_CODE)")
@@ -402,6 +424,44 @@ func (g *attemptGate) reset(ip string) {
 	delete(g.by, ip)
 }
 
+func staticFiles(dir string) http.Handler {
+	files := http.FileServer(http.Dir(dir))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/") {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-cache")
+		files.ServeHTTP(w, r)
+	})
+}
+
+func requestHost(r *http.Request) string {
+	host := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	if host == "" {
+		host = r.Host
+	} else if i := strings.IndexByte(host, ','); i >= 0 {
+		host = strings.TrimSpace(host[:i])
+	}
+	host = strings.ToLower(host)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	return strings.TrimSuffix(host, ".")
+}
+
+func marketingSite(r *http.Request) bool {
+	host := requestHost(r)
+	return host == marketingHost || host == "www."+marketingHost
+}
+
+func portalHome(r *http.Request) string {
+	if marketingSite(r) {
+		return "/progress"
+	}
+	return "/"
+}
+
 func (f *forge) home(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
 		http.NotFound(w, r)
@@ -412,8 +472,17 @@ func (f *forge) home(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if marketingSite(r) {
+		_, authed := f.current(r)
+		f.renderSite(w, homeTmpl, http.StatusOK, siteData{
+			Title:  "Sequoia Labs Education · Math Made Interactive",
+			Page:   "home",
+			Authed: authed,
+		})
+		return
+	}
 	nextParam := r.URL.Query().Get("next")
-	next := safeNext(nextParam)
+	next := safeNext(nextParam, "/")
 	if sess, ok := f.current(r); ok {
 		if nextParam != "" && next != "/" {
 			http.Redirect(w, r, next, http.StatusSeeOther)
@@ -441,6 +510,38 @@ func (f *forge) home(w http.ResponseWriter, r *http.Request) {
 	f.render(w, http.StatusOK, pageData{Next: formNext, Error: loginError(r.URL.Query().Get("e"))})
 }
 
+func (f *forge) progress(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !marketingSite(r) {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	sess, ok := f.current(r)
+	if !ok {
+		http.Redirect(w, r, "/login?next="+url.QueryEscape("/progress"), http.StatusSeeOther)
+		return
+	}
+	levels, years, total, err := buildCatalog(f.root)
+	if err != nil {
+		log.Printf("catalog: %v", err)
+		http.Error(w, "could not read the game library", http.StatusInternalServerError)
+		return
+	}
+	f.renderSite(w, progressTmpl, http.StatusOK, siteData{
+		Title:  "Progress · Sequoia Labs Education",
+		Page:   "progress",
+		Authed: true,
+		CSRF:   sess.csrf,
+		Levels: levels,
+		Years:  years,
+		Total:  total,
+	})
+}
+
 func loginError(code string) string {
 	switch code {
 	case "code":
@@ -455,15 +556,38 @@ func loginError(code string) string {
 func (f *forge) redirectLoginError(w http.ResponseWriter, r *http.Request, kind, next string) {
 	q := url.Values{}
 	q.Set("e", kind)
-	if next != "" && next != "/" {
+	home := portalHome(r)
+	if next != "" && next != "/" && next != home {
 		q.Set("next", next)
 	}
-	http.Redirect(w, r, "/?"+q.Encode(), http.StatusSeeOther)
+	loginPath := "/"
+	if marketingSite(r) {
+		loginPath = "/login"
+	}
+	http.Redirect(w, r, loginPath+"?"+q.Encode(), http.StatusSeeOther)
 }
 
 func (f *forge) login(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodGet {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		if !marketingSite(r) {
+			http.Redirect(w, r, "/", http.StatusSeeOther)
+			return
+		}
+		if _, ok := f.current(r); ok {
+			http.Redirect(w, r, "/progress", http.StatusSeeOther)
+			return
+		}
+		next := safeNext(r.URL.Query().Get("next"), "/progress")
+		formNext := "/progress"
+		if next != "/" && next != "/progress" {
+			formNext = next
+		}
+		f.renderSite(w, loginTmpl, http.StatusOK, siteData{
+			Title: "Student Login · Sequoia Labs Education",
+			Page:  "login",
+			Next:  formNext,
+			Error: loginError(r.URL.Query().Get("e")),
+		})
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -476,7 +600,7 @@ func (f *forge) login(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	next := safeNext(r.FormValue("next"))
+	next := safeNext(r.FormValue("next"), portalHome(r))
 	ip := clientIP(r)
 	if !f.attempts.allow(ip) {
 		f.redirectLoginError(w, r, "locked", next)
@@ -558,7 +682,11 @@ func (f *forge) games(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, ok := f.current(r); !ok {
 		if wantsPage(r) {
-			http.Redirect(w, r, "/?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
+			loginPath := "/"
+			if marketingSite(r) {
+				loginPath = "/login"
+			}
+			http.Redirect(w, r, loginPath+"?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
 			return
 		}
 		http.Error(w, "forge code required", http.StatusUnauthorized)
@@ -579,7 +707,7 @@ func (f *forge) games(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	page := injectPortalHome(raw)
+	page := injectPortalHome(raw, portalHome(r))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(page)))
 	if r.Method == http.MethodHead {
@@ -594,18 +722,22 @@ const portalHomeID = "nekoda-portal-home"
 
 var portalHomeSnippet = []byte(`<a id="nekoda-portal-home" href="/" aria-label="Back to portal. Drag to move." draggable="false" style="position:fixed;left:max(10px,env(safe-area-inset-left));top:max(10px,env(safe-area-inset-top));z-index:2147483646;display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;padding:8px 12px;border-radius:999px;background:rgba(15,23,42,.92);color:#f8fafc;border:1px solid rgba(252,211,77,.75);font:700 13px/1 'Avenir Next','Segoe UI',sans-serif;text-decoration:none;box-shadow:0 8px 20px rgba(0,0,0,.35);touch-action:none;-webkit-tap-highlight-color:transparent;cursor:grab;user-select:none;-webkit-user-select:none">Portal</a><script>(function(){var el=document.getElementById("nekoda-portal-home");if(!el||el.getAttribute("data-ready"))return;el.setAttribute("data-ready","1");var key="nekodaPortalPos",drag=false,moved=false,placed=false,held=false,sx=0,sy=0,ol=0,ot=0;function clamp(v,a,b){return Math.max(a,Math.min(b,v));}function place(l,t){var maxL=Math.max(8,innerWidth-el.offsetWidth-8),maxT=Math.max(8,innerHeight-el.offsetHeight-8);el.style.left=clamp(l,8,maxL)+"px";el.style.top=clamp(t,8,maxT)+"px";el.style.right="auto";el.style.bottom="auto";}function hitsControl(){var p=el.getBoundingClientRect(),nodes=document.querySelectorAll("button,a,input,select,textarea,[role=button]");for(var i=0;i<nodes.length;i++){var n=nodes[i];if(n===el)continue;var r=n.getBoundingClientRect(),s=getComputedStyle(n);if(r.width<1||r.height<1||s.display==="none"||s.visibility==="hidden"||Number(s.opacity)===0)continue;if(!(r.right<p.left||r.left>p.right||r.bottom<p.top||r.top>p.bottom))return true;}return false;}function autoPlace(){if(placed)return;var spots=[[10,10],[10,58],[innerWidth-el.offsetWidth-10,10],[innerWidth-el.offsetWidth-10,58],[10,innerHeight-el.offsetHeight-10],[innerWidth-el.offsetWidth-10,innerHeight-el.offsetHeight-10],[innerWidth-el.offsetWidth-10,Math.round(innerHeight/2-el.offsetHeight/2)],[10,Math.round(innerHeight/2-el.offsetHeight/2)]];for(var i=0;i<spots.length;i++){place(spots[i][0],spots[i][1]);if(!hitsControl()){placed=true;return;}}place(10,10);placed=true;}try{var saved=JSON.parse(sessionStorage.getItem(key)||"null");if(saved&&typeof saved.l==="number"&&typeof saved.t==="number"){place(saved.l,saved.t);placed=true;held=true;}}catch(e){}if(!placed){autoPlace();setTimeout(function(){if(held)return;placed=false;autoPlace();},400);}el.addEventListener("pointerdown",function(e){if(e.button&&e.button!==0)return;drag=true;moved=false;sx=e.clientX;sy=e.clientY;var r=el.getBoundingClientRect();ol=r.left;ot=r.top;try{el.setPointerCapture(e.pointerId);}catch(err){}});el.addEventListener("pointermove",function(e){if(!drag)return;var dx=e.clientX-sx,dy=e.clientY-sy;if(!moved&&dx*dx+dy*dy<64)return;moved=true;placed=true;held=true;e.preventDefault();place(ol+dx,ot+dy);});function endDrag(){if(!drag)return;drag=false;if(!moved)return;var r=el.getBoundingClientRect();try{sessionStorage.setItem(key,JSON.stringify({l:r.left,t:r.top}));}catch(e){}}el.addEventListener("pointerup",endDrag);el.addEventListener("pointercancel",endDrag);el.addEventListener("click",function(e){if(!moved)return;e.preventDefault();e.stopPropagation();moved=false;});addEventListener("resize",function(){var r=el.getBoundingClientRect();place(r.left,r.top);});})();</script>`)
 
-func injectPortalHome(page []byte) []byte {
+func injectPortalHome(page []byte, href string) []byte {
 	if bytes.Contains(page, []byte(portalHomeID)) {
 		return page
 	}
+	snippet := portalHomeSnippet
+	if href != "" && href != "/" {
+		snippet = bytes.Replace(portalHomeSnippet, []byte(`href="/"`), []byte(`href="`+href+`"`), 1)
+	}
 	idx := bytes.LastIndex(bytes.ToLower(page), []byte("</body>"))
 	if idx < 0 {
-		out := make([]byte, 0, len(page)+len(portalHomeSnippet))
-		return append(append(out, page...), portalHomeSnippet...)
+		out := make([]byte, 0, len(page)+len(snippet))
+		return append(append(out, page...), snippet...)
 	}
-	out := make([]byte, 0, len(page)+len(portalHomeSnippet))
+	out := make([]byte, 0, len(page)+len(snippet))
 	out = append(out, page[:idx]...)
-	out = append(out, portalHomeSnippet...)
+	out = append(out, snippet...)
 	out = append(out, page[idx:]...)
 	return out
 }
@@ -721,6 +853,16 @@ func (f *forge) render(w http.ResponseWriter, status int, data pageData) {
 	}
 }
 
+func (f *forge) renderSite(w http.ResponseWriter, tmpl *template.Template, status int, data siteData) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Security-Policy", siteCSP)
+	w.WriteHeader(status)
+	if err := tmpl.ExecuteTemplate(w, "layout", data); err != nil {
+		log.Printf("render site: %v", err)
+	}
+}
+
 func (f *forge) current(r *http.Request) (session, bool) {
 	c, err := r.Cookie(cookieName)
 	if err != nil || c.Value == "" {
@@ -755,21 +897,24 @@ func wantsPage(r *http.Request) bool {
 	return strings.Contains(r.Header.Get("Accept"), "text/html")
 }
 
-func safeNext(raw string) string {
+func safeNext(raw, fallback string) string {
+	if fallback == "" {
+		fallback = "/"
+	}
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return "/"
+		return fallback
 	}
 	if strings.HasPrefix(raw, "//") || strings.Contains(raw, "\\") || strings.ContainsAny(raw, "\r\n") {
-		return "/"
+		return fallback
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.IsAbs() || u.Host != "" || u.User != nil {
-		return "/"
+		return fallback
 	}
 	p := path.Clean(u.Path)
-	if p != "/" && !strings.HasPrefix(p, "/primary/") && !strings.HasPrefix(p, "/secondary/") {
-		return "/"
+	if p != "/" && p != "/progress" && !strings.HasPrefix(p, "/primary/") && !strings.HasPrefix(p, "/secondary/") {
+		return fallback
 	}
 	out := p
 	if u.RawQuery != "" {
