@@ -406,6 +406,9 @@ func TestWorkshopRequiresForgeCode(t *testing.T) {
 	if !strings.Contains(string(got), "Demo Game") {
 		t.Fatalf("game body %s", got)
 	}
+	if !strings.Contains(string(got), `id="nekoda-portal-home"`) || !strings.Contains(string(got), `href="/"`) {
+		t.Fatalf("game missing portal button: %s", got)
+	}
 
 	req = httptest.NewRequest(http.MethodPost, "/logout", strings.NewReader("csrf="+url.QueryEscape(csrf)))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -507,6 +510,25 @@ func TestLogoBackdropIsRemoved(t *testing.T) {
 	}
 	if opaque < 1000 {
 		t.Fatalf("opaque pixels %d", opaque)
+	}
+}
+
+func TestInjectPortalHome(t *testing.T) {
+	withBody := []byte("<html><body><canvas></canvas></BODY></html>")
+	got := string(injectPortalHome(withBody))
+	if !strings.Contains(got, `id="nekoda-portal-home"`) {
+		t.Fatalf("missing portal button: %s", got)
+	}
+	if !strings.Contains(got, "</BODY>") || strings.Index(got, `id="nekoda-portal-home"`) > strings.Index(got, "</BODY>") {
+		t.Fatalf("button should be inserted before </body>: %s", got)
+	}
+	again := injectPortalHome([]byte(got))
+	if strings.Count(string(again), `id="nekoda-portal-home"`) != 1 {
+		t.Fatal("portal button should not be injected twice")
+	}
+	noBody := string(injectPortalHome([]byte("<title>Demo</title>")))
+	if !strings.HasSuffix(noBody, string(portalHomeSnippet)) {
+		t.Fatalf("snippet should append when body is missing: %s", noBody)
 	}
 }
 

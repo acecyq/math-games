@@ -570,7 +570,44 @@ func (f *forge) games(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	http.ServeFile(w, r, full)
+	if !strings.EqualFold(filepath.Ext(full), ".html") {
+		http.ServeFile(w, r, full)
+		return
+	}
+	raw, err := os.ReadFile(full)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	page := injectPortalHome(raw)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(page)))
+	if r.Method == http.MethodHead {
+		return
+	}
+	if _, err := w.Write(page); err != nil {
+		log.Printf("game write: %v", err)
+	}
+}
+
+const portalHomeID = "nekoda-portal-home"
+
+var portalHomeSnippet = []byte(`<a id="nekoda-portal-home" href="/" aria-label="Back to portal. Drag to move." draggable="false" style="position:fixed;left:max(10px,env(safe-area-inset-left));top:max(10px,env(safe-area-inset-top));z-index:2147483646;display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;padding:8px 12px;border-radius:999px;background:rgba(15,23,42,.92);color:#f8fafc;border:1px solid rgba(252,211,77,.75);font:700 13px/1 'Avenir Next','Segoe UI',sans-serif;text-decoration:none;box-shadow:0 8px 20px rgba(0,0,0,.35);touch-action:none;-webkit-tap-highlight-color:transparent;cursor:grab;user-select:none;-webkit-user-select:none">Portal</a><script>(function(){var el=document.getElementById("nekoda-portal-home");if(!el||el.getAttribute("data-ready"))return;el.setAttribute("data-ready","1");var key="nekodaPortalPos",drag=false,moved=false,placed=false,held=false,sx=0,sy=0,ol=0,ot=0;function clamp(v,a,b){return Math.max(a,Math.min(b,v));}function place(l,t){var maxL=Math.max(8,innerWidth-el.offsetWidth-8),maxT=Math.max(8,innerHeight-el.offsetHeight-8);el.style.left=clamp(l,8,maxL)+"px";el.style.top=clamp(t,8,maxT)+"px";el.style.right="auto";el.style.bottom="auto";}function hitsControl(){var p=el.getBoundingClientRect(),nodes=document.querySelectorAll("button,a,input,select,textarea,[role=button]");for(var i=0;i<nodes.length;i++){var n=nodes[i];if(n===el)continue;var r=n.getBoundingClientRect(),s=getComputedStyle(n);if(r.width<1||r.height<1||s.display==="none"||s.visibility==="hidden"||Number(s.opacity)===0)continue;if(!(r.right<p.left||r.left>p.right||r.bottom<p.top||r.top>p.bottom))return true;}return false;}function autoPlace(){if(placed)return;var spots=[[10,10],[10,58],[innerWidth-el.offsetWidth-10,10],[innerWidth-el.offsetWidth-10,58],[10,innerHeight-el.offsetHeight-10],[innerWidth-el.offsetWidth-10,innerHeight-el.offsetHeight-10],[innerWidth-el.offsetWidth-10,Math.round(innerHeight/2-el.offsetHeight/2)],[10,Math.round(innerHeight/2-el.offsetHeight/2)]];for(var i=0;i<spots.length;i++){place(spots[i][0],spots[i][1]);if(!hitsControl()){placed=true;return;}}place(10,10);placed=true;}try{var saved=JSON.parse(sessionStorage.getItem(key)||"null");if(saved&&typeof saved.l==="number"&&typeof saved.t==="number"){place(saved.l,saved.t);placed=true;held=true;}}catch(e){}if(!placed){autoPlace();setTimeout(function(){if(held)return;placed=false;autoPlace();},400);}el.addEventListener("pointerdown",function(e){if(e.button&&e.button!==0)return;drag=true;moved=false;sx=e.clientX;sy=e.clientY;var r=el.getBoundingClientRect();ol=r.left;ot=r.top;try{el.setPointerCapture(e.pointerId);}catch(err){}});el.addEventListener("pointermove",function(e){if(!drag)return;var dx=e.clientX-sx,dy=e.clientY-sy;if(!moved&&dx*dx+dy*dy<64)return;moved=true;placed=true;held=true;e.preventDefault();place(ol+dx,ot+dy);});function endDrag(){if(!drag)return;drag=false;if(!moved)return;var r=el.getBoundingClientRect();try{sessionStorage.setItem(key,JSON.stringify({l:r.left,t:r.top}));}catch(e){}}el.addEventListener("pointerup",endDrag);el.addEventListener("pointercancel",endDrag);el.addEventListener("click",function(e){if(!moved)return;e.preventDefault();e.stopPropagation();moved=false;});addEventListener("resize",function(){var r=el.getBoundingClientRect();place(r.left,r.top);});})();</script>`)
+
+func injectPortalHome(page []byte) []byte {
+	if bytes.Contains(page, []byte(portalHomeID)) {
+		return page
+	}
+	idx := bytes.LastIndex(bytes.ToLower(page), []byte("</body>"))
+	if idx < 0 {
+		out := make([]byte, 0, len(page)+len(portalHomeSnippet))
+		return append(append(out, page...), portalHomeSnippet...)
+	}
+	out := make([]byte, 0, len(page)+len(portalHomeSnippet))
+	out = append(out, page[:idx]...)
+	out = append(out, portalHomeSnippet...)
+	out = append(out, page[idx:]...)
+	return out
 }
 
 func (f *forge) logo(w http.ResponseWriter, r *http.Request) {
